@@ -9,6 +9,7 @@
  * arguments follow "--" (default: run --console 1 --data /work/GameData
  * --save /work/managed/save_native). Build: tools/build_console.py --native. */
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -135,8 +136,111 @@ static void test_carry(void) {
     }
 }
 
+/* U360_STACK_REPORT=1 (Windows): the guest thread's deepest stack use. Its stack is painted below the first
+ * frame's depth, and the untouched paint is found again every 300 frames. The console's game thread has 16 MB
+ * (u360_start(16)); this check runs with U360_STACK_MB (default 64). */
+#ifdef _WIN32
+__declspec(dllimport) void __stdcall GetCurrentThreadStackLimits(unsigned long long* low, unsigned long long* high);
+static unsigned long long stack_lo, stack_hi, stack_peak_kb;
+static void stack_report(void) {
+    static int on = -1;
+    volatile char here = 0;
+    if (on < 0) {
+        on = getenv("U360_STACK_REPORT") != NULL;
+        if (on) {
+            GetCurrentThreadStackLimits(&stack_lo, &stack_hi);
+            stack_lo += 64 * 1024;   /* past the guard pages */
+            memset((void*)(uintptr_t)stack_lo, 0xCD, (size_t)((uintptr_t)&here - 16384 - stack_lo));
+        }
+    }
+    if (!on || frame_no % 300 != 0) return;
+    {
+        const unsigned* p = (const unsigned*)(uintptr_t)stack_lo;
+        unsigned long long kb;
+        while ((uintptr_t)p < (uintptr_t)&here && *p == 0xCDCDCDCDu) ++p;
+        kb = (stack_hi - (uintptr_t)p) >> 10;
+        if (kb > stack_peak_kb) stack_peak_kb = kb;
+        printf("[host] frame %ld: guest stack deepest %llu KB of %llu KB\n", frame_no, stack_peak_kb, (stack_hi - stack_lo + 65536) >> 10);
+    }
+}
+/* U360_IO_REPORT=1 (Windows): the process's file reads, a line whenever a frame read 4 MB or more (a load):
+ * the console's heartbeat counts the same bytes, so a frozen console's log shows how far its load had got. */
+typedef struct { unsigned long long r_ops, w_ops, o_ops, r_bytes, w_bytes, o_bytes; } host_io_counters;
+__declspec(dllimport) int __stdcall GetProcessIoCounters(void* process, host_io_counters* out);
+__declspec(dllimport) void* __stdcall GetCurrentProcess(void);
+static void io_report(void) {
+    static int on = -1;
+    static unsigned long long last_bytes, last_ops;
+    host_io_counters c;
+    if (on < 0) on = getenv("U360_IO_REPORT") != NULL;
+    if (!on || !GetProcessIoCounters(GetCurrentProcess(), &c)) return;
+    if (c.r_bytes - last_bytes >= (4u << 20))
+        printf("[host] frame %ld: %llu MB read since the last frame (%llu reads); %llu MB in all\n", frame_no,
+               (c.r_bytes - last_bytes) >> 20, c.r_ops - last_ops, c.r_bytes >> 20);
+    last_bytes = c.r_bytes;
+    last_ops = c.r_ops;
+}
+/* The runtime's file calls, counted as the console's heartbeat counts them (main.cpp's __wrap_srt_plat_*):
+ * build_console.py compiles srt_plat_win32.c with its three renamed *_real. U360_IO_COUNTS=1: the counts at each
+ * frame that read 4 MB or more, and every 100th read during it; U360_IO_PARK=N: read N parks its thread (prints
+ * "[io] parked", then spins), so tools/sample_native.py --after "\[io\] parked" shows what asked for it. */
+#include "srt_plat.h"
+int srt_plat_open_real(const char* path, int flags, srt_file** out);
+int srt_plat_read_real(srt_file* f, void* buf, size_t len, size_t* done);
+int srt_plat_seek_real(srt_file* f, srt_i64 offset, int whence, srt_u64* newpos);
+__declspec(dllimport) void __stdcall Sleep(unsigned long ms);
+static volatile long io_opens, io_reads, io_seeks;
+static volatile unsigned long long io_bytes;
+static long io_park = -2;
+static int io_counts = -1;
+static char io_last_path[300] = "";
+static long io_open_now, io_open_most;   /* files open at once (xsdk has 32 slots in all) */
+int srt_plat_close_real(srt_file* f);
+int srt_plat_open(const char* path, int flags, srt_file** out) {
+    int r;
+    ++io_opens;
+    snprintf(io_last_path, sizeof(io_last_path), "%s", path);
+    r = srt_plat_open_real(path, flags, out);
+    if (r == 0 && ++io_open_now > io_open_most) io_open_most = io_open_now;
+    if (io_counts < 0) io_counts = getenv("U360_IO_COUNTS") != NULL;
+    if (io_counts)
+        printf("[io] open #%ld %s (frame %ld, read %ld): %s; %ld open now, %ld at most\n", io_opens, path, frame_no, io_reads,
+               r == 0 ? "ok" : "failed", io_open_now, io_open_most);
+    return r;
+}
+int srt_plat_close(srt_file* f) {
+    --io_open_now;
+    return srt_plat_close_real(f);
+}
+int srt_plat_seek(srt_file* f, srt_i64 offset, int whence, srt_u64* newpos) {
+    ++io_seeks;
+    return srt_plat_seek_real(f, offset, whence, newpos);
+}
+int srt_plat_read(srt_file* f, void* buf, size_t len, size_t* done) {
+    long n = ++io_reads;
+    int r = srt_plat_read_real(f, buf, len, done);
+    io_bytes += *done;
+    if (io_park == -2) io_park = getenv("U360_IO_PARK") ? atol(getenv("U360_IO_PARK")) : -1;
+    if (io_counts < 0) io_counts = getenv("U360_IO_COUNTS") != NULL;
+    if (io_counts && n % 100 == 0)
+        printf("[io] frame %ld: %ld opens, %ld reads, %llu MB, %ld seeks\n", frame_no, io_opens, n, io_bytes >> 20, io_seeks);
+    if (n == io_park) {
+        printf("[io] parked at read %ld (frame %ld): %ld opens, %llu MB, %ld seeks; last open %s\n", n, frame_no, io_opens,
+               io_bytes >> 20, io_seeks, io_last_path);
+        fflush(stdout);
+        for (;;) ++io_bytes;   /* spinning: the sampler takes the busiest thread */
+    }
+    return r;
+}
+#else
+static void stack_report(void) {}
+static void io_report(void) {}
+#endif
+
 int u360_plat_frame_begin(void) {
     test_carry();
+    stack_report();
+    io_report();
     if (frame_ms > 0) {
         while ((clock() - frame_start) * 1000 / CLOCKS_PER_SEC < frame_ms) {
         }
@@ -485,7 +589,7 @@ int main(int argc, char** argv) {
     u360_player_data_at(getenv("U360_PLAYER_DATA") ? getenv("U360_PLAYER_DATA") : "work/managed/c/PLAYER.DAT");
     for (i = 0; i < TRACE_IDS; i++) tex_bytes[i] = -1;
     started = clock();
-    code = u360_run(root, guestc, guest, memory_mb, 64, -1);
+    code = u360_run(root, guestc, guest, memory_mb, getenv("U360_STACK_MB") ? (unsigned)atoi(getenv("U360_STACK_MB")) : 64, -1);
     if (wav) { wav_header(wav, audio_frames); fclose(wav); }
     if (dump_file) fclose(dump_file);
     u360_cover_write();

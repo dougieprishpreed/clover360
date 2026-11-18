@@ -77,6 +77,18 @@ volatile bool g_player_started = false;
 // The runtime's file calls (srt_plat_*, wrapped below): counts, bytes, time.
 volatile unsigned g_io_opens = 0, g_io_reads = 0, g_io_seeks = 0;
 volatile unsigned long long g_io_bytes = 0;
+char g_io_last_open[96] = "";            // the last file the runtime opened (the load trace)
+volatile unsigned g_io_last_len = 0;     // the last read's length asked
+// The audio thread's own place: carrying the mix on, it used to write the game thread's g_stage (so a load's
+// heartbeats said "host: audio" for the game thread while it read files).
+volatile const char* g_audio_stage = "not started";
+pthread_t g_audio_tid;
+volatile bool g_audio_tid_set = false;
+// loadtrace.txt beside the .xex: while no frame comes (a load), a LOAD line every 100 ms with the file calls
+// counted so far and every thread's place, synced to the drive: a load that freezes the console (no fault
+// handler) ends its log within 100 ms of the freeze, at a read count the PC check (host_native's
+// U360_IO_PARK) can stop at to show what the game was doing.
+bool g_load_trace = false;
 volatile double g_io_ms = 0;
 
 volatile size_t g_texture_bytes = 0;   // the renderer's, for the heartbeat
@@ -188,6 +200,24 @@ void* log_writer(void*) {
                  "renderer lock %s; %u MB free", (unsigned)(now - frame_at), g_frames_seen, (const char*)g_stage,
                  (const char*)g_replay_stage, g_texload_what, (const char*)u360_clip_reader_stage, gpu_free ? "free" : "held",
                  free_mb);
+        }
+        if (g_load_trace && now - frame_at > 300) {
+            static unsigned traced_reads = ~0u, traced_tick = 0;
+            if (g_io_reads != traced_reads || tick - traced_tick >= 10) {
+                traced_reads = g_io_reads;
+                traced_tick = tick;
+                struct { unsigned long long memory, capacity, stdout_bytes, wasi_calls; } st;
+                srt_get_stats(&st);
+                unsigned free_mb, total_mb;
+                memory_mb(&free_mb, &total_mb);
+                logf("LOAD %u ms without a frame (frame %u): %u opens, %u reads, %u MB, %u seeks, last read %u bytes, last open %s; "
+                     "wasi calls %u; game thread: %s; audio thread: %s; clip reader: %s; texture loader: %s; %u MB free, player %u MB",
+                     (unsigned)(now - frame_at), g_frames_seen, g_io_opens, g_io_reads, (unsigned)(g_io_bytes >> 20), g_io_seeks,
+                     g_io_last_len, g_io_last_open, (unsigned)st.wasi_calls, (const char*)g_stage, (const char*)g_audio_stage,
+                     (const char*)u360_clip_reader_stage, g_texload_what, free_mb, u360_memory_kb() / 1024);
+                flush_log(true);
+                synced_at = now;
+            }
         }
         if (tick % 20 == 0 && idle) {
             // Synced every 2 s while loading or stalled: written but not synced, the lines before a lock-up were lost
@@ -3394,8 +3424,11 @@ const unsigned AUDIO_LOW = 512;
 
 void* audio_thread(void*) {
     xsdk_thread_move(4);
+    g_audio_tid = pthread_self();
+    g_audio_tid_set = true;
     for (;;) {
         float* out = NULL;
+        g_audio_stage = "waiting for an output frame";
         if (xsdk_audio_next_frame(0, &out) != 0 || !out) {
             struct timespec ts = { 0, 2000000 };
             nanosleep(&ts, NULL);
@@ -3409,10 +3442,12 @@ void* audio_thread(void*) {
         pthread_mutex_unlock(&g_audio_lock);
         // the game's frame is late: its voices go on (not under g_audio_lock: the mixer takes it to write)
         for (int k = 0; k < 8 && avail < AUDIO_LOW; ++k) {
+            g_audio_stage = "carrying the mix on";
             int n = u360_mix_extend(XSDK_AUDIO_FRAME_SAMPLES);
             if (n <= 0) break;
             avail += (unsigned)n;
         }
+        g_audio_stage = "filling an output frame";
         pthread_mutex_lock(&g_audio_lock);
         if (g_ring_write - g_ring_read < XSDK_AUDIO_FRAME_SAMPLES) ++g_audio_underruns;
         for (int i = 0; i < XSDK_AUDIO_FRAME_SAMPLES && g_ring_read != g_ring_write; ++i) {
@@ -3735,9 +3770,20 @@ extern "C" int u360_plat_audio_queued(void) {
     return (int)n;
 }
 
+// Called by the game's thread (its mix) or by the audio thread carrying the mix on: only the first is the
+// game thread's place.
+static bool on_audio_thread() { return g_audio_tid_set && pthread_equal(pthread_self(), g_audio_tid); }
+static void audio_native_locked(const float* lr, int frames);
 extern "C" void u360_plat_audio_native(const float* lr, int frames) {
     if (!g_audio_open) return;
+    if (on_audio_thread()) {
+        audio_native_locked(lr, frames);
+        return;
+    }
     Stage stage("host: audio");
+    audio_native_locked(lr, frames);
+}
+static void audio_native_locked(const float* lr, int frames) {
     pthread_mutex_lock(&g_audio_lock);
     for (int i = 0; i < frames; ++i, lr += 2) {
         if (g_ring_write - g_ring_read >= AUDIO_RING) ++g_ring_read;   // full: drop the oldest
@@ -3899,6 +3945,7 @@ extern "C" int __wrap_srt_plat_open(const char* path, int flags, void** out) {
     Stage stage("runtime: opening a file");
     if (g_save_thread && save_path(path)) save_drain();   // a save still waiting is on the drive first
     ++g_io_opens;
+    snprintf(g_io_last_open, sizeof(g_io_last_open), "%s", path);
     double t0 = now_ms();
     int r = __real_srt_plat_open(path, flags, out);
     g_io_ms += now_ms() - t0;
@@ -3908,6 +3955,7 @@ extern "C" int __real_srt_plat_read(void* f, void* buf, size_t len, size_t* done
 extern "C" int __wrap_srt_plat_read(void* f, void* buf, size_t len, size_t* done) {
     Stage stage("runtime: reading a file");
     ++g_io_reads;
+    g_io_last_len = (unsigned)len;
     double t0 = now_ms();
     int r = __real_srt_plat_read(f, buf, len, done);
     g_io_ms += now_ms() - t0;
@@ -4053,6 +4101,11 @@ int main() {
             fclose(q);
             u360_fold_effects = 0;
             logf("nofold.txt: image effects over an empty layer are drawn as the game asks (Glumstone's geese)");
+        }
+        if ((q = fopen("game:/loadtrace.txt", "rb")) != NULL) {
+            fclose(q);
+            g_load_trace = true;
+            logf("loadtrace.txt: while a load holds the frames, a LOAD line every 100 ms with the file calls so far, synced");
         }
         if ((q = fopen("game:/nodecommit.txt", "rb")) != NULL) {
             fclose(q);

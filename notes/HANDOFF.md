@@ -55,6 +55,11 @@ XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
   `MSYS_NO_PATHCONV=1 work/console/native/host_native.exe --root work/stage_pc --frames 2400 -- run --console 1 --data /GameData --save /save --input /press_a.txt`
   (work/stage_pc: `stage_console.py --to work/stage_pc --no-xex` plus press_a.txt).
 - `U360_OWN_ONLY=1` build.sh: compiles only main.cpp and the u360/runtime C (a check while the player's C is rebuilt).
+- host_native switches: U360_STACK_MB (guest stack, default 64; the console has 16), U360_STACK_REPORT=1 (deepest
+  guest stack every 300 frames), U360_IO_REPORT=1 (MB read per loading frame), U360_IO_COUNTS=1 (opens, reads,
+  bytes and seeks counted as the console's heartbeat counts them; each open), U360_IO_PARK=N (spin at read N for
+  the sampler). The runtime's srt_plat_open/read/seek/close are renamed *_real in srt_plat_win32.c for this
+  (build_console.py).
 
 ## AOT-only traps (JIT fine, wasm not)
 
@@ -91,6 +96,26 @@ XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
   network), 0 bad lists, linear memory 158 MB, physics 0.1 ms. PC host costs per frame: list 7 ms (Scene3D +
   draw list), submit 9 ms (u360_draw3d: CPU transform/light of ~213k 3D vertices a frame).
 - First console candidate staged to E:\Apps\clover360 (XEX ~104 MB, PLAYER.DAT 12 MB, GameData 90 MB).
+
+## First console run (rp01, 2026-11-18; logs in work/rp01)
+
+- Loading scene, intro, language select, demo-import prompt (No) all ran at 60 fps on hardware (submit 12-14 ms of
+  CPU 3D-free frames; GPU 1.3 ms). Then the room (03GameScene) load froze the console: the log simply ends 60 s in,
+  ~15 s into the load, before "SCENE loaded 03GameScene" (no STALL lines after: a CPU fault, xSDK has no handler).
+- Not the cause (checked): the guest stack (PC deepest 22 KB of 64; console has 16 MB), file slots (8 open at most),
+  the fresh-save path (host_native with an empty save reaches "NEW game started!" and plays 3000 frames), the 3D
+  renderer (never reached), the tree drop/re-parse counters (identical PC and console), host C (same as Cuphead360's
+  but the 3D draw code).
+- Where: the console's heartbeat counted 2361 reads / 91 MB / 6978 seeks at 60 s; host_native's counts match it to a
+  few reads (U360_IO_COUNTS=1). The PC reads 2400-2700 are SceneBuild.ApplyFields building prefabs
+  (NMeshFilter.Load, CreateComponent) from sharedassets2. The fault lies within ~2 s of read 2361.
+- Diagnostic staged: `loadtrace.txt` beside the .xex logs a synced LOAD line every 100 ms while no frame comes
+  (reads, bytes, seeks, last open, each thread's place). The audio thread no longer writes the game thread's stage
+  (it made the load's heartbeats say "host: audio"). With the last LOAD line's read count R:
+  `bash tools/park_stacks.sh R R+10 ...` (U360_IO_PARK=N: host_native spins at read N and
+  tools/sample_native.py names the stack) shows what the game was doing there.
+- CloverPit saves to Application.dataPath/../SaveData: on the console that is game:\SaveData (beside the .xex), not
+  save\ (left as is).
 
 ## Next (after the user's first console run)
 

@@ -63,10 +63,14 @@ def stage_native(a):
 
     def compile_one(src):
         obj = os.path.join(objdir, os.path.splitext(os.path.basename(src))[0] + ".o")
-        if os.path.exists(obj) and os.path.getmtime(obj) > max(os.path.getmtime(src), headers):
+        if os.path.exists(obj) and os.path.getmtime(obj) > max(os.path.getmtime(src), headers,
+                                                           os.path.getmtime(__file__) if src.endswith("srt_plat_win32.c") else 0):
             return obj
         cmd = [cc, "-c", "-O" + a.opt, "-w", "-DW2C2_HOST_MEMORY", "-D_CRT_SECURE_NO_WARNINGS", "-fno-strict-aliasing"] + \
               ["-I" + i for i in incs] + ["-o", obj, src]
+        if os.path.basename(src) == "srt_plat_win32.c":
+            # host_native.c counts the runtime's file calls as the console's main.cpp does (its --wrap there)
+            cmd[1:1] = ["-Dsrt_plat_open=srt_plat_open_real", "-Dsrt_plat_read=srt_plat_read_real", "-Dsrt_plat_seek=srt_plat_seek_real", "-Dsrt_plat_close=srt_plat_close_real"]
         r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError("%s:\n%s%s" % (os.path.basename(src), r.stdout, r.stderr))
