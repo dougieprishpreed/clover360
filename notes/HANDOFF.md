@@ -40,9 +40,21 @@ python -I tools/convert_audio.py --game game/CloverPit --out work/GameData      
 - Imports are `i4_u360...` (module name length 4), not `i5_`.
 - build.sh output: /opt/clover360-xsdk (shared CTR360-XSDK distro: never terminate it).
 
+## Console build steps (in order; never run a JIT build during the wasm publish's C# compile)
+
+```
+python tools/build_managed.py --stage wasm,c        # ~20 min; wasm 80 MB, 125 C files, PLAYER.DAT 12 MB
+python tools/build_console.py --stage native --jobs 3   # host_native.exe (headless PC check of the console C)
+python tools/build_console.py --stage xsdk --jobs 2     # WSL CTR360-XSDK -> work/console/xsdk/default.xex
+python tools/stage_console.py --to E:/Apps/clover360
+```
+XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
+
 ## Status (2026-11-18)
 
-- PC JIT: loading -> intro -> game scene with ~8 exceptions; room renders in the preview
-  (notes/first_room_preview.png). Slot machine screen (RT camera, transparent draws) not checked yet.
+- PC JIT: loading -> intro -> game scene with ~8 exceptions; the room, UI, wall text (SDF), slot machine
+  screen (title logo via its RT camera + world canvas) render in the preview (notes/room_preview_slot.png).
+- Fixed on the way: Unity 6 Texture.GetDataWidth/Height (RawImage UVs were 0), Sprite.GetOuterUVs, mesh
+  channels, world canvases drawn in 3D (RenderList.WorldCanvasesIn3D), TMP texture from the material.
 - Not done: wasm/C build passing, host_native check, xSDK build, staging; post effects (PSX dither, VHS,
   PPv2), particles, LineRenderer, video frames, audio on console unverified.

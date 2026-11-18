@@ -13,7 +13,7 @@ set(U360_SHADERS "" CACHE PATH "the shaders' folder: u360_shaders.c/.h (build.sh
 set(U360_PLAYER_C "" CACHE PATH "the translated player (work/managed/c, tools/build_managed.py --stage wasm,c)")
 set(U360_RUNTIME "" CACHE PATH "the wasm runtime and w2c2 headers: a Spire360 checkout")
 set(U360_GIT_COMMIT "" CACHE STRING "Source commit for the log's first line")
-set(U360_TITLE_ID "0x43483630" CACHE STRING "The XEX's title ID ('CH60')")
+set(U360_TITLE_ID "0x434C3630" CACHE STRING "The XEX's title ID ('CL60')")
 
 get_filename_component(CONSOLE "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 

@@ -1,4 +1,4 @@
-// Cuphead360 on the open xSDK (xsdk + vulkan4xenon): the console host. The
+// Clover360 on the open xSDK (xsdk + vulkan4xenon): the console host. The
 // player (the user's own game code and the engine, translated to C) runs on a
 // guest thread and calls the platform layer below each frame (u360_host.h):
 // the pads, the frame's draw list, textures and the mixed audio.
@@ -89,7 +89,7 @@ const size_t LOG_QUEUE_MAX = 4u << 20;
 #ifdef U360_TEST64
 #define U360_LOG_PATH "game:/" U360_TEST_NAME ".txt"
 #else
-#define U360_LOG_PATH "game:/cuphead360.txt"
+#define U360_LOG_PATH "game:/clover360.txt"
 #endif
 
 void flush_log(bool sync = false) {
@@ -863,7 +863,7 @@ bool Renderer::init() {
     VkApplicationInfo app;
     memset(&app, 0, sizeof(app));
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
-    app.pApplicationName = "cuphead360";
+    app.pApplicationName = "clover360";
     app.apiVersion = VK_API_VERSION_1_0;
     VkInstanceCreateInfo ici;
     memset(&ici, 0, sizeof(ici));
@@ -4025,7 +4025,7 @@ extern "C" int u360_plat_memory_commit(void* p, size_t n) {
 int main() {
     FILE* fresh = fopen(U360_LOG_PATH, "wb");
     if (fresh) fclose(fresh);
-    logf("Cuphead360 (xSDK) %s", U360_GIT_COMMIT);
+    logf("Clover360 (xSDK) %s", U360_GIT_COMMIT);
     {
 #ifdef U360_TEST64
         FILE* q = NULL;   // the test build logs whatever nolog.txt says
@@ -4079,12 +4079,12 @@ int main() {
     // The player's linear memory is reserved first (committed as it grows):
     // xsdk's heap takes the free address space at its first growth.
 #ifdef U360_TEST64
-    static const char* const argv[] = { "cuphead360", "run", "--console", "1", "--data", "/GameData", "--save", "/save",
+    static const char* const argv[] = { "clover360", "run", "--console", "1", "--data", "/GameData", "--save", "/save",
                                         "--test64", "1" };
     const int argc = (int)(sizeof(argv) / sizeof(argv[0]));
 #else
-    static const char* const argv_play[] = { "cuphead360", "run", "--console", "1", "--data", "/GameData", "--save", "/save" };
-    static const char* const argv_invincible[] = { "cuphead360", "run", "--console", "1", "--data", "/GameData", "--save", "/save",
+    static const char* const argv_play[] = { "clover360", "run", "--console", "1", "--data", "/GameData", "--save", "/save" };
+    static const char* const argv_invincible[] = { "clover360", "run", "--console", "1", "--data", "/GameData", "--save", "/save",
                                                    "--invincible", "1" };
     const char* const* argv = g_invincible ? argv_invincible : argv_play;
     const int argc = g_invincible ? (int)(sizeof(argv_invincible) / sizeof(argv_invincible[0])) : (int)(sizeof(argv_play) / sizeof(argv_play[0]));
