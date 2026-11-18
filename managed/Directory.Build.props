@@ -17,5 +17,7 @@
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <InvariantGlobalization>true</InvariantGlobalization>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- the wasm publish (obj/) and the PC builds (obj_pc/) keep separate intermediates: neither compiles the other's -->
+    <DefaultItemExcludes>$(DefaultItemExcludes);obj/**;obj_pc/**</DefaultItemExcludes>
   </PropertyGroup>
 </Project>

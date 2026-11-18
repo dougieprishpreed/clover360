@@ -50,6 +50,11 @@ JOBS = 2
 def run(cmd, **kw):
     if cmd[:2] in (["dotnet", "build"], ["dotnet", "publish"]):
         cmd = cmd + ["-m:%d" % JOBS, "-nologo"]
+    if cmd[:2] == ["dotnet", "build"]:
+        # PC builds keep their own restore and intermediates (obj_pc/): a JIT build's restore over obj/
+        # rewrote project.assets.json under a running wasm publish (its nested builds then lacked
+        # NativeAOT-LLVM's targets: "CompileSingleWasmObject does not exist").
+        cmd = cmd + ["-p:BaseIntermediateOutputPath=obj_pc" + os.sep]
     print("+", " ".join(str(c) for c in cmd), flush=True)
     kw.setdefault("check", True)
     return subprocess.run(cmd, **kw)
@@ -184,7 +189,7 @@ def stage_c(a):
         if os.path.exists(stubs):
             with open(stubs, "rb") as f:
                 text = f.read().decode("utf-8")
-            text = re.sub(r"(?ms)^\w[^\n]*\bi5_u360\w*\([^)]*\) \{.*?^\}\r?\n", "", text)
+            text = re.sub(r"(?ms)^\w[^\n]*\bi4_u360\w*\([^)]*\) \{.*?^\}\r?\n", "", text)
             with open(stubs, "wb") as f:
                 f.write(text.encode("utf-8"))
     if a.segments_in_c:

@@ -24,7 +24,7 @@ namespace Clover360.Player
     /// Modes: 0 texel * colour, 1 screen, 2 multiply, 3 overlay (the blend
     /// colour is the renderer colour), 5 SDF text (texel alpha thresholded).
     /// </summary>
-    internal static unsafe class ConsoleHost
+    internal static unsafe partial class ConsoleHost
     {
         [DllImport("u360", EntryPoint = "frame_begin"), WasmImportLinkage]
         static extern int FrameBegin();
@@ -644,6 +644,8 @@ namespace Clover360.Player
 
         /// <summary>U360_DRAW=managed (a PC check, through U360_GUEST_ENV): the draw list written here, the old way, to compare with.</summary>
         static readonly bool managedDraw = Environment.GetEnvironmentVariable("U360_DRAW") == "managed";
+        /// <summary>3D games (Clover360): Scene3D views with their cameras' UI items (ConsoleHost3D).</summary>
+        public static bool Three = true;
 
         /// <summary>
         /// The frame's draw list through the host: per view its rect and clear,
@@ -978,6 +980,7 @@ namespace Clover360.Player
             // the game's own frames only (not the hourglass's recorded ones), while the level runs locked
             if (tweenHost && FrameTween(tweening && loading == 0 ? 1 : 0) == 0 && tweening && loading == 0) tweenHost = false;
             if (managedDraw) { DrawManaged(views); return; }
+            if (Three) { DrawFrame3D(views); return; }
             float* vh = stackalloc float[13];
             int* a = stackalloc int[ItemSlots];
             foreach (var v in views)

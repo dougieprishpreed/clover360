@@ -3,48 +3,46 @@
 Goal set by the user (2026-11-18): stage a candidate playable console build to `E:\Apps\clover360`.
 Plan and approach: [PLAN.md](PLAN.md). Data survey: [INVESTIGATION.md](INVESTIGATION.md).
 
-## Pipeline (works on PC, JIT)
+## Pipeline
 
 ```
 python tools/build_managed.py --stage patcher,publicize,gen,engine,redirect,jit
-python -I tools/convert_objects.py --game game/CloverPit --out work/GameData
-copy game/CloverPit/CloverPit_Data/RuntimeInitializeOnLoads.json work/GameData/   (done by hand so far)
-dotnet work/managed/jit/Clover360.Player.dll run --frames 900 --report 150
+python -I tools/convert_objects.py --game game/CloverPit --out work/GameData      # also copies RuntimeInitializeOnLoads.json
+python -I tools/convert_textures.py --game game/CloverPit --out work/GameData     # .tex (PC preview, input to convert_console)
+dotnet work/managed/jit/Clover360.Player.dll run --frames 1500 --input work/press_a.txt --preview 1000   # PNG in work/preview3d
+python tools/build_managed.py --stage wasm,c                                      # console C (wasm needs --noscan, in the csproj)
+python -I tools/convert_console.py --data work/GameData                           # ctex (BGRA8 up to 1024 px, DXT above, fonts DXT5)
+python -I tools/convert_audio.py --game game/CloverPit --out work/GameData        # ogg (ffmpeg at C:\ffmpeg)
 ```
 
-- `gen` must rerun after adding/renaming engine methods (it emits stubs for everything not implemented).
-- `redirect` now refuses engine methods whose parameter types don't match the Unity 6 extern (SIGNATURE MISMATCH).
-- `Unity360.Patcher reach --in game/.../Managed --out work/reach.json --types work/scripts_used.txt`:
-  the reachable engine surface (2,435 methods); `work/reach_stubs.txt` = their stub signatures.
-- `uobjects --in managed/lib/public --out work/uobject_types.txt`: Unity object class names (adapter aid).
+- `gen` must rerun after adding/renaming engine methods. `redirect` refuses mismatched signatures.
+- Adapters: `python -I work/u6_adapt.py adapt|dedupe|prune-adapters <errors>` (hand-written U6*.cs wins).
+- `work/press_a.txt`: scripted pad (Right then A every 60 frames) that walks the intro into the game scene.
 
 ## Engine layout (managed/Unity360.Engine)
 
-- `Impl/` compiled. `Port/` = Cuphead360's Unity 2017 engine as forked (reference, not compiled).
-- `Impl/U6*.cs`: hand-written Unity 6 glue (Bind helpers, core objects/transforms, values, app/system,
-  render/camera/material/RT/command buffers, scenes/async/json, player loop + RuntimeInitializeOnLoad).
-- `Impl/Legacy/L_*.cs`: Cuphead360's old glue renamed `L_<name>` (compiles; 39 members pruned);
-  `Impl/Legacy/Adapters.g.cs`: generated Unity 6 adapters onto them (`python -I work/u6_adapt.py adapt`,
-  then `dedupe` when a hand-written U6 file defines the same name, `prune-adapters <errors>` after a
-  failed build). Hand-written always wins.
-- Unity 6 conventions: object args = m_CachedPtr (`Objects.At`), object results = GCHandle
-  (`Objects.Ret`), strings `ManagedSpanWrapper` (`Bind.Str` / `Bind.OutStr`), arrays out
-  `Bind.OutArray`. Value classes (AnimationCurve, Gradient, RectOffset, CommandBuffer) = slot tables.
+- `Impl/` compiled; `Port/` = Cuphead360's Unity 2017 engine (reference only).
+- `Impl/U6*.cs`: Unity 6 glue (Bind, core, values, app, render, scene, audio, video, mesh, player loop).
+- `Impl/Legacy/L_*.cs` + `Adapters.g.cs`: old glue behind generated Unity 6 adapters.
+- `Impl/Scene3D.cs`: lights, skinned meshes (CPU skinning), the 3D draw list per camera; RenderSettings fog.
+- `Impl/SteamStandIn.cs`: Facepunch interface accessors return a non-null pointer (offline Steam).
+- `Effects.Bypass = true` (Program.cs): cameras draw straight into their targets; no OnRenderImage temps.
+
+## Console path (in progress)
+
+- `managed/Clover360.Player/ConsoleHost3D.cs`: per Scene3D view: draw_view, draw_env (lights/fog),
+  draw_mesh per draw (meshes uploaded once via mesh_data, sprites with their own vertices), then that
+  camera's RenderList UI items; overlay canvases last.
+- `console/u360_draw3d.inc` (included by u360_imports.c): transforms, lights, fogs, snaps (PS1),
+  culls on the CPU into `u360_vertex3d` (clip space). Items modes 40 opaque, 41 blend, 42 cutout, 43 add.
+- `console/xsdk/main.cpp`: `make_pipeline3d`, 3D ring (12 MB/frame), modes 40-43 in the item loop;
+  shaders `u360_3d.vert`, `mesh.frag`, `meshcut.frag` (build.sh list updated). Not compiled yet.
+- Imports are `i4_u360...` (module name length 4), not `i5_`.
+- build.sh output: /opt/clover360-xsdk (shared CTR360-XSDK distro: never terminate it).
 
 ## Status (2026-11-18)
 
-- census: 60,722 methods compile on .NET 10; 4 failures (TextCore FontAsset type load: IMGUI/UIToolkit only;
-  Crosstales COM file dialog).
-- run: 00LoadingScene -> game's async init (UniTask through the PlayerLoop hooks, saves via JsonUtility)
-  -> "Game initialization finished!" -> 01IntroScene. Stays in the intro (input not wired yet).
-- Known exceptions: TwitchUiScript/TwitchMaster.Update NRE every frame; PPv2 ColorGrading field decode
-  (byte 444: a Spline/curve parameter layout); CardsInspectorScript ReflectionTypeLoadException;
-  Unity job reflection data (GPUResidentDrawer, harmless).
-- Rendering: nothing drawn yet (no 3D render list, no console renderer).
-
-## Next
-
-1. Intro -> game scene (input: Rewired on the Unity input fallback; check IntroScript).
-2. Fix the exceptions above; mesh/sprite/texture glue (Mesh SetArrayForChannel, Texture filter/wrap).
-3. 3D render list (MeshRenderer/SkinnedMesh/Sprite/Particles/UI) + PC preview capture.
-4. Console: wasm/w2c2/xSDK build, Vulkan renderer with PS1 shader, staging to E:\Apps\clover360.
+- PC JIT: loading -> intro -> game scene with ~8 exceptions; room renders in the preview
+  (notes/first_room_preview.png). Slot machine screen (RT camera, transparent draws) not checked yet.
+- Not done: wasm/C build passing, host_native check, xSDK build, staging; post effects (PSX dither, VHS,
+  PPv2), particles, LineRenderer, video frames, audio on console unverified.

@@ -41,6 +41,9 @@ import texture2ddecoder
 from PIL import Image
 
 
+BGRA_MAX = 1024   # --bgra-max
+
+
 def decode(fmt, w, h, data):
     """mip 0 as an (h, w, 4) uint8 RGBA array, rows in Unity's stored order (bottom first)."""
     if fmt == 25:
@@ -311,7 +314,10 @@ def convert(src, dst, max_size):
         img = halve(img)
     sh, sw = img.shape[:2]
     alpha = img[..., 3]
-    if fmt == 1 or sw * sh <= 64 * 64 or sw % 4 or sh % 4:
+    # Point-sampled pixel art keeps its exact texels (BGRA8) up to --bgra-max; single-channel
+    # font atlases (SDF) above 256 px go to DXT5's alpha, whose 8-level ramps suit distances.
+    big_alpha = fmt == 1 and max(sw, sh) > 256
+    if not big_alpha and (fmt == 1 or sw * sh <= 64 * 64 or sw % 4 or sh % 4 or max(sw, sh) <= BGRA_MAX):
         kind = 3
         payload = img[..., [2, 1, 0, 3]].tobytes()   # BGRA
     elif alpha.min() == 255 or np.all((alpha == 0) | (alpha == 255)):
@@ -363,7 +369,10 @@ def main():
     ap.add_argument("--halved-only", action="store_true",
                     help="only the textures <data>/ctex holds halved (the full-size atlas pages tools/cluster_console.py cuts up)")
     ap.add_argument("--workers", type=int, default=1, help="processes, at below-normal priority")
+    ap.add_argument("--bgra-max", type=int, default=1024, help="textures up to this size stay uncompressed BGRA8 (pixel art)")
     a = ap.parse_args()
+    global BGRA_MAX
+    BGRA_MAX = a.bgra_max
     src_dir = os.path.join(a.data, "textures")
     out_dir = a.out or os.path.join(a.data, "ctex")
     os.makedirs(out_dir, exist_ok=True)

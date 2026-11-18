@@ -601,7 +601,7 @@ static int open_async(int h, const U8* path, U32 len, U32 info) {
  * reader's thread (when no large clip waits) so its first play finds it in memory; batch numbers the load
  * (a load's clips don't push each other out). Large clips (read off the game's thread anyway) and clips
  * already kept are left. */
-void i5_u36011_oggX5Fpreload(wasmModuleInstance* inst, U32 path, U32 len, U32 batch) {
+void i4_u36011_oggX5Fpreload(wasmModuleInstance* inst, U32 path, U32 len, U32 batch) {
     u360_pack_entry e, ea;
     U32 slash = len, end = len;
     const U8* p;
@@ -644,7 +644,7 @@ void i5_u36011_oggX5Fpreload(wasmModuleInstance* inst, U32 path, U32 len, U32 ba
     srt_mutex_unlock(load_lock);
 }
 
-U32 i5_u3608_oggX5Fopen(wasmModuleInstance* inst, U32 path, U32 len, U32 info) {
+U32 i4_u3608_oggX5Fopen(wasmModuleInstance* inst, U32 path, U32 len, U32 info) {
     char full[1024];
     size_t root = strlen(ogg_root);
     unsigned char* data;
@@ -755,7 +755,7 @@ static unsigned ogg_take(u360_ogg* o, float* dst, unsigned frames) {
 }
 
 /* ogg_read(handle, samples, frames): interleaved floats decoded into samples; the frames read (0 at the end). */
-U32 i5_u3608_oggX5Fread(wasmModuleInstance* inst, U32 h, U32 samples, U32 frames) {
+U32 i4_u3608_oggX5Fread(wasmModuleInstance* inst, U32 h, U32 samples, U32 frames) {
     float tmp[4096];
     u360_ogg* o;
     U32 done = 0;
@@ -796,7 +796,7 @@ static U32 ogg_seek_locked(u360_ogg* o, U32 frame) {
 }
 
 /* ogg_seek(handle, frame): 1 if the next read starts there. */
-U32 i5_u3608_oggX5Fseek(wasmModuleInstance* inst, U32 h, U32 frame) {
+U32 i4_u3608_oggX5Fseek(wasmModuleInstance* inst, U32 h, U32 frame) {
     U32 ok;
     (void)inst;
     if (h >= OGG_MAX) return 0;
@@ -841,7 +841,7 @@ static void ogg_close_now(U32 h) {
     ogg_unlock(h);
 }
 
-void i5_u3609_oggX5Fclose(wasmModuleInstance* inst, U32 h) {
+void i4_u3609_oggX5Fclose(wasmModuleInstance* inst, U32 h) {
     (void)inst;
     if (h < OGG_MAX && oggs[h].loading) {
         ogg_lock(h);
@@ -988,7 +988,7 @@ static void conts_forget(U32 kind, U32 id) {
 /* pcm_decode(handle, frames_out): a clip just opened, decoded whole into host
  * memory: an id for mix_voice (frames_out its frames), -1 without memory. The
  * handle stays open (ogg_close it). */
-U32 i5_u36010_pcmX5Fdecode(wasmModuleInstance* inst, U32 h, U32 out) {
+U32 i4_u36010_pcmX5Fdecode(wasmModuleInstance* inst, U32 h, U32 out) {
     u360_ogg* o;
     unsigned length, got = 0, n;
     short* data;
@@ -1026,7 +1026,7 @@ U32 i5_u36010_pcmX5Fdecode(wasmModuleInstance* inst, U32 h, U32 out) {
 }
 
 /* pcm_free(id) */
-void i5_u3608_pcmX5Ffree(wasmModuleInstance* inst, U32 id) {
+void i4_u3608_pcmX5Ffree(wasmModuleInstance* inst, U32 id) {
     (void)inst;
     if (id >= PCM_MAX || pcms[id].data == NULL) return;
     game_lock();
@@ -1070,7 +1070,7 @@ void u360_audio_memory(unsigned out[7]) {
 
 /* mix_begin(frames): the block to mix into, silent; the frames the audio thread carried the last mix on
  * since (its voices go on from there in this one). The mixer is the game's until mix_end. */
-U32 i5_u3609_mixX5Fbegin(wasmModuleInstance* inst, U32 frames) {
+U32 i4_u3609_mixX5Fbegin(wasmModuleInstance* inst, U32 frames) {
     (void)inst;
     if (mix_open) game_unlock();   /* one begun and never ended */
     game_lock();
@@ -1222,7 +1222,7 @@ static U32 mix_one(U32 kind, U32 id, U32 start, U32 frames, U32 loop, U32 total,
  * (mix_one). A voice the audio thread carried on goes on from where it got to. out: f0, t, the samples
  * stepped since the start or the last wrap, 1 if it wrapped, and the position at the wrap (f0, t); a
  * voice carried on is given as wrapped at its new position as the block starts. */
-U32 i5_u3609_mixX5Fvoice(wasmModuleInstance* inst, U32 key, U32 kind, U32 id, U32 start, U32 frames, U32 loop, U32 total,
+U32 i4_u3609_mixX5Fvoice(wasmModuleInstance* inst, U32 key, U32 kind, U32 id, U32 start, U32 frames, U32 loop, U32 total,
                           U32 channels, U32 f0, F32 t, U32 istep, F32 fstep, F32 gl, F32 gr, U32 out) {
     U32 stepped = 0, wrapped = 0, wrap_f0 = 0, ended = 0, k;
     float wrap_t = 0.0f;
@@ -1286,7 +1286,7 @@ U32 i5_u3609_mixX5Fvoice(wasmModuleInstance* inst, U32 key, U32 kind, U32 id, U3
 }
 
 /* mix_end(frames): the block to the platform; its voices are what the audio thread carries on. */
-void i5_u3607_mixX5Fend(wasmModuleInstance* inst, U32 frames) {
+void i4_u3607_mixX5Fend(wasmModuleInstance* inst, U32 frames) {
     (void)inst;
     if (frames > mix_frames) frames = mix_frames;
     if (frames > 0) u360_plat_audio_native(mix_block, (int)frames);

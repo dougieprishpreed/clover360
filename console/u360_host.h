@@ -104,6 +104,14 @@ typedef struct u360_view {
     float a;
 } u360_view;
 
+/* A 3D vertex (32 bytes): clip space (Unity's: y up, z -w..w), uv, the lit colour and the blend
+ * colour (rgb white; alpha the cutoff for mode 42). Items of modes 40-43 take theirs from
+ * u360_frame.vertices3d: 40 opaque, 41 alpha blended, 42 cut out, 43 additive, 44 SDF text. */
+typedef struct u360_vertex3d {
+    float x, y, z, w, u, v;
+    unsigned char color[4], blend[4];
+} u360_vertex3d;
+
 typedef struct u360_frame {
     const u360_view* views;
     unsigned view_count;
@@ -111,6 +119,8 @@ typedef struct u360_frame {
     unsigned item_count;
     const u360_vertex* vertices;
     unsigned vertex_count;
+    const u360_vertex3d* vertices3d;
+    unsigned vertex3d_count;
     double build_ms; /* the glue's time writing it */
     unsigned loading; /* the game's loading screen, its hourglass faded in (the host may draw it again while the game is held up):
                          0 if not, else 0x80000000 | the hourglass's cycle in ms << 16 | where it is in its cycle, ms */

@@ -330,6 +330,10 @@ def main():
         with open(gen, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
     plans[""].append((gen, "artscale.txt"))
+    # the build's [RuntimeInitializeOnLoadMethod] list (CustomLoop.RuntimeInit reads it from GameData)
+    for j in ("RuntimeInitializeOnLoads.json", "ScriptingAssemblies.json"):
+        if os.path.exists(os.path.join(a.data, j)):
+            plans[""].append((os.path.join(a.data, j), j))
     # The old layouts' textures and clips (staged names, loose files), and packs not written this time.
     removed = 0
     for sub in ("ctex", "audio"):

@@ -190,6 +190,9 @@ namespace Clover360.Player
             Platform.SaveRoot = System.IO.Path.GetFullPath(save);
             Platform.Guard(Platform.SaveRoot);
             Platform.AssemblyDumpDir = System.IO.Path.GetFullPath("work/managed/dumped");
+            // CloverPit draws its own post effects on the host: cameras render straight into their targets.
+            Effects.Bypass = true;
+            RenderList.WorldCanvasesIn3D = true;
             if (console)
             {
                 // The 64-bit check: failures only in play builds; the test build logs every result and stops

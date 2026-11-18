@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using Unity360.Engine;
 using UnityEngine;
 
@@ -100,8 +101,10 @@ namespace Clover360.Player
 
         static float[] col = new float[0], dep = new float[0];
         static int drawnPixels;
+        static bool sdf3d;
         static readonly Dictionary<RenderTexture, float[]> frameTargets = new Dictionary<RenderTexture, float[]>(ReferenceEqualityComparer.Instance as IEqualityComparer<RenderTexture>);
         static readonly bool traceItems = Environment.GetEnvironmentVariable("U360_PREVIEW_ITEMS") == "1";
+        static readonly string traceCam = Environment.GetEnvironmentVariable("U360_PREVIEW_CAMERA");
         static int cw, ch;
 
         public static void Write(int frame)
@@ -109,6 +112,7 @@ namespace Clover360.Player
             texDir ??= Path.Combine(AssetDb.Root, "textures");
             var views = Scene3D.Build();
             frameTargets.Clear();
+            var uiViews = RenderList.Build();
             float[] screen = new float[W * H * 4];
             foreach (var v in views)
             {
@@ -124,6 +128,14 @@ namespace Clover360.Player
                 drawnPixels = 0;
                 foreach (var d in v.Opaque) Raster(v, d, false);
                 foreach (var d in v.Transparent) Raster(v, d, true);
+                // the camera's UI on top, in its target's pixels (as the console host sends them)
+                float fullW = v.Target != null ? Icalls.RtWidth(v.Target) : Icalls.ScreenWidth, fullH = v.Target != null ? Icalls.RtHeight(v.Target) : Icalls.ScreenHeight;
+                foreach (var rv in uiViews)
+                    if (ReferenceEquals(rv.Camera, v.Camera))
+                        foreach (var it in rv.Items) if (it.Kind == "ui") RasterItem(it, fullW, fullH);
+                if (traceCam != null && v.Camera.Name == traceCam)
+                    foreach (var d in v.Opaque.Concat(v.Transparent))
+                        Console.WriteLine($"PREVIEW    draw {d.Name} kind={d.Kind} queue={d.Queue} shader={(d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name : "-")} tex={d.Texture?.name} color={d.Color} kw={string.Join(" ", d.Mat?.Keywords ?? new List<string>())}");
                 Console.WriteLine($"PREVIEW  camera {v.Camera.Name} depth={v.Camera.Depth} target={(v.Target == null ? "screen" : v.Target.name + " " + tw + "x" + th)} clear={v.Clear} bg={v.Background} mask={v.Camera.CullingMask:X} ortho={v.Camera.Ortho} fov={v.Camera.Fov} near={v.Camera.Near} far={v.Camera.Far} opaque={v.Opaque.Count} transparent={v.Transparent.Count} lights={v.Lights.Count} pixels={drawnPixels} eye={v.Eye}");
                 if (v.Target != null)
                 {
@@ -135,18 +147,18 @@ namespace Clover360.Player
             }
             // the screen's UI on top
             col = screen; cw = W; ch = H;
-            var ui = RenderList.Build();
+            var ui = uiViews;
             foreach (var rv in ui)
             {
                 int n = 0;
                 foreach (var it in rv.Items) if (it.Kind == "ui") n++;
                 Console.WriteLine($"PREVIEW  ui view camera={rv.Camera?.Name ?? "overlay"} target={(rv.Target == null ? "screen" : rv.Target.name)} blit={rv.IsBlit} items={rv.Items.Count} ui={n}");
-                if (rv.Target != null) continue;
+                if (rv.Target != null || rv.Camera != null) continue;
                 foreach (var it in rv.Items)
                     if (it.Kind == "ui" || it.Kind == "mask")
                     {
                         if (traceItems) Console.WriteLine($"PREVIEW   item {it.Name} tex={it.Texture?.GetType().Name}:{it.Texture?.name} verts={it.Screen?.Length} tint={it.Tint}");
-                        RasterItem(it);
+                        RasterItem(it, Icalls.ScreenWidth, Icalls.ScreenHeight);
                     }
             }
             var png = new byte[W * H * 4];
@@ -157,7 +169,7 @@ namespace Clover360.Player
             Directory.CreateDirectory(Dir);
             Png.Write(Path.Combine(Dir, $"frame_{frame:D5}.png"), png, W, H);
             int draws = 0; foreach (var v in views) draws += v.Opaque.Count + v.Transparent.Count;
-            Console.WriteLine($"PREVIEW frame {frame}: {views.Count} cameras, {draws} 3D draws -> {Dir}");
+            Console.WriteLine($"PREVIEW frame {frame}: {views.Count} cameras, {draws} 3D draws ({Scene3D.CulledDraws} culled so far) -> {Dir}");
         }
 
         static void Begin(float[] target, int w, int h, Scene3D.View v)
@@ -216,6 +228,7 @@ namespace Clover360.Player
             string shader = d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name ?? "" : "";
             bool lit = shader.StartsWith("PSXEffects", StringComparison.Ordinal) || shader == "Standard" || shader.StartsWith("Legacy Shaders/Diffuse", StringComparison.Ordinal);
             bool cutout = d.Mat != null && (d.Mat.Keywords.Contains("CUTOUT") || d.Mat.Keywords.Contains("_ALPHATEST_ON"));
+            sdf3d = shader.StartsWith("TextMeshPro/Distance", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro/Mobile/Distance", StringComparison.Ordinal);
             float cutoff = d.Mat != null && d.Mat.Floats.TryGetValue(cutoffId, out var co) ? co : 0.5f;
             var mvp = v.Proj * v.ViewM * d.World;
             var vs = new V[pos.Length];
@@ -288,7 +301,8 @@ namespace Clover360.Player
                     {
                         int tx = ((int)Math.Floor(u * tex.W) % tex.W + tex.W) % tex.W, ty = ((int)Math.Floor(v * tex.H) % tex.H + tex.H) % tex.H;
                         int ti = (ty * tex.W + tx) * 4;
-                        r *= tex.Rgba[ti] / 255f; g *= tex.Rgba[ti + 1] / 255f; bl *= tex.Rgba[ti + 2] / 255f; al *= tex.Rgba[ti + 3] / 255f;
+                        if (sdf3d) al *= Math.Clamp((tex.Rgba[ti + 3] / 255f - 0.4f) * 5f, 0f, 1f);
+                        else { r *= tex.Rgba[ti] / 255f; g *= tex.Rgba[ti + 1] / 255f; bl *= tex.Rgba[ti + 2] / 255f; al *= tex.Rgba[ti + 3] / 255f; }
                     }
                     if (cutout && al < cutoff) continue;
                     int o = i * 4;
@@ -306,13 +320,13 @@ namespace Clover360.Player
         }
 
         /// <summary>A screen UI item (pixels in the engine's screen size, origin bottom-left).</summary>
-        static void RasterItem(RenderList.Item it)
+        static void RasterItem(RenderList.Item it, float fullW, float fullH)
         {
             if (it.Screen == null || it.Triangles == null) return;
             var tex = TexOf(it.Texture);
             string shader = it.Material != null && MaterialState.Of(it.Material)?.Shader is Shader sh ? Objects.Of(sh)?.Name ?? "" : "";
             bool sdf = shader.StartsWith("TextMeshPro/Distance", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro/Mobile", StringComparison.Ordinal);
-            float sx = cw / (float)Icalls.ScreenWidth, sy = ch / (float)Icalls.ScreenHeight;
+            float sx = cw / fullW, sy = ch / fullH;
             var saveDep = dep;
             for (int t = 0; t + 2 < it.Triangles.Length; t += 3)
             {

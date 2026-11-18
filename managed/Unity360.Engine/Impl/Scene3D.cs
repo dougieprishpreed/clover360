@@ -149,6 +149,8 @@ namespace Unity360.Engine
             public int[] Triangles;
             public Renderer Renderer;
             public string Name;
+            /// <summary>Canvas meshes: hierarchy order within their canvas (drawn back to front by canvas, then in order).</summary>
+            public int Sequence;
         }
 
         public sealed class View
@@ -223,7 +225,11 @@ namespace Unity360.Engine
                 foreach (var r in Typed.MeshRenderers) Gather(v, cam, r);
                 foreach (var r in skinned) Gather(v, cam, r);
                 foreach (var r in Typed.SpriteRenderers) GatherSprite(v, cam, r);
-                v.Transparent.Sort((a, b) => a.Queue != b.Queue ? a.Queue.CompareTo(b.Queue) : b.Distance.CompareTo(a.Distance));
+                foreach (var cv in Typed.Canvases)
+                    if (cv.Mode == RenderMode.WorldSpace && !cv.Destroyed && cv.Enabled && cv.GameObject != null && cv.GameObject.ActiveInHierarchy && !cv.GameObject.IsAsset
+                        && (cam.CullingMask & (1 << cv.GameObject.Layer)) != 0 && IsRootCanvas(cv))
+                        GatherCanvas(v, cv);
+                v.Transparent.Sort((a, b) => a.Queue != b.Queue ? a.Queue.CompareTo(b.Queue) : a.Distance != b.Distance ? b.Distance.CompareTo(a.Distance) : a.Sequence.CompareTo(b.Sequence));
                 v.Opaque.Sort((a, b) => a.Queue.CompareTo(b.Queue));
                 views.Add(v);
             }
@@ -253,6 +259,7 @@ namespace Unity360.Engine
             }
             if (md == null || md.Vertices.Length == 0) return;
             var world = r.GameObject.Transform.LocalToWorld;
+            if (kind == 0 && Culled(v, world, md.Bounds)) { CulledDraws++; return; }
             for (int s = 0; s < md.SubMeshes.Count; s++)
             {
                 if (md.Topologies[s] != MeshTopology.Triangles || md.SubMeshes[s].Length == 0) continue;
@@ -268,6 +275,88 @@ namespace Unity360.Engine
                 };
                 Add(v, d);
             }
+        }
+
+        public static int CulledDraws;
+        static int canvasSeq;
+        static readonly string traceCanvas = Environment.GetEnvironmentVariable("U360_TRACE_CANVAS3D");
+
+        static bool IsRootCanvas(NCanvas cv)
+        {
+            for (var t = cv.GameObject.Transform.Parent; t != null; t = t.Parent)
+                foreach (var c in t.GameObject.Components) if (c is NCanvas) return false;
+            return true;
+        }
+
+        /// <summary>A world-space canvas: its canvas renderers' meshes in hierarchy order, at the canvas's distance.</summary>
+        static void GatherCanvas(View v, NCanvas cv)
+        {
+            var root = cv.GameObject.Transform;
+            var c = root.Position;
+            float dist = (c - v.Eye).sqrMagnitude;
+            void Walk(NTransform t)
+            {
+                if (!t.GameObject.ActiveSelf) return;
+                foreach (var comp in t.GameObject.Components)
+                {
+                    if (!(comp is NCanvasRenderer cr)) continue;
+                    if (traceCanvas != null && cr.Name.Contains(traceCanvas))
+                        Log.Line($"CANVAS3D {cr.Name}: mesh {(cr.Mesh == null ? "none" : cr.Mesh.Vertices.Length + " verts")} alpha {cr.InheritedAlpha} color {cr.Color} tex {cr.Texture?.name} cull {cr.Cull} materials {cr.Materials.Length}");
+                    if (cr.Mesh == null || cr.Mesh.Vertices.Length == 0) continue;
+                    float alpha = cr.InheritedAlpha;
+                    if (alpha <= 0.003f || cr.Color.a <= 0.003f) continue;
+                    var md = cr.Mesh;
+                    var tris = md.SubMeshes.Count > 0 ? md.SubMeshes[0] : null;
+                    if (tris == null || tris.Length == 0) continue;
+                    var u4 = md.Uv[0];
+                    var uv = new Vector2[md.Vertices.Length];
+                    if (u4 != null) for (int i = 0; i < uv.Length && i < u4.Length; i++) uv[i] = new Vector2(u4[i].x, u4[i].y);
+                    var mat = cr.Materials.Length > 0 ? cr.Materials[0] : null;
+                    var col = cr.Color; col.a *= alpha;
+                    var ms0 = MaterialState.Of(mat);
+                    var tex = cr.Texture;
+                    // TextMesh Pro hands its canvas renderers no texture: the font atlas is the material's
+                    if (tex == null && ms0 != null && ms0.Textures.TryGetValue(mainTexId, out var mt)) tex = mt;
+                    var d = new Draw
+                    {
+                        Kind = 2, World = t.LocalToWorld, Material = mat, Mat = ms0, Texture = tex,
+                        Color = col, Queue = 3000, Vertices = md.Vertices, Uv = uv, Colors = md.Colors, Triangles = tris, Name = cr.Name,
+                    };
+                    d.Distance = dist;
+                    d.Sequence = canvasSeq++;
+                    (v.Transparent).Add(d);
+                }
+                foreach (var ch in t.Children) Walk(ch);
+            }
+            Walk(root);
+        }
+
+        /// <summary>
+        /// Whether a box (local bounds under a world matrix) lies wholly outside one of the camera's
+        /// frustum planes: its 8 corners in clip space, all beyond the same side.
+        /// </summary>
+        static bool Culled(View v, Matrix4x4 world, Bounds b)
+        {
+            var e = b.extents;
+            if (e.x == 0f && e.y == 0f && e.z == 0f) return false;   // bounds not known
+            var m = v.Proj * v.ViewM * world;
+            int outL = 0, outR = 0, outB = 0, outT = 0, outN = 0, outF = 0;
+            var c = b.center;
+            for (int i = 0; i < 8; i++)
+            {
+                float x = c.x + ((i & 1) != 0 ? e.x : -e.x), y = c.y + ((i & 2) != 0 ? e.y : -e.y), z = c.z + ((i & 4) != 0 ? e.z : -e.z);
+                float cx = m.m00 * x + m.m01 * y + m.m02 * z + m.m03;
+                float cy = m.m10 * x + m.m11 * y + m.m12 * z + m.m13;
+                float cz = m.m20 * x + m.m21 * y + m.m22 * z + m.m23;
+                float cw = m.m30 * x + m.m31 * y + m.m32 * z + m.m33;
+                if (cx < -cw) outL++;
+                if (cx > cw) outR++;
+                if (cy < -cw) outB++;
+                if (cy > cw) outT++;
+                if (cz < -cw) outN++;
+                if (cz > cw) outF++;
+            }
+            return outL == 8 || outR == 8 || outB == 8 || outT == 8 || outN == 8 || outF == 8;
         }
 
         static void GatherSprite(View v, NCamera cam, NSpriteRenderer r)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export the game's AudioClips as Ogg Vorbis files the engine decodes.
 
-    convert_audio.py --game <GOG Cuphead folder> --out <GameData dir> [--files a,b] [--bundles] [--only-missing] [--quality Q]
+    convert_audio.py --game <game folder> --out <GameData dir> [--files a,b] [--bundles] [--only-missing] [--quality Q]
 
 Writes <out>/audio/<key>.ogg for every AudioClip, where <key> is the
 converted object file's path below objects/ (slashes as "_", without
@@ -62,7 +62,10 @@ def main():
     ap.add_argument("--only-missing", action="store_true")
     ap.add_argument("--quality", type=float, default=5)
     a = ap.parse_args()
-    data = os.path.join(a.game, "Cuphead_Data")
+    datas = [d for d in os.listdir(a.game) if d.endswith("_Data") and os.path.exists(os.path.join(a.game, d, "globalgamemanagers"))]
+    if not datas:
+        sys.exit("not a Unity game folder: " + a.game)
+    data = os.path.join(a.game, datas[0])
     if os.path.abspath(a.out).startswith(os.path.abspath(a.game)):
         sys.exit("--out must be outside the game folder")
     outdir = os.path.join(a.out, "audio")

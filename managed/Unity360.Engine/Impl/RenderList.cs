@@ -180,6 +180,8 @@ namespace Unity360.Engine
         }
 
         public static Camera Current;
+        /// <summary>3D games: world-space canvases are drawn by Scene3D (in the scene, depth tested), not as screen items.</summary>
+        public static bool WorldCanvasesIn3D;
         static readonly bool traceUi = Environment.GetEnvironmentVariable("U360_TRACE_UI") == "1";
 
         /// <summary>
@@ -1129,6 +1131,7 @@ namespace Unity360.Engine
                 }
                 foreach (var cv in canvases)
                 {
+                    if (WorldCanvasesIn3D && cv.Mode == RenderMode.WorldSpace) continue;   // Scene3D draws them, depth tested
                     bool mine = cv.Mode == RenderMode.WorldSpace || (cv.Mode == RenderMode.ScreenSpaceCamera && cv.WorldCamera != null && Objects.Of(cv.WorldCamera) == cam)
                         || (cv.Mode == RenderMode.ScreenSpaceCamera && cv.WorldCamera == null && false);
                     if (!mine || (cam.CullingMask & (1 << cv.GameObject.Layer)) == 0) continue;

@@ -1,8 +1,8 @@
-# Cuphead360's Xbox 360 build on the open xSDK (github.com/xenosworks/xsdk)
+# Clover360's Xbox 360 build on the open xSDK (github.com/xenosworks/xsdk)
 # and vulkan4xenon. console/xsdk/build.sh writes the shaders and configures
 # this with xsdk's toolchain file.
 cmake_minimum_required(VERSION 3.22)
-project(cuphead360 C CXX ASM)
+project(clover360 C CXX ASM)
 
 if(NOT XSDK)
     message(FATAL_ERROR "Configure with -DCMAKE_TOOLCHAIN_FILE=<xsdk>/cmake/xsdk.cmake")
@@ -57,37 +57,37 @@ file(GLOB PLAYER_COLD "${U360_PLAYER_C}/*_cold.c")
 set(U360_COLD_OPTIONS "-Os" CACHE STRING "the rarely-run files' options (build.sh: U360_COLD_OPTIONS)")
 set_source_files_properties(${PLAYER_COLD} PROPERTIES COMPILE_OPTIONS "${U360_COLD_OPTIONS}")
 
-add_executable(cuphead360 "${CONSOLE}/xsdk/main.cpp" "${CONSOLE}/xsdk/big_alloc.c" "${CONSOLE}/xsdk/probe64.c"
+add_executable(clover360 "${CONSOLE}/xsdk/main.cpp" "${CONSOLE}/xsdk/big_alloc.c" "${CONSOLE}/xsdk/probe64.c"
     "${CONSOLE}/xsdk/probe64_raw.S" "${U360_SHADERS}/u360_shaders.c")
-target_include_directories(cuphead360 PRIVATE "${CONSOLE}" "${U360_SHADERS}")
-target_include_directories(cuphead360 SYSTEM PRIVATE
+target_include_directories(clover360 PRIVATE "${CONSOLE}" "${U360_SHADERS}")
+target_include_directories(clover360 SYSTEM PRIVATE
     "${VULKAN4XENON}/include" "${VULKAN4XENON}/third_party/vulkan-headers/include")
-target_compile_options(cuphead360 PRIVATE ${COMMON_FLAGS})
+target_compile_options(clover360 PRIVATE ${COMMON_FLAGS})
 set_source_files_properties("${CONSOLE}/xsdk/main.cpp" PROPERTIES COMPILE_OPTIONS
     "-std=gnu++11;-Wall;-Wextra;-Wno-unused-parameter;-Wno-missing-field-initializers;-Wno-unused-function")
 set_source_files_properties("${U360_SHADERS}/u360_shaders.c" PROPERTIES COMPILE_OPTIONS "-std=gnu99;-w")
 set_source_files_properties("${CONSOLE}/xsdk/big_alloc.c" "${CONSOLE}/xsdk/probe64.c" PROPERTIES COMPILE_OPTIONS
     "-std=gnu99;-Wall;-Wextra")
 if(U360_GIT_COMMIT)
-    target_compile_definitions(cuphead360 PRIVATE U360_GIT_COMMIT="${U360_GIT_COMMIT}")
+    target_compile_definitions(clover360 PRIVATE U360_GIT_COMMIT="${U360_GIT_COMMIT}")
 endif()
-# The 64-bit test build (build.sh with U360_TEST64=1: cuphead360_test.xex): its own log, the player started
+# The 64-bit test build (build.sh with U360_TEST64=1: clover360_test.xex): its own log, the player started
 # with --test64 (Test64.cs logs every result and stops before the saves).
 option(U360_TEST64 "the 64-bit test build" OFF)
-set(U360_TEST_NAME "cuphead360_test" CACHE STRING "the test build's name: its .xex and .txt log")
+set(U360_TEST_NAME "clover360_test" CACHE STRING "the test build's name: its .xex and .txt log")
 if(U360_TEST64)
-    target_compile_definitions(cuphead360 PRIVATE U360_TEST64 U360_TEST_NAME="${U360_TEST_NAME}")
+    target_compile_definitions(clover360 PRIVATE U360_TEST64 U360_TEST_NAME="${U360_TEST_NAME}")
 endif()
 
-target_link_libraries(cuphead360 PRIVATE u360_player "${VULKAN4XENON}/build/libvulkan4xenon.a")
-set_property(TARGET cuphead360 APPEND PROPERTY LINK_DEPENDS "${VULKAN4XENON}/build/libvulkan4xenon.a")
-target_link_options(cuphead360 PRIVATE "-Wl,--gc-sections,--no-warn-execstack,-Map,${CMAKE_CURRENT_BINARY_DIR}/cuphead360.map")
+target_link_libraries(clover360 PRIVATE u360_player "${VULKAN4XENON}/build/libvulkan4xenon.a")
+set_property(TARGET clover360 APPEND PROPERTY LINK_DEPENDS "${VULKAN4XENON}/build/libvulkan4xenon.a")
+target_link_options(clover360 PRIVATE "-Wl,--gc-sections,--no-warn-execstack,-Map,${CMAKE_CURRENT_BINARY_DIR}/clover360.map")
 # Big blocks from the kernel's pages, given back whole (big_alloc.c).
-target_link_options(cuphead360 PRIVATE "-Wl,--wrap=malloc,--wrap=free,--wrap=realloc,--wrap=calloc")
+target_link_options(clover360 PRIVATE "-Wl,--wrap=malloc,--wrap=free,--wrap=realloc,--wrap=calloc")
 # The runtime's waits, sleeps and file calls pass through main.cpp, which marks
 # and counts them in the log's heartbeat.
-target_link_options(cuphead360 PRIVATE "-Wl,--wrap=srt_clock_wait_until,--wrap=srt_plat_sleep_ns"
+target_link_options(clover360 PRIVATE "-Wl,--wrap=srt_clock_wait_until,--wrap=srt_plat_sleep_ns"
     "-Wl,--wrap=srt_plat_open,--wrap=srt_plat_read,--wrap=srt_plat_seek")
 # The player's memory growth makes room from textures first (main.cpp).
-target_link_options(cuphead360 PRIVATE "-Wl,--wrap=srt_plat_commit")
-xsdk_add_xex(cuphead360 TITLE_ID ${U360_TITLE_ID} NAME "Cuphead360")
+target_link_options(clover360 PRIVATE "-Wl,--wrap=srt_plat_commit")
+xsdk_add_xex(clover360 TITLE_ID ${U360_TITLE_ID} NAME "Clover360")

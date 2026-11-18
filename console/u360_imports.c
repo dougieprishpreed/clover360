@@ -38,13 +38,13 @@ static void stderr_sink(const char* text, size_t len, void* user) {
     u360_plat_log(text, len);
 }
 
-U32 i5_u36011_frameX5Fbegin(wasmModuleInstance* inst) {
+U32 i4_u36011_frameX5Fbegin(wasmModuleInstance* inst) {
     (void)inst;
     if (u360_frame_drain) drain_stdout();
     return (U32)u360_plat_frame_begin();
 }
 
-void i5_u36010_hostX5Fstats(wasmModuleInstance* inst, U32 out, U32 n) {
+void i4_u36010_hostX5Fstats(wasmModuleInstance* inst, U32 out, U32 n) {
     unsigned v[U360_HOST_STATS];
     unsigned i, k = n > U360_HOST_STATS ? U360_HOST_STATS : n;
     U8* s;
@@ -60,13 +60,13 @@ void i5_u36010_hostX5Fstats(wasmModuleInstance* inst, U32 out, U32 n) {
 
 /* A line from the 64-bit check (Test64.cs) straight to the host's log, past the game's console output,
  * which the console's test build compiles -Os like the code under test. */
-void i5_u3608_logX5Fline(wasmModuleInstance* inst, U32 text, U32 len) {
+void i4_u3608_logX5Fline(wasmModuleInstance* inst, U32 text, U32 len) {
     (void)inst;
     if (len == 0 || !srt_mem_ok(text, len)) return;
     u360_plat_log((const char*)srt_mem_ptr(text), len);
 }
 
-U32 i5_u3603_pad(wasmModuleInstance* inst, U32 index, U32 state) {
+U32 i4_u3603_pad(wasmModuleInstance* inst, U32 index, U32 state) {
     u360_pad p;
     U8* s;
     (void)inst;
@@ -755,7 +755,7 @@ static int draw_texture(int id) {
     return id >= U360_RT_BASE ? id : plat_id(id);
 }
 
-void i5_u3609_drawX5Fview(wasmModuleInstance* inst, U32 view) {
+void i4_u3609_drawX5Fview(wasmModuleInstance* inst, U32 view) {
     const U8* p;
     float xywh[4];
     (void)inst;
@@ -933,7 +933,7 @@ static void draw_item_unclipped(u360_item* it, const U8* tri, U32 ntri, const U8
     draw_views[draw_view_count - 1].items++;
 }
 
-void i5_u3609_drawX5Fitem(wasmModuleInstance* inst, U32 args) {
+void i4_u3609_drawX5Fitem(wasmModuleInstance* inst, U32 args) {
     static const U8 white[4] = { 255, 255, 255, 255 };
     const U8 *a, *tri, *pos, *uv = NULL, *col = NULL;
     U32 flags, ntri, npos, nuv, ncol, i;
@@ -1039,7 +1039,7 @@ void i5_u3609_drawX5Fitem(wasmModuleInstance* inst, U32 args) {
 }
 
 /* frame_tween(on): this frame of the game's has a frame drawn after it, in between (1 if the platform does). */
-U32 i5_u36011_frameX5Ftween(wasmModuleInstance* inst, U32 on) {
+U32 i4_u36011_frameX5Ftween(wasmModuleInstance* inst, U32 on) {
     (void)inst;
     draw_tween = u360_plat_tween((int)on);
     return (U32)draw_tween;
@@ -1087,7 +1087,7 @@ static void tween_item(unsigned idx, U32 key, int affine, float b0, float b1) {
 /* ConsoleHost: this frame is the loading screen with its hourglass faded in (0 if not; else
  * 0x80000000 | the hourglass's cycle in ms << 16 | where it is in it, ms: u360_frame.loading). */
 static unsigned draw_loading;
-void i5_u36014_loadingX5Fscreen(wasmModuleInstance* inst, U32 on) {
+void i4_u36014_loadingX5Fscreen(wasmModuleInstance* inst, U32 on) {
     (void)inst;
     draw_loading = on;
 }
@@ -1333,7 +1333,7 @@ static void learn_drawn(void) {
 }
 
 /* A scene activated (SceneLoad, ConsoleHost): its learned read-ahead begins. */
-void i5_u36014_texturesX5Flevel(wasmModuleInstance* inst, U32 name, U32 len) {
+void i4_u36014_texturesX5Flevel(wasmModuleInstance* inst, U32 name, U32 len) {
     char scene[128];
     (void)inst;
     if (len == 0 || len >= sizeof(scene) || !srt_mem_ok(name, len)) {
@@ -1349,7 +1349,7 @@ void i5_u36014_texturesX5Flevel(wasmModuleInstance* inst, U32 name, U32 len) {
  * which writes it without holding the frame up where it can. */
 /* (1 taken; 0 not: the game then writes it itself through the runtime's files.) The game joins its folder and file
  * with both separators ("Cuphead\/cuphead_player_data..."): one forward slash between names here. */
-U32 i5_u36016_fileX5FwriteX5Flater(wasmModuleInstance* inst, U32 path, U32 path_len, U32 data, U32 len) {
+U32 i4_u36016_fileX5FwriteX5Flater(wasmModuleInstance* inst, U32 path, U32 path_len, U32 data, U32 len) {
     char host[768];
     size_t r = strlen(learn_root);
     (void)inst;
@@ -1502,7 +1502,9 @@ static const u360_view* fold_frame(unsigned* count) {
     return fold_views;
 }
 
-void i5_u3608_drawX5Fend(wasmModuleInstance* inst) {
+#include "u360_draw3d.inc"
+
+void i4_u3608_drawX5Fend(wasmModuleInstance* inst) {
     u360_frame f;
     (void)inst;
     f.loading = draw_loading;
@@ -1511,6 +1513,8 @@ void i5_u3608_drawX5Fend(wasmModuleInstance* inst) {
     f.item_count = draw_item_count;
     f.vertices = draw_verts;
     f.vertex_count = draw_vert_count;
+    f.vertices3d = draw_verts3d;
+    f.vertex3d_count = draw_vert3d_count;
     f.build_ms = draw_build_ms;
     u360_plat_draw(&f);
     if (f.loading == 0) learn_drawn();
@@ -1527,6 +1531,7 @@ void i5_u3608_drawX5Fend(wasmModuleInstance* inst) {
     tween_cur ^= 1u;
     tween_gen[tween_cur]++;
     draw_view_count = draw_item_count = draw_vert_count = 0;
+    draw_vert3d_count = 0;
     draw_build_ms = 0;
 }
 
@@ -1534,7 +1539,7 @@ void i5_u3608_drawX5Fend(wasmModuleInstance* inst) {
  * read into the same frame: its colours already carry the renderer colour
  * for modes 0 and 5 and their alpha scale for 1-3, so the blend colour is
  * white there and the renderer colour's rgb for the blend modes. */
-void i5_u3606_submit(wasmModuleInstance* inst, U32 data, U32 len) {
+void i4_u3606_submit(wasmModuleInstance* inst, U32 data, U32 len) {
     const U8* d;
     unsigned p = 8, v, i, views;
     (void)inst;
@@ -1589,10 +1594,10 @@ void i5_u3606_submit(wasmModuleInstance* inst, U32 data, U32 len) {
             p += 28 + n * 20;
         }
     }
-    i5_u3608_drawX5Fend(inst);
+    i4_u3608_drawX5Fend(inst);
 }
 
-void i5_u36012_textureX5Ffile(wasmModuleInstance* inst, U32 id, U32 key, U32 len) {
+void i4_u36012_textureX5Ffile(wasmModuleInstance* inst, U32 id, U32 key, U32 len) {
     char name[512];
     (void)inst;
     if (len >= sizeof(name) || !srt_mem_ok(key, len)) return;
@@ -1607,7 +1612,7 @@ void i5_u36012_textureX5Ffile(wasmModuleInstance* inst, U32 id, U32 key, U32 len
 }
 
 /* An atlas the game loaded: its pages (their sprite pages) read ahead. */
-void i5_u36016_textureX5Fprefetch(wasmModuleInstance* inst, U32 id) {
+void i4_u36016_textureX5Fprefetch(wasmModuleInstance* inst, U32 id) {
     int p, page;
     (void)inst;
     p = plat_id((int)id);
@@ -1618,25 +1623,25 @@ void i5_u36016_textureX5Fprefetch(wasmModuleInstance* inst, U32 id) {
 }
 
 /* The mixed frames the host's output still has to play (-1: none that plays in real time). */
-U32 i5_u36012_audioX5Fqueued(wasmModuleInstance* inst) {
+U32 i4_u36012_audioX5Fqueued(wasmModuleInstance* inst) {
     (void)inst;
     return (U32)u360_plat_audio_queued();
 }
 
 /* The textures the last frame waited for (ConsoleHost's level hold ends at none). */
-U32 i5_u36015_texturesX5Fwaited(wasmModuleInstance* inst) {
+U32 i4_u36015_texturesX5Fwaited(wasmModuleInstance* inst) {
     (void)inst;
     return (U32)u360_plat_textures_waited();
 }
 
 /* The textures still coming (ConsoleHost's boot hold waits for none). */
-U32 i5_u36016_texturesX5Fpending(wasmModuleInstance* inst) {
+U32 i4_u36016_texturesX5Fpending(wasmModuleInstance* inst) {
     (void)inst;
     return (U32)u360_plat_textures_pending();
 }
 
 /* A new scene's read-ahead begins (1) or ends (0): RenderList.ReadAheadLoad. */
-void i5_u36014_texturesX5Fscene(wasmModuleInstance* inst, U32 begin) {
+void i4_u36014_texturesX5Fscene(wasmModuleInstance* inst, U32 begin) {
     (void)inst;
     u360_plat_textures_scene((int)begin);
 }
@@ -1644,7 +1649,7 @@ void i5_u36014_texturesX5Fscene(wasmModuleInstance* inst, U32 begin) {
 /* A sprite the game expects to draw soon (near the view, a frame of a clip on screen): the page holding its
  * uv box (u0, v0)-(u1, v1) on its atlas page read ahead (the host decides by memory), not all the atlas
  * page's sprite pages. */
-void i5_u36013_textureX5Fahead(wasmModuleInstance* inst, U32 id, F32 u0, F32 v0, F32 u1, F32 v1) {
+void i4_u36013_textureX5Fahead(wasmModuleInstance* inst, U32 id, F32 u0, F32 v0, F32 u1, F32 v1) {
     int p, page, bi;
     (void)inst;
     p = plat_id((int)id);
@@ -1664,7 +1669,7 @@ void i5_u36013_textureX5Fahead(wasmModuleInstance* inst, U32 id, F32 u0, F32 v0,
 /* A level's sprite (RenderList.FillAhead, under the hourglass): the stored bytes of the page holding its uv box kept
  * by the host. The page is named without its siblings' guesses (remap_target_id's), which would fill the host's
  * block with every page of every atlas the level touches. */
-void i5_u36013_textureX5Fguess(wasmModuleInstance* inst, U32 id, F32 u0, F32 v0, F32 u1, F32 v1) {
+void i4_u36013_textureX5Fguess(wasmModuleInstance* inst, U32 id, F32 u0, F32 v0, F32 u1, F32 v1) {
     int p, page, bi;
     (void)inst;
     p = plat_id((int)id);
@@ -1686,7 +1691,7 @@ void i5_u36013_textureX5Fguess(wasmModuleInstance* inst, U32 id, F32 u0, F32 v0,
     }
 }
 
-void i5_u36014_textureX5Fpixels(wasmModuleInstance* inst, U32 id, U32 w, U32 h, U32 bgra) {
+void i4_u36014_textureX5Fpixels(wasmModuleInstance* inst, U32 id, U32 w, U32 h, U32 bgra) {
     (void)inst;
     if (w == 0 || h == 0 || w > 8192 || h > 8192 || !srt_mem_ok(bgra, w * h * 4)) return;
     {
@@ -1697,7 +1702,7 @@ void i5_u36014_textureX5Fpixels(wasmModuleInstance* inst, U32 id, U32 w, U32 h, 
     }
 }
 
-void i5_u3605_audio(wasmModuleInstance* inst, U32 samples, U32 frames) {
+void i4_u3605_audio(wasmModuleInstance* inst, U32 samples, U32 frames) {
     (void)inst;
     if (frames == 0 || frames > 48000 || !srt_mem_ok(samples, frames * 8)) return;
     u360_plat_audio(srt_mem_ptr(samples), (int)frames);

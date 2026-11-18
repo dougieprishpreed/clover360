@@ -296,8 +296,15 @@ namespace Unity360.Engine
         static readonly List<NBehaviour> fxScratch = new List<NBehaviour>();
 
         /// <summary>The camera's enabled scripts with OnRenderImage, in component order (Unity's chain).</summary>
+        /// <summary>
+        /// The 3D games' setting: cameras draw straight into their targets and their OnRenderImage
+        /// scripts are not run by the render list (the host draws its own post effects).
+        /// </summary>
+        public static bool Bypass;
+
         public static List<NBehaviour> ImageEffects(NCamera cam)
         {
+            if (Bypass) { fxScratch.Clear(); return fxScratch; }
             fxScratch.Clear();
             var comps = cam.GameObject.Components;
             for (int i = 0; i < comps.Count; i++)

@@ -20,3 +20,4 @@ __pycache__/
 /managed/**/bin/
 /managed/**/obj/
 /managed/Unity360.Engine/Generated/
+/managed/**/obj_pc/

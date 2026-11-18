@@ -2,7 +2,7 @@
 # Builds default.xex with the open xSDK toolchain (Linux, or WSL on Windows).
 # Defaults: the CTR360-XSDK distro's shared checkouts in /opt/ctr360-xsdk
 # (read only: their libraries must be built already), this project's output
-# in /opt/cuphead360-xsdk. The translated player comes from work/managed/c
+# in /opt/clover360-xsdk. The translated player comes from work/managed/c
 # (tools/build_managed.py --stage wasm,c); the wasm runtime from Spire360
 # next to this repository.
 #
@@ -10,9 +10,9 @@
 #
 # JOBS compilers at once (default 2; GCC takes over 1 GB on each of the
 # player's large files). Output: $U360_XSDK_BUILD/default.xex (default
-# /opt/cuphead360-xsdk/output), copied to work/console/xsdk/ with the
+# /opt/clover360-xsdk/output), copied to work/console/xsdk/ with the
 # licences it ships under. U360_TEST64=1: the 64-bit test build instead
-# (cuphead360_test.xex beside default.xex, reading GameData/PLAYER_TEST.DAT;
+# (clover360_test.xex beside default.xex, reading GameData/PLAYER_TEST.DAT;
 # the C stage's --cold-os code; U360_TEST_NAME names another, and
 # U360_COLD_OPTIONS replaces -Os for the rarely-run files). U360_PLAYER_C: the
 # translated player from another folder than work/managed/c.
@@ -24,10 +24,10 @@ VULKAN4XENON="${VULKAN4XENON:-$DEPS/vulkan4xenon}"
 GLSLANG="${GLSLANG:-$DEPS/glslang/build-host/StandAlone/glslang}"
 XSDK_TOOLCHAIN="${XSDK_TOOLCHAIN:-$DEPS/toolchain}"
 U360_RUNTIME="${U360_RUNTIME:-$(cd "$ROOT/.." && pwd)/spire360}"
-OUT="${U360_XSDK_BUILD:-/opt/cuphead360-xsdk/output}"
+OUT="${U360_XSDK_BUILD:-/opt/clover360-xsdk/output}"
 PLAYER="${U360_PLAYER_C:-$ROOT/work/managed/c}"
 JOBS="${JOBS:-2}"
-TEST_NAME="${U360_TEST_NAME:-cuphead360_test}"
+TEST_NAME="${U360_TEST_NAME:-clover360_test}"
 if [ "${U360_TEST64:-0}" = 1 ]; then TEST64=ON; NAME="$TEST_NAME.xex"; DAT=PLAYER_TEST.DAT; else TEST64=OFF; NAME=default.xex; DAT=PLAYER.DAT; fi
 mkdir -p "$OUT"
 for f in "$XSDK/build/libxsdk.a" "$XSDK/build/host/libxsc.so" "$VULKAN4XENON/build/libvulkan4xenon.a" "$GLSLANG" \
@@ -43,7 +43,7 @@ mkdir -p "$SH"
 cp "$ROOT"/console/xsdk/shaders/*.vert "$ROOT"/console/xsdk/shaders/*.frag "$SH/"
 (
   cd "$SH"
-  files="u360.vert sprite.frag screen.frag multiply.frag overlay.frag sdf.frag lightray.frag mask.frag knightglow.frag darkness.frag blursprite.frag copy.frag down4.frag blur7.frag blur7g.frag twostrip.frag bw.frag filmgrain.frag blur7a.frag am_inv.frag am_straight.frag am_sq.frag am_a.frag am_clear.frag am_screen.frag stencilmask.frag blendk.frag blendm.frag blendn.frag coloroverlay.frag mono.frag band.frag capped.frag honey.frag ice.frag grabovl.frag"
+  files="u360.vert u360_3d.vert mesh.frag meshcut.frag meshsdf.frag sprite.frag screen.frag multiply.frag overlay.frag sdf.frag lightray.frag mask.frag knightglow.frag darkness.frag blursprite.frag copy.frag down4.frag blur7.frag blur7g.frag twostrip.frag bw.frag filmgrain.frag blur7a.frag am_inv.frag am_straight.frag am_sq.frag am_a.frag am_clear.frag am_screen.frag stencilmask.frag blendk.frag blendm.frag blendn.frag coloroverlay.frag mono.frag band.frag capped.frag honey.frag ice.frag grabovl.frag"
   stamp="$(cat $files "$VULKAN4XENON/tools/build_shaders.py" | sha256sum)"
   if [ ! -f u360_shaders.c ] || [ "$(cat stamp 2>/dev/null)" != "$stamp" ]; then
     python3 "$VULKAN4XENON/tools/build_shaders.py" --xost "$XSDK/xenos-toolchain" --glslang "$GLSLANG" \
@@ -64,7 +64,7 @@ cmake -S "$ROOT/console/xsdk" -B "$OUT/cmake" -G Ninja \
   -DU360_GIT_COMMIT="$COMMIT" -DU360_TEST64="$TEST64" -DU360_TEST_NAME="$TEST_NAME" \n  -DU360_COLD_OPTIONS="${U360_COLD_OPTIONS:--Os}"
 cmake --build "$OUT/cmake" -j"$JOBS"
 
-cp "$OUT/cmake/cuphead360.xex" "$OUT/$NAME"
+cp "$OUT/cmake/clover360.xex" "$OUT/$NAME"
 DST="$ROOT/work/console/xsdk"
 mkdir -p "$DST/licenses"
 cp "$OUT/$NAME" "$DST/$NAME"

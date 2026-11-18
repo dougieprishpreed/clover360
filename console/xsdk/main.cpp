@@ -260,6 +260,7 @@ const VkFormat TARGET_FORMAT = VK_FORMAT_B8G8R8A8_UNORM;
 // and the 87,000 of a 2 MB ring left out everything after it (the twenty-second run: only the sky
 // and the clouds). The glue also drops the off-screen triangles of meshes that large.
 const VkDeviceSize VERTEX_RING = 4 * 1024 * 1024;
+const VkDeviceSize VERTEX3D_RING = 12 * 1024 * 1024;   // 393,216 3D vertices a frame
 // Evict least recently used textures above this: the XEX image is ~100 MB and
 // the player's linear memory reaches ~220 MB in a level, of 512 MB. A new
 // texture first makes room from textures not drawn lately, so the set stays
@@ -744,6 +745,14 @@ private:
     VkPipelineLayout ray_layout_;   // the light ray: three textures, its floats for the fragment stage
     VkPipelineLayout fx_layout_;    // the effects: two textures, twelve floats for the fragment stage
     VkShaderModule vert_;
+    // 3D (Clover360): the pass-through vertex shader, its fragment shaders and pipelines
+    // (0 opaque, 1 alpha blended, 2 cut out, 3 additive) and the frames' 3D vertex rings.
+    VkShaderModule vert3d_ = VK_NULL_HANDLE, mesh_frag_ = VK_NULL_HANDLE, meshcut_frag_ = VK_NULL_HANDLE, meshsdf_frag_ = VK_NULL_HANDLE;
+    VkPipeline pipes3d_[5];   // 4: TextMesh Pro's SDF text, blended
+    VkBuffer vbuf3d_ = VK_NULL_HANDLE;
+    VkDeviceMemory vmem3d_ = VK_NULL_HANDLE;
+    unsigned char* vmap3d_ = NULL;
+    VkPipeline make_pipeline3d(VkShaderModule frag, int kind);
     VkShaderModule frags_[MODES], mask_frag_, pass_frags_[PASS_FRAGS];
     std::map<unsigned, VkPipeline> pass_pipes_;   // by fragment program, blend, stencil and reference
     VkPipeline pipes_[MODES][STENCIL_TESTS];   // made on first use but STENCIL_NONE's
@@ -1208,6 +1217,16 @@ bool Renderer::init() {
     void* vm = NULL;
     if (!make_buffer(&vbuf_, &vmem_, &vm, VERTEX_RING * FRAMES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) return false;
     vmap_ = (unsigned char*)vm;
+    vert3d_ = module(u360_3d_vert_spirv, U360_3D_VERT_SPIRV_BYTES);
+    mesh_frag_ = module(mesh_frag_spirv, MESH_FRAG_SPIRV_BYTES);
+    meshcut_frag_ = module(meshcut_frag_spirv, MESHCUT_FRAG_SPIRV_BYTES);
+    meshsdf_frag_ = module(meshsdf_frag_spirv, MESHSDF_FRAG_SPIRV_BYTES);
+    for (int k = 0; k < 4; ++k)
+        if (!(pipes3d_[k] = make_pipeline3d(k == 2 ? meshcut_frag_ : mesh_frag_, k))) return false;
+    if (!(pipes3d_[4] = make_pipeline3d(meshsdf_frag_, 1))) return false;
+    void* vm3 = NULL;
+    if (!make_buffer(&vbuf3d_, &vmem3d_, &vm3, VERTEX3D_RING * FRAMES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) return false;
+    vmap3d_ = (unsigned char*)vm3;
     void* rm = NULL;
     if (!make_buffer(&ring_buf_, &ring_mem_, &rm, STAGING_RING, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return false;
     ring_map_ = (unsigned char*)rm;
@@ -1376,6 +1395,104 @@ VkPipeline Renderer::make_pipeline(VkShaderModule frag, VkPipelineLayout layout,
     ci.renderPass = pass_;
     VkPipeline p = VK_NULL_HANDLE;
     vk(vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &ci, NULL, &p), "vkCreateGraphicsPipelines");
+    return p;
+}
+
+// The 3D pipelines: u360_vertex3d in, depth tested (LEQUAL); opaque and cut-out write depth and
+// replace, alpha blended (premultiplied over) and additive test without writing.
+VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind) {
+    VkPipelineShaderStageCreateInfo st[2];
+    memset(st, 0, sizeof(st));
+    st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
+    st[0].module = vert3d_;
+    st[0].pName = "main";
+    st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
+    st[1].module = frag;
+    st[1].pName = "main";
+    VkVertexInputBindingDescription vb = { 0, (uint32_t)sizeof(u360_vertex3d), VK_VERTEX_INPUT_RATE_VERTEX };
+    VkVertexInputAttributeDescription va[4] = { { 0, 0, VK_FORMAT_R32G32B32A32_SFLOAT, 0 },
+                                                { 1, 0, VK_FORMAT_R32G32_SFLOAT, 16 },
+                                                { 2, 0, VK_FORMAT_R8G8B8A8_UNORM, 24 },
+                                                { 3, 0, VK_FORMAT_R8G8B8A8_UNORM, 28 } };
+    VkPipelineVertexInputStateCreateInfo vi;
+    memset(&vi, 0, sizeof(vi));
+    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
+    vi.vertexBindingDescriptionCount = 1;
+    vi.pVertexBindingDescriptions = &vb;
+    vi.vertexAttributeDescriptionCount = 4;
+    vi.pVertexAttributeDescriptions = va;
+    VkPipelineInputAssemblyStateCreateInfo ia;
+    memset(&ia, 0, sizeof(ia));
+    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
+    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+    VkPipelineViewportStateCreateInfo vps;
+    memset(&vps, 0, sizeof(vps));
+    vps.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
+    vps.viewportCount = 1;
+    vps.scissorCount = 1;
+    VkPipelineRasterizationStateCreateInfo rs;
+    memset(&rs, 0, sizeof(rs));
+    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
+    rs.polygonMode = VK_POLYGON_MODE_FILL;
+    rs.cullMode = VK_CULL_MODE_NONE;   // culled by the glue, on the CPU
+    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    rs.lineWidth = 1.0f;
+    VkPipelineMultisampleStateCreateInfo ms;
+    memset(&ms, 0, sizeof(ms));
+    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
+    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    VkPipelineColorBlendAttachmentState ba;
+    memset(&ba, 0, sizeof(ba));
+    ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    ba.colorBlendOp = ba.alphaBlendOp = VK_BLEND_OP_ADD;
+    if (kind == 1) {
+        ba.blendEnable = VK_TRUE;
+        ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    } else if (kind == 3) {
+        ba.blendEnable = VK_TRUE;
+        ba.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE;
+        ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+        ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+    } else {
+        ba.blendEnable = VK_FALSE;
+    }
+    VkPipelineColorBlendStateCreateInfo cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
+    cb.attachmentCount = 1;
+    cb.pAttachments = &ba;
+    VkPipelineDepthStencilStateCreateInfo dss;
+    memset(&dss, 0, sizeof(dss));
+    dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    dss.depthTestEnable = VK_TRUE;
+    dss.depthWriteEnable = (kind == 0 || kind == 2) ? VK_TRUE : VK_FALSE;
+    dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
+    VkPipelineDynamicStateCreateInfo ds;
+    memset(&ds, 0, sizeof(ds));
+    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
+    ds.dynamicStateCount = 2;
+    ds.pDynamicStates = dyn;
+    VkGraphicsPipelineCreateInfo ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    ci.stageCount = 2;
+    ci.pStages = st;
+    ci.pVertexInputState = &vi;
+    ci.pInputAssemblyState = &ia;
+    ci.pViewportState = &vps;
+    ci.pRasterizationState = &rs;
+    ci.pMultisampleState = &ms;
+    ci.pColorBlendState = &cb;
+    ci.pDepthStencilState = &dss;
+    ci.pDynamicState = &ds;
+    ci.layout = pipe_layout_;
+    ci.renderPass = pass_;
+    VkPipeline p = VK_NULL_HANDLE;
+    vk(vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &ci, NULL, &p), "vkCreateGraphicsPipelines (3D)");
     return p;
 }
 
@@ -2644,6 +2761,10 @@ void Renderer::frame(const u360_frame* f) {
     };
     VkDeviceSize base = (VkDeviceSize)frame_ * VERTEX_RING;
     vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_, &base);
+    VkDeviceSize base3d = (VkDeviceSize)frame_ * VERTEX3D_RING;
+    u360_vertex3d* ring3d = (u360_vertex3d*)(vmap3d_ + base3d);
+    size_t used3d = 0, cap3d = VERTEX3D_RING / sizeof(u360_vertex3d);
+    bool vb3d = false;   // the 3D ring is the bound vertex buffer
     u360_vertex* ring = (u360_vertex*)(vmap_ + base);
     size_t used = 0, cap = VERTEX_RING / sizeof(u360_vertex);
     // More vertices than the ring holds: the largest items (a sky's or a cloud bank's layers, meshes of
@@ -2760,6 +2881,7 @@ void Renderer::frame(const u360_frame* f) {
         use_layout(pipe_layout_);
         stencil_dirty = false;
         in_pass = true;
+        if (vb3d) { vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_, &base); vb3d = false; }
     };
     for (unsigned v = 0; v < f->view_count; ++v) {
         const u360_view& view = f->views[v];
@@ -2813,6 +2935,38 @@ void Renderer::frame(const u360_frame* f) {
                 continue;
             }
             unsigned mode = it.mode;
+            if (mode >= 40 && mode <= 44) {
+                if (!f->vertices3d || it.first + it.count > f->vertex3d_count) continue;
+                if (used3d + it.count > cap3d) {
+                    if (!overflow_logged_) logf("vk: 3D vertex ring full (%u vertices)", (unsigned)cap3d);
+                    overflow_logged_ = true;
+                    ++ring_drops;
+                    continue;
+                }
+                flush();
+                if (!vb3d) {
+                    vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf3d_, &base3d);
+                    vb3d = true;
+                }
+                VkPipeline p3 = pipes3d_[mode - 40];
+                if (p3 != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p3); bound = p3; }
+                use_layout(pipe_layout_);
+                if (t->set != bound_set) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &t->set, 0, NULL);
+                    bound_set = t->set;
+                }
+                g_memcpy(&ring3d[used3d], &f->vertices3d[it.first], it.count * sizeof(u360_vertex3d));
+                vkCmdDraw(cmd, it.count, 1, (uint32_t)used3d, 0);
+                ++draws;
+                used3d += it.count;
+                continue;
+            }
+            if (vb3d) {   // back to the 2D ring
+                flush();
+                vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_, &base);
+                vb3d = false;
+                bound = VK_NULL_HANDLE;
+            }
             if (mode >= 20 && mode <= 38) {
                 // The game's blend and mask shaders: the item drawn once per pass, each with its state.
                 const FxPasses& ps = PASSES[mode - 20];
@@ -3198,6 +3352,8 @@ void* replay_thread(void*) {
             f.item_count = (unsigned)r.items.size();
             f.vertices = r.verts.empty() ? NULL : &r.verts[0];
             f.vertex_count = (unsigned)r.verts.size();
+            f.vertices3d = NULL;
+            f.vertex3d_count = 0;
             f.loading = 0x80000000u;
             g_replay_stage = "drawing a kept frame";
             g_renderer->frame(&f);   // presents at the next vblank
@@ -3465,6 +3621,8 @@ static void draw_tween_locked() {
     f.item_count = (unsigned)g_tw_items.size();
     f.vertices = g_tw_verts.empty() ? NULL : &g_tw_verts[0];
     f.vertex_count = (unsigned)g_tw_verts.size();
+    f.vertices3d = NULL;
+    f.vertex3d_count = 0;
     g_renderer->frame(&f);   // presents at the next vblank
     ++g_tweens_drawn;
 }
