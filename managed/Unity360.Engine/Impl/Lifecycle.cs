@@ -287,6 +287,8 @@ namespace Unity360.Engine
             if (typeof(Renderer).IsAssignableFrom(t)) return new NRenderer();
             if (typeof(Animator).IsAssignableFrom(t)) return new NAnimator();
             if (typeof(Collider2D).IsAssignableFrom(t)) return new NCollider2D { Kind = NCollider2D.KindOf(t) };
+            if (typeof(Collider).IsAssignableFrom(t)) return new NCollider3D { Kind = NCollider3D.KindOf(t) };
+            if (typeof(Rigidbody).IsAssignableFrom(t)) return new NRigidbody3D();
             if (typeof(Rigidbody2D).IsAssignableFrom(t)) return new NRigidbody2D();
             if (typeof(Canvas).IsAssignableFrom(t)) return new NCanvas();
             if (typeof(CanvasGroup).IsAssignableFrom(t)) return new NCanvasGroup();

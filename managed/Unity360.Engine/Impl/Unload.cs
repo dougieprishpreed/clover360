@@ -144,6 +144,7 @@ namespace Unity360.Engine
             ControllerData.ForgetBuilt();
             RenderList.ForgetScene();
             Physics.ForgetScene();
+            Physics3D.ForgetScene();
             Typed.CleanAll();   // destroyed records hold nothing through the collection
             DropDestroyedPauseHandlers();
             var cands = new List<NObject>();
@@ -186,7 +187,7 @@ namespace Unity360.Engine
                 }
                 released += now;
                 // the records it released leave every list (the registries, the colliders' query index) before the next
-                if (now > 0) { Typed.CleanAll(); Physics.ForgetScene(); }
+                if (now > 0) { Typed.CleanAll(); Physics.ForgetScene(); Physics3D.ForgetScene(); }
                 if (now == 0) break;
             }
             int files = AssetDb.RestoreFiles(weakFiles);   // first: nothing may load a file while the table is empty

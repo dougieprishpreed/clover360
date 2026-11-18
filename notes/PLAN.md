@@ -71,5 +71,38 @@ Cult of the Lamb (also Unity Mono) would reuse Unity360.* and console/ with its 
 | D. Console C | wasm + w2c2 C build; host_native (PC build of the console C) plays the same route |
 | E. Console build | xSDK XEX + PLAYER.DAT + packed data staged to `E:\Apps\clover360`; candidate for the user's hardware test |
 | F. Fidelity and speed | user reports; late-game scoring cost (BigInteger) and particle cost on Xenon |
+| G. Mods (after the base game plays well) | Cloverclocked, CloverPlusPlus, AutoSpin built in (below) |
+
+## Phase G: the user's three mods (asked 2026-11-18, once the base game works)
+
+All three are BepInEx 5 plugins with Harmony patches (Thunderstore, CloverPit community):
+
+- **Cloverclocked** (pharmacomaniac): speed-ups and skips. On by default: auto-collect interest,
+  auto-flip memory cards, right-click ATM deposit (largest amount that still buys max spins), exponential
+  pattern speed, double spin speed, no 66/666 slowdown, no pre-jackpot pauses. Off by default: auto red
+  button, skip coin-plate / debt-clear / interest-and-tickets / no-more-spins cutscenes, experimental
+  transition speeds 1-16.
+- **CloverPlusPlus** (CoderCo): performance and bug fixes with vanilla rules: O(1) scientific notation for huge
+  BigIntegers (vanilla ToString("E4") freezes 10-30 s deep in a run, far worse on Xenon), saturating ticket
+  counts (64-bit overflow reset), camera clamp at high transition speeds, allocation-free save XOR, a bound
+  on the capsule-shop restock loop, cached bet-cost maths and one menu raycast per frame, no Twitch polling.
+  Most valuable on the console: phase F's BigInteger cost is exactly its fix 1.
+- **AutoSpin** (pharmacomaniac): toggle auto-spin (T or right-click the lever; delay 0.5 s; optional pause
+  or auto-press on the red button; persistent across rounds or not).
+
+Constraint: NativeAOT has no runtime code generation, so Harmony cannot patch at run time. Plan:
+1. The user downloads the mods (like the game data: never committed or redistributed); a `mods/` folder
+   beside `game/`, read by the build.
+2. Build-time Harmony: on PC, the patcher loads each plugin, runs Harmony with MonoMod's Cecil method
+   generator so every patched method (prefixes, postfixes, transpilers) comes out as plain IL, and writes
+   those bodies into the patched game assemblies. The plugin assembly itself is compiled in; the host
+   starts its BaseUnityPlugin in place of BepInEx's chainloader, with a small BepInEx stand-in
+   (ConfigFile from a settings file beside the XEX, ManualLogSource to the log).
+3. Console input: AutoSpin's T / right-click and Cloverclocked's right-click deposit get pad buttons
+   (in-game wording, settings file to remap).
+4. Per-patch fallback: any patch the static pass cannot express is ported by hand in the CloverPit layer
+   (managed/Clover360.*), never in Unity360.*.
+5. Checks: JIT run with and without mods (same scripted route), the same on host_native, then a console
+   build.
 
 Testing on the user's PC follows ~/.claude/CLAUDE.md: hidden, muted, scripted input.

@@ -48,6 +48,8 @@ namespace Unity360.Engine
         public NTransform Transform;
         /// <summary>A collider here was indexed for physics queries: its transform's changes move it there.</summary>
         public bool HasColliders;
+        /// <summary>A 3D collider sits here: its moves change the 3D queries (Physics3D.Moved).</summary>
+        public bool HasColliders3D;
         public int Layer;
         public string Tag = "Untagged";
         bool activeSelf = true, isAsset, building;
@@ -138,6 +140,7 @@ namespace Unity360.Engine
             // Colliders here move in the physics queries' index (an invalid transform's children are
             // invalid too, so the first change after a query is always seen).
             if (GameObject != null && GameObject.HasColliders) QueryIndex.Moved(GameObject);
+            if (GameObject != null && GameObject.HasColliders3D) Physics3D.Moved++;
             for (int i = 0; i < Children.Count; i++) Children[i].Invalidate();
         }
 

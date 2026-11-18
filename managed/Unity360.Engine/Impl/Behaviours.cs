@@ -83,6 +83,7 @@ namespace Unity360.Engine
     {
         public MethodInfo Awake, Start, Update, FixedUpdate, LateUpdate, OnEnable, OnDisable, OnDestroy;
         public MethodInfo OnTriggerEnter2D, OnTriggerStay2D, OnTriggerExit2D, OnCollisionEnter2D, OnCollisionStay2D, OnCollisionExit2D;
+        public MethodInfo OnTriggerEnter, OnTriggerStay, OnTriggerExit;
         public MethodInfo OnApplicationQuit, OnLevelWasLoaded, OnBecameVisible, OnBecameInvisible, OnWillRenderObject, OnRenderImage;
         public bool StartIsCoroutine;
         /// <summary>The contact messages the type has: 1 a trigger message (OnTrigger*2D), 2 a collision message (OnCollision*2D).</summary>
@@ -101,6 +102,7 @@ namespace Unity360.Engine
                 OnTriggerEnter2D = Find(t, "OnTriggerEnter2D", 1), OnTriggerStay2D = Find(t, "OnTriggerStay2D", 1),
                 OnTriggerExit2D = Find(t, "OnTriggerExit2D", 1), OnCollisionEnter2D = Find(t, "OnCollisionEnter2D", 1),
                 OnCollisionStay2D = Find(t, "OnCollisionStay2D", 1), OnCollisionExit2D = Find(t, "OnCollisionExit2D", 1),
+                OnTriggerEnter = Find(t, "OnTriggerEnter", 1), OnTriggerStay = Find(t, "OnTriggerStay", 1), OnTriggerExit = Find(t, "OnTriggerExit", 1),
                 OnApplicationQuit = Find(t, "OnApplicationQuit"), OnLevelWasLoaded = Find(t, "OnLevelWasLoaded", 1),
                 OnBecameVisible = Find(t, "OnBecameVisible"), OnBecameInvisible = Find(t, "OnBecameInvisible"),
                 OnWillRenderObject = Find(t, "OnWillRenderObject"), OnRenderImage = Find(t, "OnRenderImage", 2),
@@ -233,7 +235,8 @@ namespace Unity360.Engine
             {
                 var ps = m.GetParameters();
                 string kind = ps.Length == 0 ? "0" : ps.Length != 1 ? null
-                    : ps[0].ParameterType == typeof(Collider2D) ? "C" : ps[0].ParameterType == typeof(Collision2D) ? "K" : null;
+                    : ps[0].ParameterType == typeof(Collider2D) ? "C" : ps[0].ParameterType == typeof(Collision2D) ? "K"
+                    : ps[0].ParameterType == typeof(Collider) ? "D" : null;
                 var t = kind == null ? null : dt.GetMethod("__u360_m_" + m.Name + "_" + kind, BindingFlags.Static | BindingFlags.Public | BindingFlags.DeclaredOnly);
                 if (t != null) { d = (Action<object, object>)t.CreateDelegate(typeof(Action<object, object>)); BoundThunks++; }
             }

@@ -274,6 +274,7 @@ namespace Clover360.Player
                 if (f == censusAt) HeapCensus.Run(f);
                 if (Preview3D.Frames.Contains(f)) { Preview3D.Dir ??= System.IO.Path.GetFullPath("work/preview3d"); Preview3D.Write(f); }
                 if (dumpAt.Contains(f)) DumpState(f);
+                if (tracePhase) TracePhase(f);
                 if (PlayerLoop.Profile && f % 600 == 0)
                 {
                     Console.WriteLine($"frame {f} " + PlayerLoop.ProfileReport(600));
@@ -312,6 +313,17 @@ namespace Clover360.Player
 
         static readonly HashSet<int> dumpAt = new HashSet<int>();
         static string inspect;
+
+        // U360_TRACE_PHASE=1: the game's phase (GameplayMaster) as it changes, and the player's position each second.
+        static readonly bool tracePhase = Environment.GetEnvironmentVariable("U360_TRACE_PHASE") == "1";
+        static GameplayMaster.GamePhase lastPhase = GameplayMaster.GamePhase.Undefined;
+        static void TracePhase(int f)
+        {
+            var ph = GameplayMaster.GetGamePhase();
+            if (ph != lastPhase) { Console.WriteLine($"PHASE frame {f}: {ph}"); lastPhase = ph; }
+            if (f % 60 == 0 && PlayerScript.instanceP1 != null)
+                Console.WriteLine($"PLAYER frame {f}: pos={PlayerScript.instanceP1.transform.position} phase={ph} rays={Physics3D.Rays} cached={Physics3D.RaysCached}");
+        }
         static string audioOut;
 
         /// <summary>Debug report: time scale and every live Animator's state.</summary>

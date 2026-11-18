@@ -699,6 +699,7 @@ internal static class Program
     };
     static readonly HashSet<string> ColliderMessages = new(StringComparer.Ordinal) { "OnTriggerEnter2D", "OnTriggerStay2D", "OnTriggerExit2D" };
     static readonly HashSet<string> CollisionMessages = new(StringComparer.Ordinal) { "OnCollisionEnter2D", "OnCollisionStay2D", "OnCollisionExit2D" };
+    static readonly HashSet<string> Collider3DMessages = new(StringComparer.Ordinal) { "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit" };
 
     static bool IsMonoBehaviour(TypeDefinition t)
     {
@@ -727,6 +728,7 @@ internal static class Program
                     if (m.Parameters.Count == 0 && NoArgMessages.Contains(m.Name)) kind = "0";
                     else if (m.Parameters.Count == 1 && ColliderMessages.Contains(m.Name) && m.Parameters[0].ParameterType.FullName == "UnityEngine.Collider2D") kind = "C";
                     else if (m.Parameters.Count == 1 && CollisionMessages.Contains(m.Name) && m.Parameters[0].ParameterType.FullName == "UnityEngine.Collision2D") kind = "K";
+                    else if (m.Parameters.Count == 1 && Collider3DMessages.Contains(m.Name) && m.Parameters[0].ParameterType.FullName == "UnityEngine.Collider") kind = "D";
                     if (kind == null) continue;
                     string name = "__u360_m_" + m.Name + "_" + kind;
                     if (t.Methods.Any(x => x.Name == name)) continue;

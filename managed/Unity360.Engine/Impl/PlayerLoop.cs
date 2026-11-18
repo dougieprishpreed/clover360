@@ -172,6 +172,7 @@ namespace Unity360.Engine
                 ForEach(fixedUpdates, 0);
                 Animators.FixedStep();
                 P(2); Physics.Step(Clock.FixedDeltaTime);
+                Physics3D.Step(Clock.FixedDeltaTime);
                 PhysicsStep?.Invoke();
                 P(1); ResumeCoroutines(fixedPhase: true, endOfFrame: false);
                 CustomLoop.Run(CustomLoop.FixedUpdate, true);
