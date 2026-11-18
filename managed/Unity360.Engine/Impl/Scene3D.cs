@@ -1,0 +1,342 @@
+using System;
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Bindings;
+
+namespace Unity360.Engine
+{
+    /// <summary>A Light component: what the PS1 vertex lighting needs.</summary>
+    public sealed class NLight : NComponent
+    {
+        public LightType Type = LightType.Point;
+        public Color Color = Color.white;
+        public float Intensity = 1f, Range = 10f, SpotAngle = 30f;
+        public int CullingMask = -1;
+
+        public override void Load(ChobObject co, SceneBuild b)
+        {
+            var t = co.Tree;
+            Type = (LightType)Tree.Int(t, "m_Type", 2);
+            Color = Tree.Color(t, "m_Color");
+            Intensity = Tree.Float(t, "m_Intensity", 1f);
+            Range = Tree.Float(t, "m_Range", 10f);
+            SpotAngle = Tree.Float(t, "m_SpotAngle", 30f);
+            CullingMask = (int)Tree.Int(Tree.Get(t, "m_CullingMask"), "m_Bits", -1);
+            if (!All.Contains(this)) All.Add(this);
+        }
+
+        public override void CopyFrom(NComponent src, Dictionary<NObject, NObject> map)
+        {
+            var s = (NLight)src;
+            if (!All.Contains(this)) All.Add(this);
+            Type = s.Type; Color = s.Color; Intensity = s.Intensity; Range = s.Range; SpotAngle = s.SpotAngle; CullingMask = s.CullingMask;
+        }
+
+        public static readonly List<NLight> All = new List<NLight>();
+        public override void Added() { if (!All.Contains(this)) All.Add(this); }
+        public override void Removed() => All.Remove(this);
+    }
+
+    /// <summary>A SkinnedMeshRenderer: its mesh and bones (posed on the CPU for now).</summary>
+    public sealed class NSkinnedMeshRenderer : NRendererBase
+    {
+        public Mesh Mesh;
+        public Transform[] Bones = Array.Empty<Transform>();
+        public Transform RootBone;
+
+        public override void Added() { base.Added(); if (!Scene3D.skinned.Contains(this)) Scene3D.skinned.Add(this); }
+        public override void Removed() { base.Removed(); Scene3D.skinned.Remove(this); }
+
+        public override void Load(ChobObject co, SceneBuild b)
+        {
+            base.Load(co, b);
+            var t = co.Tree;
+            Mesh = b.Resolve(Tree.Ptr(t, "m_Mesh")) as Mesh;
+            RootBone = b.Resolve(Tree.Ptr(t, "m_RootBone")) as Transform;
+            var list = Tree.List(t, "m_Bones");
+            Bones = new Transform[list.Count];
+            for (int i = 0; i < list.Count; i++) if (list[i] is PPtr p) Bones[i] = b.Resolve(p) as Transform;
+            if (!Scene3D.skinned.Contains(this)) Scene3D.skinned.Add(this);
+        }
+
+        public override void CopyFrom(NComponent src, Dictionary<NObject, NObject> map)
+        {
+            base.CopyFrom(src, map);
+            var s = (NSkinnedMeshRenderer)src;
+            if (!Scene3D.skinned.Contains(this)) Scene3D.skinned.Add(this);
+            Mesh = s.Mesh; RootBone = Remap(s.RootBone, map);
+            Bones = new Transform[s.Bones.Length];
+            for (int i = 0; i < Bones.Length; i++) Bones[i] = Remap(s.Bones[i], map);
+        }
+
+        static Transform Remap(Transform t, Dictionary<NObject, NObject> map)
+        {
+            var r = Objects.Of(t);
+            return r != null && map != null && map.TryGetValue(r, out var c) ? (Transform)c.Managed : t;
+        }
+
+        // The posed mesh, in this renderer's local space (Unity draws a skinned mesh in world space
+        // from its bones; here the draw keeps the GameObject's matrix, so posed = world -> local).
+        MeshData posed;
+        int posedFrame = -1;
+
+        public MeshData Posed()
+        {
+            var md = MeshData.Of(Mesh);
+            if (md == null || md.BoneWeights == null || md.BindPoses == null || Bones.Length == 0) return md;
+            if (posedFrame == Clock.FrameCount && posed != null) return posed;
+            posedFrame = Clock.FrameCount;
+            int n = md.Vertices.Length;
+            posed ??= new MeshData { SubMeshes = md.SubMeshes, Topologies = md.Topologies, Colors = md.Colors };
+            posed.SubMeshes = md.SubMeshes; posed.Topologies = md.Topologies; posed.Colors = md.Colors;
+            posed.Uv[0] = md.Uv[0]; posed.Uv[1] = md.Uv[1];
+            if (posed.Vertices.Length != n) posed.Vertices = new Vector3[n];
+            if (md.Normals != null && (posed.Normals == null || posed.Normals.Length != n)) posed.Normals = new Vector3[n];
+            var toLocal = GameObject.Transform.WorldToLocal;
+            var skin = new Matrix4x4[md.BindPoses.Length];
+            for (int i = 0; i < skin.Length; i++)
+            {
+                var bt = i < Bones.Length ? Objects.Of(Bones[i]) as NTransform : null;
+                skin[i] = bt == null ? Matrix4x4.identity : toLocal * bt.LocalToWorld * md.BindPoses[i];
+            }
+            for (int v = 0; v < n; v++)
+            {
+                var w = md.BoneWeights[v];
+                Vector3 p = md.Vertices[v], acc = default, nacc = default;
+                Vector3 nn = md.Normals != null ? md.Normals[v] : default;
+                void Add(int bi, float wt)
+                {
+                    if (wt <= 0f || bi < 0 || bi >= skin.Length) return;
+                    acc += skin[bi].MultiplyPoint3x4(p) * wt;
+                    if (md.Normals != null) nacc += skin[bi].MultiplyVector(nn) * wt;
+                }
+                Add(w.boneIndex0, w.weight0); Add(w.boneIndex1, w.weight1); Add(w.boneIndex2, w.weight2); Add(w.boneIndex3, w.weight3);
+                posed.Vertices[v] = acc;
+                if (md.Normals != null) posed.Normals[v] = nacc;
+            }
+            posed.Version++;
+            return posed;
+        }
+    }
+
+    /// <summary>NRenderer with its materials loaded (the base the skinned renderer shares with mesh renderers).</summary>
+    public class NRendererBase : NRenderer { }
+
+    /// <summary>
+    /// The 3D part of a frame: per camera (by depth), its matrices, target, clear, fog, lights and
+    /// the meshes, skinned meshes, sprites and world-space canvas meshes it sees, opaque first
+    /// (front to back is not needed: depth test), then transparent back to front.
+    /// </summary>
+    public static class Scene3D
+    {
+        public sealed class Draw
+        {
+            public MeshData Mesh;
+            public int SubMesh;
+            public Matrix4x4 World;
+            public Material Material;
+            public MaterialState Mat;
+            public Texture Texture;
+            public Color Color = Color.white;
+            public int Queue;
+            public float Distance;
+            /// <summary>0 mesh, 1 sprite, 2 canvas mesh (world space UI), 3 skinned (posed)</summary>
+            public int Kind;
+            /// <summary>Sprites and canvas meshes: their own vertices, uvs, colours, triangles (Mesh null).</summary>
+            public Vector3[] Vertices;
+            public Vector2[] Uv;
+            public Color32[] Colors;
+            public int[] Triangles;
+            public Renderer Renderer;
+            public string Name;
+        }
+
+        public sealed class View
+        {
+            public NCamera Camera;
+            public Matrix4x4 ViewM, Proj;
+            public Rect Pixel;
+            public RenderTexture Target;
+            public CameraClearFlags Clear;
+            public Color Background;
+            public readonly List<Draw> Opaque = new List<Draw>(), Transparent = new List<Draw>();
+            public readonly List<NLight> Lights = new List<NLight>();
+            public Vector3 Eye;
+        }
+
+        public static bool FogOn;
+        public static Color FogColor = Color.gray, Ambient = new Color(0.2f, 0.2f, 0.2f, 1f);
+        public static float FogStart, FogEnd = 300f, FogDensity = 0.01f;
+        public static FogMode FogMode = FogMode.Linear;
+
+        /// <summary>The active scene's RenderSettings (fog, ambient), read when it loads.</summary>
+        public static void LoadRenderSettings(ChobObject rs)
+        {
+            if (rs == null) return;
+            var t = rs.Tree;
+            FogOn = Tree.Bool(t, "m_Fog");
+            FogColor = Tree.Color(t, "m_FogColor");
+            FogMode = (FogMode)Tree.Int(t, "m_FogMode", 1);
+            FogStart = Tree.Float(t, "m_LinearFogStart", 0f);
+            FogEnd = Tree.Float(t, "m_LinearFogEnd", 300f);
+            FogDensity = Tree.Float(t, "m_FogDensity", 0.01f);
+            Ambient = Tree.Color(t, "m_AmbientSkyColor");
+        }
+
+        static readonly List<View> views = new List<View>();
+        static readonly int mainTexId = ShaderProps.Id("_MainTex"), colorId = ShaderProps.Id("_Color");
+
+        static int QueueOf(MaterialState ms, Material m)
+        {
+            if (ms == null) return 2000;
+            if (ms.RenderQueue >= 0) return ms.RenderQueue;
+            var shader = ms.Shader != null ? Objects.Of(ms.Shader)?.Name ?? "" : "";
+            if (ms.Keywords.Contains("TRANSPARENT") || shader.StartsWith("Particles", StringComparison.Ordinal) || shader.StartsWith("Sprites", StringComparison.Ordinal)
+                || shader.StartsWith("UI/", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro", StringComparison.Ordinal) || shader.Contains("Transparent"))
+                return 3000;
+            return 2000;
+        }
+
+        static void Add(View v, Draw d)
+        {
+            var c = d.World.GetColumn(3);
+            d.Distance = (new Vector3(c.x, c.y, c.z) - v.Eye).sqrMagnitude;
+            (d.Queue >= 2500 ? v.Transparent : v.Opaque).Add(d);
+        }
+
+        public static List<View> Build()
+        {
+            views.Clear();
+            var cams = new List<NCamera>();
+            foreach (var c in Typed.Cameras)
+                if (c.Enabled && c.GameObject != null && c.GameObject.ActiveInHierarchy && !c.GameObject.IsAsset) cams.Add(c);
+            cams.Sort((a, b) => a.Depth.CompareTo(b.Depth));
+            foreach (var cam in cams)
+            {
+                var v = new View
+                {
+                    Camera = cam, ViewM = cam.WorldToCamera, Proj = cam.Projection, Pixel = cam.PixelRect, Target = cam.Target,
+                    Clear = cam.ClearFlags, Background = cam.Background, Eye = cam.GameObject.Transform.Position,
+                };
+                foreach (var l in NLight.All)
+                    if (!l.Destroyed && l.Enabled && l.GameObject.ActiveInHierarchy && !l.GameObject.IsAsset && (l.CullingMask & cam.CullingMask) != 0) v.Lights.Add(l);
+                foreach (var r in Typed.MeshRenderers) Gather(v, cam, r);
+                foreach (var r in skinned) Gather(v, cam, r);
+                foreach (var r in Typed.SpriteRenderers) GatherSprite(v, cam, r);
+                v.Transparent.Sort((a, b) => a.Queue != b.Queue ? a.Queue.CompareTo(b.Queue) : b.Distance.CompareTo(a.Distance));
+                v.Opaque.Sort((a, b) => a.Queue.CompareTo(b.Queue));
+                views.Add(v);
+            }
+            return views;
+        }
+
+        public static readonly List<NSkinnedMeshRenderer> skinned = new List<NSkinnedMeshRenderer>();
+
+        static bool Seen(NCamera cam, NRenderer r)
+        {
+            if (r.Destroyed || !r.Enabled || r.GameObject == null || r.GameObject.IsAsset || !r.GameObject.ActiveInHierarchy) return false;
+            return (cam.CullingMask & (1 << r.GameObject.Layer)) != 0;
+        }
+
+        static void Gather(View v, NCamera cam, NRenderer r)
+        {
+            if (!Seen(cam, r)) return;
+            MeshData md;
+            int kind = 0;
+            if (r is NSkinnedMeshRenderer sk) { md = sk.Posed(); kind = 3; }
+            else
+            {
+                NMeshFilter mf = null;
+                foreach (var c in r.GameObject.Components) if (c is NMeshFilter f) { mf = f; break; }
+                if (mf == null) return;
+                md = MeshData.Of(mf.Mesh);
+            }
+            if (md == null || md.Vertices.Length == 0) return;
+            var world = r.GameObject.Transform.LocalToWorld;
+            for (int s = 0; s < md.SubMeshes.Count; s++)
+            {
+                if (md.Topologies[s] != MeshTopology.Triangles || md.SubMeshes[s].Length == 0) continue;
+                var mat = s < r.Materials.Length ? r.Materials[s] : r.Materials.Length > 0 ? r.Materials[r.Materials.Length - 1] : null;
+                if (mat == null) continue;
+                var ms = MaterialState.Of(mat);
+                var d = new Draw
+                {
+                    Mesh = md, SubMesh = s, World = world, Material = mat, Mat = ms, Kind = kind, Renderer = (Renderer)r.Managed,
+                    Texture = ms != null && ms.Textures.TryGetValue(mainTexId, out var tx) ? tx : null,
+                    Color = ms != null && ms.Vectors.TryGetValue(colorId, out var col) ? (Color)col : Color.white,
+                    Queue = QueueOf(ms, mat), Name = r.Name,
+                };
+                Add(v, d);
+            }
+        }
+
+        static void GatherSprite(View v, NCamera cam, NSpriteRenderer r)
+        {
+            if (!Seen(cam, r) || r.Sprite == null) return;
+            var info = Sprites.Of(r.Sprite);
+            if (info == null || info.Vertices.Length == 0) return;
+            var uv = Sprites.RenderUvs(r.Sprite);
+            var verts = new Vector3[info.Vertices.Length];
+            for (int i = 0; i < verts.Length; i++)
+            {
+                var p = info.Vertices[i];
+                verts[i] = new Vector3(r.FlipX ? -p.x : p.x, r.FlipY ? -p.y : p.y, 0f);
+            }
+            var mat = r.Materials.Length > 0 ? r.Materials[0] : null;
+            var ms = MaterialState.Of(mat);
+            var d = new Draw
+            {
+                Kind = 1, World = r.GameObject.Transform.LocalToWorld, Material = mat, Mat = ms, Texture = Sprites.BoundTexture(r.Sprite),
+                Color = r.Color, Queue = 3000, Vertices = verts, Uv = uv, Triangles = info.Triangles32, Renderer = (Renderer)r.Managed, Name = r.Name,
+            };
+            Add(v, d);
+        }
+    }
+
+    public static unsafe partial class Icalls
+    {
+        static NLight L6(IntPtr p) => Objects.At(p) as NLight;
+        public static float UnityEngine_Light__get_intensity_Injected(IntPtr self) => L6(self)?.Intensity ?? 0f;
+        public static void UnityEngine_Light__set_intensity_Injected(IntPtr self, float value) { var l = L6(self); if (l != null) l.Intensity = value; }
+        public static void UnityEngine_Light__get_color_Injected(IntPtr self, out Color ret) => ret = L6(self)?.Color ?? Color.white;
+        public static void UnityEngine_Light__set_color_Injected(IntPtr self, ref Color value) { var l = L6(self); if (l != null) l.Color = value; }
+        public static float UnityEngine_Light__get_range_Injected(IntPtr self) => L6(self)?.Range ?? 10f;
+        public static void UnityEngine_Light__set_range_Injected(IntPtr self, float value) { var l = L6(self); if (l != null) l.Range = value; }
+        public static float UnityEngine_Light__get_spotAngle_Injected(IntPtr self) => L6(self)?.SpotAngle ?? 30f;
+        public static void UnityEngine_Light__set_spotAngle_Injected(IntPtr self, float value) { var l = L6(self); if (l != null) l.SpotAngle = value; }
+        public static LightType UnityEngine_Light__get_type_Injected(IntPtr self) => L6(self)?.Type ?? LightType.Point;
+        public static void UnityEngine_Light__set_type_Injected(IntPtr self, LightType value) { var l = L6(self); if (l != null) l.Type = value; }
+        public static int UnityEngine_Light__get_cullingMask_Injected(IntPtr self) => L6(self)?.CullingMask ?? -1;
+        public static void UnityEngine_Light__set_cullingMask_Injected(IntPtr self, int value) { var l = L6(self); if (l != null) l.CullingMask = value; }
+        public static LightShadows UnityEngine_Light__get_shadows_Injected(IntPtr self) => LightShadows.None;
+        public static void UnityEngine_Light__set_shadows_Injected(IntPtr self, LightShadows value) { }
+
+        static NSkinnedMeshRenderer SK6(IntPtr p) => Objects.At(p) as NSkinnedMeshRenderer;
+        public static IntPtr UnityEngine_SkinnedMeshRenderer__get_sharedMesh_Injected(IntPtr self) => Objects.Ret(SK6(self)?.Mesh);
+        public static void UnityEngine_SkinnedMeshRenderer__set_sharedMesh_Injected(IntPtr self, IntPtr value) { var s = SK6(self); if (s != null) s.Mesh = Bind.Obj<Mesh>(value); }
+        public static IntPtr UnityEngine_SkinnedMeshRenderer__get_rootBone_Injected(IntPtr self) => Objects.Ret(SK6(self)?.RootBone);
+        public static Transform[] UnityEngine_SkinnedMeshRenderer__get_bones_Injected(IntPtr self) => SK6(self)?.Bones ?? Array.Empty<Transform>();
+        public static void UnityEngine_SkinnedMeshRenderer__set_bones_Injected(IntPtr self, Transform[] value) { var s = SK6(self); if (s != null) s.Bones = value ?? Array.Empty<Transform>(); }
+        public static bool UnityEngine_SkinnedMeshRenderer__get_updateWhenOffscreen_Injected(IntPtr self) => false;
+        public static void UnityEngine_SkinnedMeshRenderer__set_updateWhenOffscreen_Injected(IntPtr self, bool value) { }
+        public static float UnityEngine_SkinnedMeshRenderer__GetBlendShapeWeight_Injected(IntPtr self, int index) => 0f;
+        public static void UnityEngine_SkinnedMeshRenderer__SetBlendShapeWeight_Injected(IntPtr self, int index, float value) { }
+
+        public static float UnityEngine_RenderSettings__get_fogStartDistance() => Scene3D.FogStart;
+        public static void UnityEngine_RenderSettings__set_fogStartDistance(float value) => Scene3D.FogStart = value;
+        public static float UnityEngine_RenderSettings__get_fogEndDistance() => Scene3D.FogEnd;
+        public static void UnityEngine_RenderSettings__set_fogEndDistance(float value) => Scene3D.FogEnd = value;
+        public static bool UnityEngine_RenderSettings__get_fog() => Scene3D.FogOn;
+        public static void UnityEngine_RenderSettings__set_fog(bool value) => Scene3D.FogOn = value;
+        public static float UnityEngine_RenderSettings__get_fogDensity() => Scene3D.FogDensity;
+        public static void UnityEngine_RenderSettings__set_fogDensity(float value) => Scene3D.FogDensity = value;
+        public static FogMode UnityEngine_RenderSettings__get_fogMode() => Scene3D.FogMode;
+        public static void UnityEngine_RenderSettings__set_fogMode(FogMode value) => Scene3D.FogMode = value;
+        public static void UnityEngine_RenderSettings__get_fogColor_Injected(out Color ret) => ret = Scene3D.FogColor;
+        public static void UnityEngine_RenderSettings__set_fogColor_Injected(ref Color value) => Scene3D.FogColor = value;
+        public static void UnityEngine_RenderSettings__get_ambientLight_Injected(out Color ret) => ret = Scene3D.Ambient;
+        public static void UnityEngine_RenderSettings__set_ambientLight_Injected(ref Color value) => Scene3D.Ambient = value;
+        public static void UnityEngine_RenderSettings__get_ambientSkyColor_Injected(out Color ret) => ret = Scene3D.Ambient;
+        public static void UnityEngine_RenderSettings__set_ambientSkyColor_Injected(ref Color value) => Scene3D.Ambient = value;
+    }
+}

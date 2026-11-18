@@ -232,7 +232,6 @@ namespace Unity360.Engine
         public static void UnityEngine_MeshFilter__set_sharedMesh_Injected(System.IntPtr @_unity_self, System.IntPtr @value) { L_UnityEngine_MeshFilter__set_sharedMesh(Bind.Obj<MeshFilter>(_unity_self), Bind.Obj<Mesh>(@value)); }
         public static IntPtr UnityEngine_MeshFilter__get_mesh_Injected(System.IntPtr @_unity_self) { return Objects.Ret(L_UnityEngine_MeshFilter__get_mesh(Bind.Obj<MeshFilter>(_unity_self))); }
         public static void UnityEngine_MeshFilter__set_mesh_Injected(System.IntPtr @_unity_self, System.IntPtr @value) { L_UnityEngine_MeshFilter__set_mesh(Bind.Obj<MeshFilter>(_unity_self), Bind.Obj<Mesh>(@value)); }
-        public static void UnityEngine_Mesh__set_indexFormat_Injected(System.IntPtr @_unity_self, UnityEngine.Rendering.IndexFormat @value) { L_UnityEngine_Mesh__set_indexFormat(Bind.Obj<Mesh>(_unity_self), @value); }
         public static uint UnityEngine_Mesh__GetIndexStartImpl_Injected(System.IntPtr @_unity_self, System.Int32 @submesh) { return L_UnityEngine_Mesh__GetIndexStartImpl(Bind.Obj<Mesh>(_unity_self), @submesh); }
         public static uint UnityEngine_Mesh__GetIndexCountImpl_Injected(System.IntPtr @_unity_self, System.Int32 @submesh) { return L_UnityEngine_Mesh__GetIndexCountImpl(Bind.Obj<Mesh>(_unity_self), @submesh); }
         public static uint UnityEngine_Mesh__GetBaseVertexImpl_Injected(System.IntPtr @_unity_self, System.Int32 @submesh) { return L_UnityEngine_Mesh__GetBaseVertexImpl(Bind.Obj<Mesh>(_unity_self), @submesh); }

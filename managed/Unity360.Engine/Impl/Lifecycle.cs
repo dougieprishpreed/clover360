@@ -280,6 +280,8 @@ namespace Unity360.Engine
             if (typeof(AudioListener).IsAssignableFrom(t)) return new NAudioListener();
             if (typeof(SpriteRenderer).IsAssignableFrom(t)) return new NSpriteRenderer();
             if (typeof(SpriteMask).IsAssignableFrom(t)) return new NSpriteMask();
+            if (typeof(SkinnedMeshRenderer).IsAssignableFrom(t)) return new NSkinnedMeshRenderer();
+            if (typeof(Light).IsAssignableFrom(t)) return new NLight();
             if (typeof(MeshRenderer).IsAssignableFrom(t)) return new NMeshRenderer();
             if (typeof(MeshFilter).IsAssignableFrom(t)) return new NMeshFilter();
             if (typeof(Renderer).IsAssignableFrom(t)) return new NRenderer();

@@ -153,6 +153,8 @@ namespace Clover360.Player
                         Gaps.Every = int.Parse(a[i + 1]);
                         Gaps.ConvertedDir = System.IO.Path.GetFullPath("work/GameData/ctex");
                         break;
+                    case "--preview": foreach (var f in a[i + 1].Split(',')) Preview3D.Frames.Add(int.Parse(f)); break;
+                    case "--preview-dir": Preview3D.Dir = System.IO.Path.GetFullPath(a[i + 1]); break;
                     case "--live": live = true; break;
                     case "--console": console = a[i + 1] != "0"; break;
                     case "--test64": test64 = a[i + 1] != "0"; break;   // the console's test build: Test64
@@ -256,6 +258,7 @@ namespace Clover360.Player
             {
                 PlayerLoop.Frame(f >= stepFrom ? step : 1f / 60f);
                 if (f == censusAt) HeapCensus.Run(f);
+                if (Preview3D.Frames.Contains(f)) { Preview3D.Dir ??= System.IO.Path.GetFullPath("work/preview3d"); Preview3D.Write(f); }
                 if (dumpAt.Contains(f)) DumpState(f);
                 if (PlayerLoop.Profile && f % 600 == 0)
                 {

@@ -276,6 +276,11 @@ namespace Unity360.Engine
                 if (!Additive) { Scenes.ActiveHandle = scene.Handle; Clock.TimeSinceLevelLoadBase = Clock.Time; }
                 Loads++;
                 Log.Line($"SCENE loaded {name} (build {Index}): {build.GameObjects.Count} GameObjects, {build.Components.Count} components");
+                if (!Additive)
+                {
+                    var sf = AssetDb.File("level" + Index);
+                    if (sf != null) foreach (var o in sf.Ordered) if (o.Type == "RenderSettings") { Scene3D.LoadRenderSettings(o); break; }
+                }
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 long calls0 = Clone.Calls, copied0 = Clone.Copied, tree0 = Clone.TreeTicks, fields0 = Clone.FieldTicks;
                 long bind0 = Behaviours.BindTicks, objs0 = Behaviours.BoundObjects, thunks0 = Behaviours.BoundThunks;

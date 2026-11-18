@@ -288,6 +288,13 @@ namespace Unity360.Engine
         public List<int[]> SubMeshes = new List<int[]> { new int[0] };
         public List<MeshTopology> Topologies = new List<MeshTopology> { MeshTopology.Triangles };
         public Bounds Bounds;
+        public BoneWeight[] BoneWeights;
+        public Matrix4x4[] BindPoses;
+        /// <summary>Bumped by every change of the data (render caches key on it: the console keeps meshes on the GPU).</summary>
+        public int Version;
+        /// <summary>A number for this mesh data, unique for the run (the console host's mesh slot).</summary>
+        public readonly int Id = System.Threading.Interlocked.Increment(ref nextId);
+        static int nextId;
         // Clear's arrays, for the next sets of the same sizes: UGUI's VertexHelper.FillMesh clears a
         // graphic's mesh and sets every channel again at each rebuild (the HUD's, every frame).
         public Vector3[] SpareVertices, SpareNormals;
@@ -328,8 +335,11 @@ namespace Unity360.Engine
             return c;
         }
 
-        // Unity 2017 vertex channel formats: 0 float32, 1 float16, 2 unorm8 colour, ...
-        static readonly int[] formatSize = { 4, 2, 1, 1, 1, 2, 2, 1, 1, 2, 2, 4, 4 };
+        // Unity 2019+ vertex formats: 0 Float32, 1 Float16, 2 UNorm8, 3 SNorm8, 4 UNorm16, 5 SNorm16,
+        // 6 UInt8, 7 SInt8, 8 UInt16, 9 SInt16, 10 UInt32, 11 SInt32
+        static readonly int[] formatSize = { 4, 2, 1, 1, 2, 2, 1, 1, 2, 2, 4, 4 };
+        // Unity 2019+ channels: 0 position, 1 normal, 2 tangent, 3 colour, 4-11 uv0-uv7, 12 blend weights, 13 blend indices
+        public const int ChPosition = 0, ChNormal = 1, ChTangent = 2, ChColor = 3, ChUv0 = 4, ChWeights = 12, ChIndices = 13;
 
         /// <summary>
         /// A mesh asset's positions, colours, first uvs and triangles from its converted tree. A
@@ -370,27 +380,71 @@ namespace Unity360.Engine
             float Comp(int ch, int v, int k)
             {
                 var c = channels[ch];
-                int s = (int)Tree.Int(c, "stream"), fmt = (int)Tree.Int(c, "format");
-                int at = start[s] + v * stride[s] + (int)Tree.Int(c, "offset") + k * formatSize[Math.Min(12, fmt)];
-                if (fmt == 0) return at + 4 <= data.Length ? BitConverter.ToSingle(data, at) : 0f;
-                if (fmt == 1) return at + 2 <= data.Length ? (float)BitConverter.ToHalf(data, at) : 0f;
-                return at < data.Length ? data[at] / 255f : 0f;
+                int s = (int)Tree.Int(c, "stream"), fmt = Math.Min(11, (int)Tree.Int(c, "format"));
+                int at = start[s] + v * stride[s] + (int)Tree.Int(c, "offset") + k * formatSize[fmt];
+                if (at + formatSize[fmt] > data.Length) return 0f;
+                switch (fmt)
+                {
+                    case 0: return BitConverter.ToSingle(data, at);
+                    case 1: return (float)BitConverter.ToHalf(data, at);
+                    case 2: return data[at] / 255f;
+                    case 3: return Math.Max(-1f, (sbyte)data[at] / 127f);
+                    case 4: return BitConverter.ToUInt16(data, at) / 65535f;
+                    case 5: return Math.Max(-1f, BitConverter.ToInt16(data, at) / 32767f);
+                    case 6: return data[at];
+                    case 7: return (sbyte)data[at];
+                    case 8: return BitConverter.ToUInt16(data, at);
+                    case 9: return BitConverter.ToInt16(data, at);
+                    case 10: return BitConverter.ToUInt32(data, at);
+                    default: return BitConverter.ToInt32(data, at);
+                }
             }
             int Dim(int ch) => ch < channels.Count ? (int)(Tree.Int(channels[ch], "dimension") & 0xF) : 0;
-            int pd = Dim(0);
+            int pd = Dim(ChPosition);
             for (int v = 0; v < count; v++)
-                md.Vertices[v] = new Vector3(pd > 0 ? Comp(0, v, 0) : 0, pd > 1 ? Comp(0, v, 1) : 0, pd > 2 ? Comp(0, v, 2) : 0);
-            if (Dim(2) >= 4)
+                md.Vertices[v] = new Vector3(pd > 0 ? Comp(ChPosition, v, 0) : 0, pd > 1 ? Comp(ChPosition, v, 1) : 0, pd > 2 ? Comp(ChPosition, v, 2) : 0);
+            if (Dim(ChNormal) >= 3)
+            {
+                md.Normals = new Vector3[count];
+                for (int v = 0; v < count; v++) md.Normals[v] = new Vector3(Comp(ChNormal, v, 0), Comp(ChNormal, v, 1), Comp(ChNormal, v, 2));
+            }
+            if (Dim(ChColor) >= 4)
             {
                 md.Colors = new Color32[count];
                 for (int v = 0; v < count; v++)
-                    md.Colors[v] = new Color(Comp(2, v, 0), Comp(2, v, 1), Comp(2, v, 2), Comp(2, v, 3));
+                    md.Colors[v] = new Color(Comp(ChColor, v, 0), Comp(ChColor, v, 1), Comp(ChColor, v, 2), Comp(ChColor, v, 3));
             }
-            int ud = Dim(3);
-            if (ud > 0)
+            for (int u = 0; u < 2; u++)
             {
-                md.Uv[0] = new Vector4[count];
-                for (int v = 0; v < count; v++) md.Uv[0][v] = new Vector4(Comp(3, v, 0), ud > 1 ? Comp(3, v, 1) : 0, 0, 0);
+                int ud = Dim(ChUv0 + u);
+                if (ud == 0) continue;
+                md.Uv[u] = new Vector4[count];
+                for (int v = 0; v < count; v++) md.Uv[u][v] = new Vector4(Comp(ChUv0 + u, v, 0), ud > 1 ? Comp(ChUv0 + u, v, 1) : 0, 0, 0);
+            }
+            int wd = Dim(ChWeights), id = Dim(ChIndices);
+            if (wd > 0 && id > 0)
+            {
+                md.BoneWeights = new BoneWeight[count];
+                for (int v = 0; v < count; v++)
+                {
+                    var bw = new BoneWeight();
+                    bw.weight0 = wd == 1 ? 1f : Comp(ChWeights, v, 0); bw.boneIndex0 = (int)Comp(ChIndices, v, 0);
+                    if (wd > 1) { bw.weight1 = Comp(ChWeights, v, 1); bw.boneIndex1 = (int)Comp(ChIndices, v, Math.Min(1, id - 1)); }
+                    if (wd > 2) { bw.weight2 = Comp(ChWeights, v, 2); bw.boneIndex2 = (int)Comp(ChIndices, v, Math.Min(2, id - 1)); }
+                    if (wd > 3) { bw.weight3 = Comp(ChWeights, v, 3); bw.boneIndex3 = (int)Comp(ChIndices, v, Math.Min(3, id - 1)); }
+                    md.BoneWeights[v] = bw;
+                }
+            }
+            var bp = Tree.List(t, "m_BindPose");
+            if (bp.Count > 0)
+            {
+                md.BindPoses = new Matrix4x4[bp.Count];
+                for (int i = 0; i < bp.Count; i++)
+                {
+                    var bm = new Matrix4x4();
+                    for (int r = 0; r < 4; r++) for (int c = 0; c < 4; c++) bm[r, c] = Tree.Float(bp[i], "e" + r + c);
+                    md.BindPoses[i] = bm;
+                }
             }
             // Bytes, or (files converted before byte data was kept as bytes: the built-in Quad) a list of numbers.
             var ibRaw = Tree.Get(t, "m_IndexBuffer");

@@ -30,6 +30,7 @@ namespace Unity360.Engine
             Speed = Tree.Float(t, "m_PlaybackSpeed", 1f);
             RenderMode = (VideoRenderMode)Tree.Int(t, "m_RenderMode", 2);
             TimeMode = (VideoTimeUpdateMode)Tree.Int(t, "m_TimeUpdateMode", 2);
+            if (!All.Contains(this)) All.Add(this);
         }
 
         public override void CopyFrom(NComponent src, Dictionary<NObject, NObject> map)

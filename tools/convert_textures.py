@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Export the game's Texture2D data as the GPU uses it (no recompression).
 
-    convert_textures.py --game <GOG Cuphead folder> --out <GameData dir> [--files a,b] [--bundles [a,b]] [--only-missing]
+    convert_textures.py --game <game folder> --out <GameData dir> [--files a,b] [--bundles [a,b]] [--only-missing]
 
 Writes <out>/textures/<key>.tex for every Texture2D, where <key> is the
 converted object file's path below objects/ (slashes as "_", without
@@ -73,7 +73,10 @@ def main():
                     help="the asset bundles too: all, or the comma-separated bundles named (with --files none: only those)")
     ap.add_argument("--only-missing", action="store_true")
     a = ap.parse_args()
-    data = os.path.join(a.game, "Cuphead_Data")
+    datas = [d for d in os.listdir(a.game) if d.endswith("_Data") and os.path.exists(os.path.join(a.game, d, "globalgamemanagers"))]
+    if not datas:
+        sys.exit("not a Unity game folder: " + a.game)
+    data = os.path.join(a.game, datas[0])
     if os.path.abspath(a.out).startswith(os.path.abspath(a.game)):
         sys.exit("--out must be outside the game folder")
     outdir = os.path.join(a.out, "textures")

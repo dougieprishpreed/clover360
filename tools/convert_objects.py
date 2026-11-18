@@ -153,6 +153,19 @@ def mono_behaviour(obj):
     }
 
 
+def stream_mesh_data(obj, tree):
+    """A mesh whose vertex data the build streams from a .resS: put the bytes in m_VertexData."""
+    sd = tree.get("m_StreamData") or {}
+    size = sd.get("size", 0)
+    if not size:
+        return
+    from UnityPy.helpers.ResourceReader import get_resource_data
+    data = get_resource_data(sd.get("path", ""), obj.assets_file, sd.get("offset", 0), size)
+    vd = tree.get("m_VertexData")
+    if isinstance(vd, dict):
+        vd["m_DataSize"] = bytes(data)
+
+
 def shader_name(obj):
     """A Shader's name is m_ParsedForm.m_Name; read only that much."""
     try:
@@ -177,6 +190,8 @@ def convert_file(sf, out_path, stats):
                 tree = {"m_Name": shader_name(obj)}
             else:
                 tree = obj.read_typetree()
+                if tname == "Mesh":
+                    stream_mesh_data(obj, tree)
                 if tname == "TextAsset" and isinstance(tree.get("m_Script"), str):
                     tree["m_Script"] = tree["m_Script"].encode("utf-8", "surrogateescape")
         except Exception as e:  # noqa: BLE001 - recorded, never silent
@@ -240,7 +255,7 @@ def main():
     t0 = time.time()
     for name in names:
         env = UnityPy.load(os.path.join(data, name))
-        for fname, sf in env.files.items():
+        for fname, sf in list(env.files.items()):
             if not hasattr(sf, "objects"):
                 continue
             convert_file(sf, os.path.join(a.out, "objects", os.path.basename(name) + ".chob"), stats)
@@ -261,6 +276,11 @@ def main():
                     elif hasattr(sf, "files"):   # a bundle: its serialized files are inside
                         walk(sf.files)
             walk(env.files)
+    # The build's lists the engine reads at start ([RuntimeInitializeOnLoadMethod] calls, assemblies)
+    import shutil
+    for j in ("RuntimeInitializeOnLoads.json", "ScriptingAssemblies.json"):
+        if os.path.exists(os.path.join(data, j)):
+            shutil.copy2(os.path.join(data, j), os.path.join(a.out, j))
     print("convert_objects: %d files, %d objects, %d errors in %.1f s" % (stats["files"], stats["objects"], len(stats["errors"]), time.time() - t0))
     for e in stats["errors"][:30]:
         print("  error:", e)
