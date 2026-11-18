@@ -1,0 +1,22 @@
+# The user's original game installation. Never commit or upload it.
+/game/
+
+# Local output: decompiled sources, converted data, builds, analysis dumps.
+/work/
+/out/
+
+# Build products and logs.
+*.xex
+*.pdb
+*.log
+*.dmp
+__pycache__/
+*.pyc
+.vs/
+.vscode/
+
+# Managed player: derived from the player's own assemblies, never committed.
+/managed/lib/
+/managed/**/bin/
+/managed/**/obj/
+/managed/Unity360.Engine/Generated/

@@ -1,0 +1,77 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The Clover360 player: the engine plus the player's patched game assemblies.
+
+      dotnet build                         JIT on Windows: the quick oracle
+      dotnet publish -r wasi-wasm -p:U360Wasm=true
+                                           NativeAOT-LLVM -> player.wasm (w2c2 -> C -> XEX)
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Clover360.Player</RootNamespace>
+    <AssemblyName>Clover360.Player</AssemblyName>
+    <RollForward>LatestMajor</RollForward>
+    <SuppressTrimAnalysisWarnings>true</SuppressTrimAnalysisWarnings>
+    <NoWarn>$(NoWarn);IL2026;IL2072;IL2075;IL3050;IL2104;IL3053;CS0618;CS1701;CS1702</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Unity360.Engine/Unity360.Engine.csproj" />
+  </ItemGroup>
+  <!-- The patched game set (tools/build_managed.py); copied next to the player. -->
+  <ItemGroup>
+    <Reference Include="$(UnityLibDir)*.dll" Private="true" />
+  </ItemGroup>
+
+  <!-- Any AOT build: the engine finds MonoBehaviour messages and serialized
+       fields by reflection, so the game and Unity assemblies stay whole. -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true' or '$(U360Wasm)' == 'true'">
+    <TrimmerRootAssembly Include="Assembly-CSharp" />
+    <TrimmerRootAssembly Include="Assembly-CSharp-firstpass" />
+    <TrimmerRootAssembly Include="UnityEngine.CoreModule" />
+    <TrimmerRootAssembly Include="Clover360.Player" />
+    <!-- reached by name or reflection: Rewired loads its config and platform
+         assemblies, UGUI/TMP and the modules are found by type name -->
+    <TrimmerRootAssembly Include="Rewired_Core" />
+    <TrimmerRootAssembly Include="Rewired_Windows" />
+    <TrimmerRootAssembly Include="UnityEngine.UI" />
+    <TrimmerRootAssembly Include="UnityEngine.UIModule" />
+    <TrimmerRootAssembly Include="UnityEngine.AnimationModule" />
+    <TrimmerRootAssembly Include="UnityEngine.AudioModule" />
+    <TrimmerRootAssembly Include="UnityEngine.TextRenderingModule" />
+    <TrimmerRootAssembly Include="UnityEngine.IMGUIModule" />
+    <TrimmerRootAssembly Include="UnityEngine.JSONSerializeModule" />
+    <TrimmerRootAssembly Include="UnityEngine.ParticleSystemModule" />
+    <TrimmerRootAssembly Include="UnityEngine.InputModule" />
+    <!-- every patched assembly whole: game code creates components of any
+         module by type (AddComponent<BoxCollider> in the house tutorial) -->
+    <TrimmerRootAssembly Include="@(Reference->'%(Filename)')" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(PublishAot)' == 'true' or '$(U360Wasm)' == 'true'">
+    <RdXmlFile Include="rd.xml" />
+  </ItemGroup>
+
+  <!-- NativeAOT-LLVM to a WASI preview1 core module, as Spire360 builds it. -->
+  <PropertyGroup Condition="'$(U360Wasm)' == 'true'">
+    <PublishTrimmed>true</PublishTrimmed>
+    <SelfContained>true</SelfContained>
+    <MSBuildEnableWorkloadResolver>false</MSBuildEnableWorkloadResolver>
+    <WasmEnableExceptionHandling>false</WasmEnableExceptionHandling>
+    <IlcLlvmExceptionHandlingModel>emulated</IlcLlvmExceptionHandlingModel>
+    <IlcWasmStackSize>2097152</IlcWasmStackSize>
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+    <IlcTreatWarningsAsErrors>false</IlcTreatWarningsAsErrors>
+    <IlcGenerateMstatFile>true</IlcGenerateMstatFile>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(U360IlcParallelism)' != ''">
+    <IlcArg Include="--parallelism:$(U360IlcParallelism)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(U360Wasm)' == 'true'">
+    <PackageReference Include="Microsoft.DotNet.ILCompiler.LLVM" Version="$(U360IlcLlvmVersion)" />
+    <PackageReference Include="runtime.$(NETCoreSdkPortableRuntimeIdentifier).Microsoft.DotNet.ILCompiler.LLVM" Version="$(U360IlcLlvmVersion)" />
+  </ItemGroup>
+  <PropertyGroup Condition="'$(U360Wasm)' == 'true' and '$(U360IlcLlvmVersion)' == ''">
+    <U360IlcLlvmVersion>10.0.0-*</U360IlcLlvmVersion>
+  </PropertyGroup>
+</Project>

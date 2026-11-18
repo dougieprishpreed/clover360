@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    The engine half of the Unity player, written against the player's own
+    (publicized) Unity assemblies. The patcher's redirect pass makes every
+    engine method of those assemblies call Icalls.<name> here.
+
+    Generated/Icalls.g.cs  default stubs (Unity360.Patcher gen)
+    Impl/                  the implemented engine methods and engine state
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Unity360.Engine</RootNamespace>
+    <AssemblyName>Unity360.Engine</AssemblyName>
+    <NoWarn>$(NoWarn);CS0618;CS1701;CS1702;CS0436;CS8981</NoWarn>
+    <IsAotCompatible>false</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Cuphead360's Unity 2017 engine, kept as the source being ported; not compiled. -->
+    <Compile Remove="Port/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="$(UnityPublicDir)*.dll" Exclude="$(UnityPublicDir)UnityEngine.dll" Private="false" />
+    <!-- Ogg Vorbis decoding of the converted AudioClips (MIT). -->
+    <PackageReference Include="NVorbis" Version="0.10.5" />
+  </ItemGroup>
+</Project>
