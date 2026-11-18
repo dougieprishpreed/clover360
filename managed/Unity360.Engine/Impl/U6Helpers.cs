@@ -33,3 +33,41 @@ namespace Unity360.Engine
 
     }
 }
+
+namespace Unity360.Engine
+{
+    // Unity 6's Sprite UV queries (UGUI's DataUtility reads them through the sprite now).
+    public static partial class Icalls
+    {
+        public static void UnityEngine_Sprite__GetOuterUVs_Injected(System.IntPtr self, out UnityEngine.Vector4 ret)
+            => L_UnityEngine_Sprites_DataUtility__INTERNAL_CALL_GetOuterUV(Bind.Obj<UnityEngine.Sprite>(self), out ret);
+        public static void UnityEngine_Sprite__GetInnerUVs_Injected(System.IntPtr self, out UnityEngine.Vector4 ret)
+            => L_UnityEngine_Sprites_DataUtility__INTERNAL_CALL_GetInnerUV(Bind.Obj<UnityEngine.Sprite>(self), out ret);
+        public static void UnityEngine_Sprite__GetPadding_Injected(System.IntPtr self, out UnityEngine.Vector4 ret)
+            => L_UnityEngine_Sprites_DataUtility__INTERNAL_CALL_GetPadding(Bind.Obj<UnityEngine.Sprite>(self), out ret);
+    }
+}
+
+namespace Unity360.Engine
+{
+    // Unity 6's Texture size and sampler state (width/height read the data size now).
+    public static partial class Icalls
+    {
+        public static int UnityEngine_Texture__GetDataWidth_Injected(System.IntPtr self)
+        {
+            var t = Bind.Obj<UnityEngine.Texture>(self);
+            return t is UnityEngine.RenderTexture rt ? RtWidth(rt) : TextureWidth(t);
+        }
+        public static int UnityEngine_Texture__GetDataHeight_Injected(System.IntPtr self)
+        {
+            var t = Bind.Obj<UnityEngine.Texture>(self);
+            return t is UnityEngine.RenderTexture rt ? RtHeight(rt) : TextureHeight(t);
+        }
+        public static void UnityEngine_Texture__set_filterMode_Injected(System.IntPtr self, UnityEngine.FilterMode value)
+            => Props.Set(Bind.Obj<UnityEngine.Texture>(self), "filterMode", value, "engine Texture.filterMode");
+        public static void UnityEngine_Texture__set_wrapMode_Injected(System.IntPtr self, UnityEngine.TextureWrapMode value)
+            => Props.Set(Bind.Obj<UnityEngine.Texture>(self), "wrapMode", value, "engine Texture.wrapMode");
+        public static void UnityEngine_Texture__set_anisoLevel_Injected(System.IntPtr self, int value) { }
+        public static bool UnityEngine_Texture__get_isReadable_Injected(System.IntPtr self) => true;
+    }
+}

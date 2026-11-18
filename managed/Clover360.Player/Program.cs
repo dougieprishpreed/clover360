@@ -224,6 +224,17 @@ namespace Clover360.Player
                 return 0;
             }
             if (audioOut != null) Audio.StartCapture(audioOut);
+            if (Environment.GetEnvironmentVariable("U360_PROBE_MESH") == "1")
+            {
+                var mesh = new UnityEngine.Mesh();
+                mesh.SetVertices(new List<UnityEngine.Vector3> { new(0, 0, 0), new(1, 0, 0), new(0, 1, 0) });
+                mesh.SetUVs(0, new List<UnityEngine.Vector4> { new(0.1f, 0.2f, 0, 0), new(0.3f, 0.4f, 0, 0), new(0.5f, 0.6f, 0, 0) });
+                mesh.SetTriangles(new List<int> { 0, 1, 2 }, 0);
+                var md = MeshData.Of(mesh);
+                Console.WriteLine($"PROBE mesh verts {md.Vertices.Length} uv0 {(md.Uv[0] == null ? "null" : md.Uv[0].Length + " " + md.Uv[0][1])} tris {md.SubMeshes[0].Length}");
+                var uvs = new List<UnityEngine.Vector2>(); mesh.GetUVs(0, uvs);
+                Console.WriteLine($"PROBE GetUVs {uvs.Count} {(uvs.Count > 1 ? uvs[1].ToString() : "")}");
+            }
             PlayerLoop.InstallSyncContext();
             CustomLoop.RuntimeInit(4, 2, 3, 1);
             Unity360.Engine.SceneLoader.Load(0, false);
@@ -314,6 +325,21 @@ namespace Clover360.Player
                 var it = c.Routine;
                 var st = it.GetType().GetField("<>1__state", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
                 Console.WriteLine($"  COROUTINE {c.Owner?.Name} {it.GetType().FullName} state={st?.GetValue(it)} waiting={c.Waiting?.GetType().Name ?? "null"}");
+            }
+            if (inspect != null && inspect.StartsWith("ui:"))
+            {
+                string want = inspect.Substring(3);
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset || g.Name != want) continue;
+                    var go = (UnityEngine.GameObject)g.Managed;
+                    var img = go.GetComponent<UnityEngine.UI.Image>();
+                    var raw = go.GetComponent<UnityEngine.UI.RawImage>();
+                    if (img != null)
+                        Console.WriteLine($"  UI {want}: Image sprite={(img.sprite == null ? "null" : img.sprite.name)} type={img.type} outer={(img.sprite != null ? UnityEngine.Sprites.DataUtility.GetOuterUV(img.sprite).ToString() : "-")} rect={(img.sprite != null ? img.sprite.rect.ToString() : "-")} texRect={(img.sprite != null ? img.sprite.textureRect.ToString() : "-")} tex={img.mainTexture?.name} {img.mainTexture?.width}x{img.mainTexture?.height} texel={img.mainTexture?.texelSize}");
+                    if (raw != null)
+                        Console.WriteLine($"  UI {want}: RawImage tex={raw.texture?.name} uvRect={raw.uvRect} texel={raw.texture?.texelSize} size={raw.texture?.width}x{raw.texture?.height}");
+                }
             }
             if (inspect == "HitFlash")
             {

@@ -100,8 +100,9 @@ namespace Clover360.Player
         // ------------------------------------------------------------ frame
 
         static float[] col = new float[0], dep = new float[0];
-        static int drawnPixels;
-        static bool sdf3d;
+        static int drawnPixels, blendedPixels, triCount, triTiny;
+        static bool sdf3d, noDepth;
+        static readonly bool canvasNoDepth = Environment.GetEnvironmentVariable("U360_PREVIEW_CANVAS_NODEPTH") == "1";
         static readonly Dictionary<RenderTexture, float[]> frameTargets = new Dictionary<RenderTexture, float[]>(ReferenceEqualityComparer.Instance as IEqualityComparer<RenderTexture>);
         static readonly bool traceItems = Environment.GetEnvironmentVariable("U360_PREVIEW_ITEMS") == "1";
         static readonly string traceCam = Environment.GetEnvironmentVariable("U360_PREVIEW_CAMERA");
@@ -127,7 +128,13 @@ namespace Clover360.Player
                 Begin(target, tw, th, v);
                 drawnPixels = 0;
                 foreach (var d in v.Opaque) Raster(v, d, false);
-                foreach (var d in v.Transparent) Raster(v, d, true);
+                foreach (var d in v.Transparent)
+                {
+                    int b0 = blendedPixels, t0 = triCount;
+                    Raster(v, d, true);
+                    if (traceCam != null && v.Camera.Name == traceCam && d.Kind == 2)
+                        Console.WriteLine($"PREVIEW    blended {d.Name}: {blendedPixels - b0} pixels, {triCount - t0} triangles, tex {(TexOf(d.Texture) != null ? "ok" : "MISSING")}, verts {d.Vertices?.Length} first {(d.Vertices != null && d.Vertices.Length > 0 ? d.Vertices[0].ToString() : "")} vcol {(d.Colors != null && d.Colors.Length > 0 ? d.Colors[0].ToString() : "none")} uv {(d.Uv != null && d.Uv.Length > 2 ? d.Uv[0] + " " + d.Uv[2] : "")} scale {d.World.lossyScale}");
+                }
                 // the camera's UI on top, in its target's pixels (as the console host sends them)
                 float fullW = v.Target != null ? Icalls.RtWidth(v.Target) : Icalls.ScreenWidth, fullH = v.Target != null ? Icalls.RtHeight(v.Target) : Icalls.ScreenHeight;
                 foreach (var rv in uiViews)
@@ -135,7 +142,7 @@ namespace Clover360.Player
                         foreach (var it in rv.Items) if (it.Kind == "ui") RasterItem(it, fullW, fullH);
                 if (traceCam != null && v.Camera.Name == traceCam)
                     foreach (var d in v.Opaque.Concat(v.Transparent))
-                        Console.WriteLine($"PREVIEW    draw {d.Name} kind={d.Kind} queue={d.Queue} shader={(d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name : "-")} tex={d.Texture?.name} color={d.Color} kw={string.Join(" ", d.Mat?.Keywords ?? new List<string>())}");
+                        Console.WriteLine($"PREVIEW    draw {d.Name} kind={d.Kind} queue={d.Queue} shader={(d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name : "-")} tex={d.Texture?.name} color={d.Color} kw={string.Join(" ", d.Mat?.Keywords ?? new List<string>())} at={(Vector3)d.World.GetColumn(3)} seq={d.Sequence}");
                 Console.WriteLine($"PREVIEW  camera {v.Camera.Name} depth={v.Camera.Depth} target={(v.Target == null ? "screen" : v.Target.name + " " + tw + "x" + th)} clear={v.Clear} bg={v.Background} mask={v.Camera.CullingMask:X} ortho={v.Camera.Ortho} fov={v.Camera.Fov} near={v.Camera.Near} far={v.Camera.Far} opaque={v.Opaque.Count} transparent={v.Transparent.Count} lights={v.Lights.Count} pixels={drawnPixels} eye={v.Eye}");
                 if (v.Target != null)
                 {
@@ -228,6 +235,7 @@ namespace Clover360.Player
             string shader = d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name ?? "" : "";
             bool lit = shader.StartsWith("PSXEffects", StringComparison.Ordinal) || shader == "Standard" || shader.StartsWith("Legacy Shaders/Diffuse", StringComparison.Ordinal);
             bool cutout = d.Mat != null && (d.Mat.Keywords.Contains("CUTOUT") || d.Mat.Keywords.Contains("_ALPHATEST_ON"));
+            noDepth = canvasNoDepth && d.Kind == 2;
             sdf3d = shader.StartsWith("TextMeshPro/Distance", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro/Mobile/Distance", StringComparison.Ordinal);
             float cutoff = d.Mat != null && d.Mat.Floats.TryGetValue(cutoffId, out var co) ? co : 0.5f;
             var mvp = v.Proj * v.ViewM * d.World;
@@ -277,7 +285,8 @@ namespace Clover360.Player
             Vector3 S(V q) => new Vector3((q.Clip.x / q.Clip.w * 0.5f + 0.5f) * cw, (q.Clip.y / q.Clip.w * 0.5f + 0.5f) * ch, q.Clip.z / q.Clip.w);
             var pa = S(a); var pb = S(b); var pc = S(c);
             float area = (pb.x - pa.x) * (pc.y - pa.y) - (pc.x - pa.x) * (pb.y - pa.y);
-            if (Math.Abs(area) < 1e-6f) return;
+            triCount++;
+            if (Math.Abs(area) < 1e-6f) { triTiny++; return; }
             int x0 = Math.Max(0, (int)Math.Floor(Math.Min(pa.x, Math.Min(pb.x, pc.x)))), x1 = Math.Min(cw - 1, (int)Math.Ceiling(Math.Max(pa.x, Math.Max(pb.x, pc.x))));
             int y0 = Math.Max(0, (int)Math.Floor(Math.Min(pa.y, Math.Min(pb.y, pc.y)))), y1 = Math.Min(ch - 1, (int)Math.Ceiling(Math.Max(pa.y, Math.Max(pb.y, pc.y))));
             float iwa = 1f / a.Clip.w, iwb = 1f / b.Clip.w, iwc = 1f / c.Clip.w;
@@ -291,7 +300,7 @@ namespace Clover360.Player
                     if (wa < 0 || wb < 0 || wc < 0) continue;
                     float z = wa * pa.z + wb * pb.z + wc * pc.z;
                     int i = y * cw + x;
-                    if (z > dep[i]) continue;
+                    if (z > dep[i] && !noDepth) continue;
                     float iw = wa * iwa + wb * iwb + wc * iwc;
                     float u = (wa * a.Uv.x * iwa + wb * b.Uv.x * iwb + wc * c.Uv.x * iwc) / iw;
                     float v = (wa * a.Uv.y * iwa + wb * b.Uv.y * iwb + wc * c.Uv.y * iwc) / iw;
@@ -311,6 +320,7 @@ namespace Clover360.Player
                         if (al <= 0.003f) continue;
                         col[o] = col[o] * (1 - al) + r * al; col[o + 1] = col[o + 1] * (1 - al) + g * al; col[o + 2] = col[o + 2] * (1 - al) + bl * al;
                         col[o + 3] = Math.Max(col[o + 3], al);
+                        blendedPixels++;
                     }
                     else
                     {

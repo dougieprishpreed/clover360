@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the console side of Cuphead360 from the translated player.
+"""Build the console side of Clover360 from the translated player.
 
     build_console.py [--stage native,xsdk] [--opt 1] [--jobs 2] [--distro CTR360-XSDK]
 
@@ -9,7 +9,7 @@ Stages:
           the console build's code as a headless PC program (clang or gcc).
   xsdk    console/xsdk/build.sh in a WSL distro (--distro, default
           CTR360-XSDK): the shaders, the XEX ->
-          /opt/cuphead360-xsdk/output/default.xex, copied to
+          /opt/clover360-xsdk/output/default.xex, copied to
           work/console/xsdk/default.xex.
 
 The runtime (srt) and w2c2's headers come from Spire360 next to this
@@ -98,8 +98,8 @@ def stage_xsdk(a):
     run(["wsl.exe", "-d", a.distro, "--", "bash", wsl_root + "/console/xsdk/build.sh"], env=env)
     dst = os.path.join(OUT, "xsdk")
     os.makedirs(dst, exist_ok=True)
-    name = "cuphead360_test.xex" if a.test64 else "default.xex"
-    print("XEX: /opt/cuphead360-xsdk/output/%s (copied to %s by build.sh)" % (name, dst))
+    name = "clover360_test.xex" if a.test64 else "default.xex"
+    print("XEX: /opt/clover360-xsdk/output/%s (copied to %s by build.sh)" % (name, dst))
 
 
 def main():
@@ -109,7 +109,7 @@ def main():
     ap.add_argument("--jobs", type=int, default=2)
     ap.add_argument("--cc")
     ap.add_argument("--test64", action="store_true",
-                    help="xsdk stage: the 64-bit test build (cuphead360_test.xex: its own log, Test64 logging every "
+                    help="xsdk stage: the 64-bit test build (clover360_test.xex: its own log, Test64 logging every "
                          "result, stopping before the saves); build the C with build_managed.py --cold-os for it")
     ap.add_argument("--distro", default="CTR360-XSDK", help="the WSL distro holding the xSDK toolchain (xsdk stage)")
     a = ap.parse_args()
