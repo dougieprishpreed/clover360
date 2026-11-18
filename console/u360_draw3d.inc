@@ -201,6 +201,20 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     for (k = 0; k < 4; k++) tint[k] = lef(p + 136 + k * 4);
     snap = lef(p + 152);
     cull = le32(p + 156);
+    {
+        /* A camera over part of its target (Camera.rect): its clip space folded into the target's (Unity's
+         * pixel rect, y from the bottom, as the views' scissors take it). */
+        const u360_view* cv = &draw_views[draw_view_count - 1];
+        float tw = cv->tw ? (float)cv->tw : 1.0f, th = cv->th ? (float)cv->th : 1.0f;
+        if (cv->w > 0.0f && cv->h > 0.0f && (cv->x != 0.0f || cv->y != 0.0f || cv->w < tw || cv->h < th)) {
+            float sx = cv->w / tw, ox = (2.0f * cv->x + cv->w) / tw - 1.0f;
+            float sy = cv->h / th, oy = (2.0f * cv->y + cv->h) / th - 1.0f;
+            for (k = 0; k < 4; k++) {
+                mvp[k * 4] = sx * mvp[k * 4] + ox * mvp[k * 4 + 3];
+                mvp[k * 4 + 1] = sy * mvp[k * 4 + 1] + oy * mvp[k * 4 + 3];
+            }
+        }
+    }
     if (flags & 16) {
         if (!srt_mem_ok(args, 52 * 4)) return;
         own_n = le32(p + 184); own_tris = le32(p + 200);

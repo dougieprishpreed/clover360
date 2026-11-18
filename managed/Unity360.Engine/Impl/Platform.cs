@@ -57,6 +57,36 @@ namespace Unity360.Engine
 
         public static string GetFolderPathOption(Environment.SpecialFolder folder, Environment.SpecialFolderOption option) => GetFolderPath(folder);
 
+        static readonly System.Collections.Generic.Dictionary<System.Reflection.MemberInfo, int> tokens =
+            new System.Collections.Generic.Dictionary<System.Reflection.MemberInfo, int>();
+
+        /// <summary>
+        /// MemberInfo.MetadataToken in game code (NativeAOT keeps none): an order that stands in for it, the same
+        /// on PC and console: the declaring type's depth below object (base classes' members first), then the
+        /// member's place among the members of its kind the type declares (declaration order, as tokens are).
+        /// </summary>
+        public static int MetadataToken(System.Reflection.MemberInfo m)
+        {
+            if (m == null) throw new NullReferenceException();
+            if (tokens.TryGetValue(m, out int tok)) return tok;
+            var t = m.DeclaringType;
+            int depth = 0;
+            for (var b = t; b != null; b = b.BaseType) depth++;
+            const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic
+                | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.DeclaredOnly;
+            System.Reflection.MemberInfo[] members = t == null ? Array.Empty<System.Reflection.MemberInfo>()
+                : m is System.Reflection.FieldInfo ? t.GetFields(all)
+                : m is System.Reflection.PropertyInfo ? t.GetProperties(all)
+                : m is System.Reflection.MethodBase ? (System.Reflection.MemberInfo[])t.GetMethods(all)
+                : t.GetMembers(all);
+            int at = 0;
+            for (; at < members.Length; at++)
+                if (members[at].Name == m.Name && members[at].MemberType == m.MemberType) break;
+            tok = (depth << 16) | (at & 0xFFFF);
+            tokens[m] = tok;
+            return tok;
+        }
+
         /// <summary>
         /// The game's GC.Collect(): nothing. Unity's collector made it cheap; here a full collection
         /// of a ~100 MB heap pauses the console for about half a second, and the game asks for one each

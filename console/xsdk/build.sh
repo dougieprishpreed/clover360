@@ -61,7 +61,16 @@ fi
 cmake -S "$ROOT/console/xsdk" -B "$OUT/cmake" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$XSDK/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XSDK_TOOLCHAIN" -DCMAKE_BUILD_TYPE=Release \
   -DVULKAN4XENON="$VULKAN4XENON" -DU360_SHADERS="$SH" -DU360_PLAYER_C="$PLAYER" -DU360_RUNTIME="$U360_RUNTIME" \
-  -DU360_GIT_COMMIT="$COMMIT" -DU360_TEST64="$TEST64" -DU360_TEST_NAME="$TEST_NAME" \n  -DU360_COLD_OPTIONS="${U360_COLD_OPTIONS:--Os}"
+  -DU360_GIT_COMMIT="$COMMIT" -DU360_TEST64="$TEST64" -DU360_TEST_NAME="$TEST_NAME" \
+  -DU360_COLD_OPTIONS="${U360_COLD_OPTIONS:--Os}"
+# U360_OWN_ONLY=1: only the console's own sources (main.cpp, the u360 C, shaders), not the player's C: a compile
+# check while the player is translated again.
+if [ "${U360_OWN_ONLY:-0}" = 1 ]; then
+  objs="$(cd "$OUT/cmake" && ninja -t targets all | grep -oE '^[^:]*/(main\.cpp|big_alloc\.c|probe64\.c|probe64_raw\.S|u360_shaders\.c|u360_imports\.c|u360_ogg\.c|u360_pack\.c|srt_[a-z0-9_]*\.c)\.(o|obj):' | sed 's/:$//' | sort -u)"
+  (cd "$OUT/cmake" && ninja -j"$JOBS" $objs)
+  echo "own sources compiled"
+  exit 0
+fi
 cmake --build "$OUT/cmake" -j"$JOBS"
 
 cp "$OUT/cmake/clover360.xex" "$OUT/$NAME"

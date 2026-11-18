@@ -467,6 +467,7 @@ internal static class Program
             patched++;
         }
         int replaced = ReplaceCalls(keep, engine);
+        ReplaceHashes(keep, engine);
         var publicized = File.Exists(Path.Combine(inDir, "publicized_fields.txt"))
             ? new HashSet<string>(File.ReadAllLines(Path.Combine(inDir, "publicized_fields.txt")), StringComparer.Ordinal) : new HashSet<string>();
         GenerateCopies(keep, engine, publicized);
@@ -502,7 +503,62 @@ internal static class Program
         ["System.Void System.Xml.Serialization.XmlSerializer::.ctor(System.Type)"] = "XmlSerializerFor",
         ["System.Void System.Xml.Serialization.XmlSerializer::Serialize(System.IO.TextWriter,System.Object)"] = "XmlSerialize",
         ["System.Void System.IO.StreamWriter::.ctor(System.String)"] = "FileWriter",
+        // NativeAOT keeps no metadata tokens (InvalidOperationException): PPv2 orders its parameters by them.
+        ["System.Int32 System.Reflection.MemberInfo::get_MetadataToken()"] = "MetadataToken",
     };
+
+    // System.Security.Cryptography is a PlatformNotSupported stub on wasi (even its constructors throw):
+    // Rewired hashes device names with SHA-1 at start (its input never initialized). In each method that
+    // makes one of these, the maker becomes ldnull and HashAlgorithm.ComputeHash(byte[]) a call to the
+    // engine's managed hash of that kind (the receiver, null, is its first argument; using's Dispose is
+    // null-guarded).
+    static readonly Dictionary<string, string> HashMakers = new()
+    {
+        ["System.Security.Cryptography.SHA1 System.Security.Cryptography.SHA1::Create()"] = "Sha1",
+        ["System.Void System.Security.Cryptography.SHA1Managed::.ctor()"] = "Sha1",
+        ["System.Void System.Security.Cryptography.SHA1CryptoServiceProvider::.ctor()"] = "Sha1",
+        ["System.Security.Cryptography.SHA256 System.Security.Cryptography.SHA256::Create()"] = "Sha256",
+        ["System.Void System.Security.Cryptography.SHA256Managed::.ctor()"] = "Sha256",
+    };
+    const string ComputeHashCall = "System.Byte[] System.Security.Cryptography.HashAlgorithm::ComputeHash(System.Byte[])";
+
+    static int ReplaceHashes(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)
+    {
+        var hashes = engine.MainModule.GetType(EngineNamespace + ".Hashes")
+            ?? throw new InvalidOperationException("no Hashes type in the engine");
+        int n = 0;
+        foreach (var asm in assemblies)
+            foreach (var t in AllTypes(asm.MainModule))
+                foreach (var m in t.Methods)
+                {
+                    if (!m.HasBody) continue;
+                    string? algo = null;
+                    bool mixed = false, computes = false;
+                    foreach (var ins in m.Body.Instructions)
+                    {
+                        if (!(ins.Operand is MethodReference mr)) continue;
+                        if (HashMakers.TryGetValue(mr.FullName, out var a)) { mixed |= algo != null && algo != a; algo = a; }
+                        else if (mr.FullName == ComputeHashCall) computes = true;
+                    }
+                    if (algo == null)
+                    {
+                        // Mono's own framework copies (Mono.Security, System.*) never run on .NET: not worth a line.
+                        if (computes && !asm.Name.Name.StartsWith("Mono.", StringComparison.Ordinal) && !asm.Name.Name.StartsWith("System", StringComparison.Ordinal))
+                            Console.WriteLine("  hash: " + m.FullName + " computes a hash it did not make; left as is");
+                        continue;
+                    }
+                    if (mixed) { Console.WriteLine("  hash: " + m.FullName + " makes two kinds of hash; left as is"); continue; }
+                    var target = m.Module.ImportReference(hashes.Methods.First(x => x.Name == algo));
+                    foreach (var ins in m.Body.Instructions)
+                    {
+                        if (!(ins.Operand is MethodReference mr)) continue;
+                        if (HashMakers.ContainsKey(mr.FullName)) { ins.OpCode = OpCodes.Ldnull; ins.Operand = null; }
+                        else if (mr.FullName == ComputeHashCall) { ins.OpCode = OpCodes.Call; ins.Operand = target; n++; }
+                    }
+                }
+        Console.WriteLine($"redirect: {n} hash computations now call Unity360.Engine.Hashes");
+        return n;
+    }
 
     static int ReplaceCalls(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)
     {

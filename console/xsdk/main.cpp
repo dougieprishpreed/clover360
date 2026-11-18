@@ -2774,12 +2774,13 @@ void Renderer::frame(const u360_frame* f) {
     unsigned drop_left = 0;
     {
         size_t need = 0;
-        for (unsigned i = 0; i < f->item_count; ++i) need += f->items[i].count;
+        for (unsigned i = 0; i < f->item_count; ++i)
+            if (f->items[i].mode < 40 || f->items[i].mode > 44) need += f->items[i].count;   // 3D items have their own ring
         if (need > cap) {
             size_t wanted = need;
             std::vector<unsigned> big;
             for (unsigned i = 0; i < f->item_count; ++i)
-                if (f->items[i].count >= 3000) big.push_back(f->items[i].count);
+                if (f->items[i].count >= 3000 && (f->items[i].mode < 40 || f->items[i].mode > 44)) big.push_back(f->items[i].count);
             std::sort(big.begin(), big.end());
             while (need > cap && !big.empty()) {
                 need -= big.back();
@@ -2802,7 +2803,7 @@ void Renderer::frame(const u360_frame* f) {
     VkDescriptorSet bound_set = VK_NULL_HANDLE;
     size_t batch_start = 0, batch_count = 0;
     unsigned draws = 0;
-    bool stencil_dirty = false;   // a mask has written the stencil since it was last cleared
+    bool stencil_dirty = false;   // a mask (stencil) or a 3D draw (depth) has written since they were last cleared
     bool in_pass = false, screen_begun = false, skip_target = false;
     unsigned cur_target = 0;
     int pw = W, ph = H;
@@ -2959,6 +2960,7 @@ void Renderer::frame(const u360_frame* f) {
                 vkCmdDraw(cmd, it.count, 1, (uint32_t)used3d, 0);
                 ++draws;
                 used3d += it.count;
+                if (mode == 40 || mode == 42) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
                 continue;
             }
             if (vb3d) {   // back to the 2D ring

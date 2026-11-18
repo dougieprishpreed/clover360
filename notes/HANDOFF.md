@@ -10,7 +10,7 @@ python tools/build_managed.py --stage patcher,publicize,gen,engine,redirect,jit
 python -I tools/convert_objects.py --game game/CloverPit --out work/GameData      # also copies RuntimeInitializeOnLoads.json
 python -I tools/convert_textures.py --game game/CloverPit --out work/GameData     # .tex (PC preview, input to convert_console)
 dotnet work/managed/jit/Clover360.Player.dll run --frames 1500 --input work/press_a.txt --preview 1000   # PNG in work/preview3d
-python tools/build_managed.py --stage wasm,c                                      # console C (wasm needs --noscan, in the csproj)
+python tools/build_managed.py --stage wasm,c                                      # console C (the trimmed _U360Roots list; no --noscan)
 python -I tools/convert_console.py --data work/GameData                           # ctex (BGRA8 up to 1024 px, DXT above, fonts DXT5)
 python -I tools/convert_audio.py --game game/CloverPit --out work/GameData        # ogg (ffmpeg at C:\ffmpeg)
 ```
@@ -49,6 +49,23 @@ python tools/build_console.py --stage xsdk --jobs 2     # WSL CTR360-XSDK -> wor
 python tools/stage_console.py --to E:/Apps/clover360
 ```
 XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
+
+- host_native headless check (from Git Bash: MSYS_NO_PATHCONV=1, or the guest paths become C:/Program Files/Git/...;
+  no program name before `run`):
+  `MSYS_NO_PATHCONV=1 work/console/native/host_native.exe --root work/stage_pc --frames 2400 -- run --console 1 --data /GameData --save /save --input /press_a.txt`
+  (work/stage_pc: `stage_console.py --to work/stage_pc --no-xex` plus press_a.txt).
+- `U360_OWN_ONLY=1` build.sh: compiles only main.cpp and the u360/runtime C (a check while the player's C is rebuilt).
+
+## AOT-only traps (JIT fine, wasm not)
+
+- System.Security.Cryptography is a PlatformNotSupported stub on wasi (constructors throw too). Rewired hashes
+  device names with SHA-1 at init; it failed and the game sat in the intro (Controls NRE every frame). The patcher's
+  ReplaceHashes turns SHA1.Create()/new SHA256Managed() into null and ComputeHash into Impl/Hashes.cs (managed
+  SHA-1/256; self-checked against the BCL once on Windows: "HASHES self-check ok").
+- MemberInfo.MetadataToken throws under NativeAOT (PPv2's PostProcessEffectSettings orders parameters by it):
+  CallReplacements -> Platform.MetadataToken (type depth, then declaration index; same on PC and console).
+- Rewired's own input source fails on both (its DES-encrypted platform library): it falls back to Unity input,
+  which is what the engine feeds (JIT: "INPUT Rewired ready=True joysticks=1").
 
 ## Status (2026-11-18)
 
