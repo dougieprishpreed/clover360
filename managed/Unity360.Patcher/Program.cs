@@ -765,9 +765,12 @@ internal static class Program
         if (t is GenericInstanceType gi)
         {
             if (gi.ElementType.FullName == "System.Collections.Generic.List`1") return ElementSerializable(gi.GenericArguments[0]);
-            // Any other generic: only an object type counts (the class libraries' generics aren't here to look at).
             var gtd = TryResolve(gi.ElementType);
-            return gtd != null && IsUnityObject(gtd);
+            if (gtd == null) return null;
+            if (IsUnityObject(gtd)) return true;
+            // Unity 2020.1+: [Serializable] generic classes and structs (not the class libraries' own)
+            if (gtd.Namespace == "System" || gtd.Namespace.StartsWith("System.", StringComparison.Ordinal)) return false;
+            return !gtd.IsAbstract && !gtd.IsInterface && gtd.IsSerializable;
         }
         if (t.FullName is "UnityEngine.AnimationCurve" or "UnityEngine.Gradient" or "UnityEngine.RectOffset") return true;
         var td = TryResolve(t);
@@ -784,6 +787,8 @@ internal static class Program
         }
         if (td.IsValueType && NamespaceOf(td) == "UnityEngine") return true;
         if (td.HasGenericParameters || td.IsAbstract || td.IsInterface) return false;
+        var tns = NamespaceOf(td);
+        if (tns == "System" || tns.StartsWith("System.", StringComparison.Ordinal)) return false;
         return td.IsSerializable;
     }
 

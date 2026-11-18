@@ -8,7 +8,7 @@ using UObject = UnityEngine.Object;
 namespace Unity360.Engine
 {
     /// <summary>
-    /// Decodes a script's serialized field bytes (Unity 2017.4 binary format,
+    /// Decodes a script's serialized field bytes (Unity 6 binary format,
     /// no type tree) by walking the real managed type with Unity's
     /// serialization rules. Every object must consume its bytes exactly; a
     /// mismatch is reported once per type and the object keeps its defaults
@@ -187,7 +187,13 @@ namespace Unity360.Engine
                     {
                         int n = Count(b);
                         var keys = new Keyframe[n];
-                        for (int i = 0; i < n; i++) keys[i] = new Keyframe(b.F32(), b.F32(), b.F32(), b.F32());
+                        // Unity 2018+: time, value, inSlope, outSlope, weightedMode, inWeight, outWeight
+                        for (int i = 0; i < n; i++)
+                        {
+                            float kt = b.F32(), kv = b.F32(), ki = b.F32(), ko = b.F32();
+                            int wm = b.I32(); float wi = b.F32(), wo = b.F32();
+                            keys[i] = new Keyframe(kt, kv, ki, ko, wi, wo) { weightedMode = (WeightedMode)wm };
+                        }
                         int pre = b.I32(), post = b.I32(); b.I32();   // rotation order
                         var curve = new AnimationCurve(keys);
                         curve.preWrapMode = Icalls.CurveWrapFromInternal(pre);
@@ -202,6 +208,7 @@ namespace Unity360.Engine
                         for (int i = 0; i < 8; i++) ct[i] = (ushort)b.I16();
                         for (int i = 0; i < 8; i++) at[i] = (ushort)b.I16();
                         int mode = b.I32();
+                        b.I32();   // m_ColorSpace (Unity 2022.2+)
                         int nc = b.U8(), na = b.U8(); b.Align();
                         var g = new Gradient();
                         var ck = new GradientColorKey[nc];

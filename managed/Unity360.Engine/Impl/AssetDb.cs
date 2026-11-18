@@ -354,15 +354,32 @@ namespace Unity360.Engine
             ["AnimatorController"] = "RuntimeAnimatorController",
         };
 
+        static bool modulesLoaded;
+        static readonly string[] classNamespaces = { "UnityEngine.", "UnityEngine.Audio.", "UnityEngine.U2D.", "UnityEngine.Video.", "UnityEngine.Rendering.",
+                                                     "UnityEngine.AI.", "UnityEngine.Animations.", "UnityEngine.Tilemaps.", "UnityEngine.Playables.", "UnityEngine.VFX." };
+
         public static Type UnityType(string className)
         {
             if (unityTypes.TryGetValue(className, out var t)) return t;
             if (playerClass.TryGetValue(className, out var pc)) { t = UnityType(pc); unityTypes[className] = t; return t; }
+            if (!modulesLoaded)
+            {
+                // modules nothing has touched yet aren't in the domain (JIT): load the ones scenes use
+                modulesLoaded = true;
+                foreach (var m in new[] { "UnityEngine.VideoModule", "UnityEngine.AIModule", "UnityEngine.ParticleSystemModule", "UnityEngine.PhysicsModule",
+                                          "UnityEngine.AudioModule", "UnityEngine.AnimationModule", "UnityEngine.UIModule", "UnityEngine.TextRenderingModule",
+                                          "UnityEngine.DirectorModule", "UnityEngine.TerrainModule", "UnityEngine.SpriteMaskModule", "UnityEngine.SpriteShapeModule",
+                                          "UnityEngine.TilemapModule", "UnityEngine.Physics2DModule", "UnityEngine.VFXModule" })
+                    try { System.Reflection.Assembly.Load(m); } catch (Exception) { }
+            }
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
             {
                 if (!asm.GetName().Name.StartsWith("UnityEngine")) continue;
-                t = asm.GetType("UnityEngine." + className, false) ?? asm.GetType("UnityEngine.Audio." + className, false)
-                    ?? asm.GetType("UnityEngine.U2D." + className, false);
+                foreach (var ns in classNamespaces)
+                {
+                    t = asm.GetType(ns + className, false);
+                    if (t != null) break;
+                }
                 if (t != null) break;
             }
             unityTypes[className] = t;

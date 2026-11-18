@@ -289,6 +289,7 @@ namespace Unity360.Engine
             if (typeof(Canvas).IsAssignableFrom(t)) return new NCanvas();
             if (typeof(CanvasGroup).IsAssignableFrom(t)) return new NCanvasGroup();
             if (typeof(CanvasRenderer).IsAssignableFrom(t)) return new NCanvasRenderer();
+            if (typeof(UnityEngine.Video.VideoPlayer).IsAssignableFrom(t)) return new NVideoPlayer();
             return new NComponent();
         }
         public static void OnAdded(NComponent c) => c.Added();

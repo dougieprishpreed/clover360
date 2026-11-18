@@ -399,8 +399,13 @@ namespace Unity360.Engine
             if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>)) return IsElementType(t.GetGenericArguments()[0]);
             if (t.Namespace == "UnityEngine" && t.IsValueType) return true;   // Vector3, Color, Rect, ...
             if (t == typeof(AnimationCurve) || t == typeof(Gradient) || t == typeof(RectOffset)) return true;   // native serialized classes
-            if (t.IsGenericType || t.IsAbstract || t.IsInterface) return false;
-            return t.GetCustomAttribute<SerializableAttribute>() != null || t.IsSerializable;
+            if (t.IsAbstract || t.IsInterface || t.ContainsGenericParameters) return false;
+            // the class libraries' own [Serializable] types (BigInteger, DateTime, Guid, Dictionary) are not Unity-serialized
+            var ns = t.Namespace ?? "";
+            if (ns == "System" || ns.StartsWith("System.", StringComparison.Ordinal)) return false;
+            // Unity 2020.1+ serializes [Serializable] generic classes and structs too
+            var def = t.IsGenericType ? t.GetGenericTypeDefinition() : t;
+            return def.GetCustomAttribute<SerializableAttribute>() != null || def.IsSerializable;
         }
 
         /// <summary>Unity stops serializing nested [Serializable] classes below depth 7.</summary>

@@ -186,6 +186,7 @@ namespace Unity360.Engine
             RunInvokes();
             ResumeCoroutines(fixedPhase: false, endOfFrame: false);
             SyncContextTasks();
+            NVideoPlayer.StepAll(Clock.DeltaTime, Clock.UnscaledDeltaTime);
             CustomLoop.Run(CustomLoop.Update, true);
             CustomLoop.Run(CustomLoop.PreLateUpdate, false);
             AnimationStep?.Invoke();

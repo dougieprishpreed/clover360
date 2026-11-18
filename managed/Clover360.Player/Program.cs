@@ -301,6 +301,14 @@ namespace Clover360.Player
         static void DumpState(int frame)
         {
             Console.WriteLine($"DUMP frame {frame} scene={Unity360.Engine.Scenes.Active?.Name} timeScale={UnityEngine.Time.timeScale} dt={UnityEngine.Time.deltaTime}");
+            // Every live coroutine: owner, iterator, its state number and what it waits on.
+            foreach (var c in Coroutines.Live)
+            {
+                if (c.Done) continue;
+                var it = c.Routine;
+                var st = it.GetType().GetField("<>1__state", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                Console.WriteLine($"  COROUTINE {c.Owner?.Name} {it.GetType().FullName} state={st?.GetValue(it)} waiting={c.Waiting?.GetType().Name ?? "null"}");
+            }
             if (inspect == "HitFlash")
             {
                 // Every HitFlash on a log stack (Treetop's): the renderers its flash tints, and their colors now.
