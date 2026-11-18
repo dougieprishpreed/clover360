@@ -67,11 +67,37 @@ XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
 - Rewired's own input source fails on both (its DES-encrypted platform library): it falls back to Unity input,
   which is what the engine feeds (JIT: "INPUT Rewired ready=True joysticks=1").
 
+## 3D physics (Impl/Physics3D.cs, reusable)
+
+- Box/sphere/capsule/mesh colliders (NCollider3D), rigidbodies (NRigidbody3D): velocity integration, gravity,
+  damping, freeze constraints, push-out against static or kinematic solids (sphere/capsule movers; a box mover uses
+  its bounds' inner sphere), no rotation dynamics, no body-against-body solving, no OnCollision* (CloverPit has none).
+- Rays: Physics.Raycast/RaycastNonAlloc/RaycastAll, PhysicsScene, Collider.Raycast; triggers obey queriesHitTriggers;
+  a ray starting inside a collider misses it (Unity). Same-frame repeats with the same arguments share the answer
+  while nothing moved (CloverPit: ~21 rays a frame, 95% shared).
+- OnTriggerEnter/Stay/Exit(Collider) via thunk kind "D". Traces: U360_TRACE_TRIGGERS=1; U360_TRACE_PHASE=1
+  (Clover360.Player: GameplayMaster phase changes, player position each second).
+- CloverPit data: 1 rigidbody (player: no gravity, rotation + Y frozen), 71 boxes, 20 mesh colliders (2 meshes), 1 sphere.
+- PC check: preparation phase (frame ~987 with press_a.txt), D-pad Right walks x 0 -> 2.61 into a wall
+  (notes/room_preview_walk.png, local only like all renders).
+
 ## Status (2026-11-18)
 
 - PC JIT: loading -> intro -> game scene with ~8 exceptions; the room, UI, wall text (SDF), slot machine
   screen (title logo via its RT camera + world canvas) render in the preview (notes/room_preview_slot.png).
 - Fixed on the way: Unity 6 Texture.GetDataWidth/Height (RawImage UVs were 0), Sprite.GetOuterUVs, mesh
   channels, world canvases drawn in 3D (RenderList.WorldCanvasesIn3D), TMP texture from the material.
-- Not done: wasm/C build passing, host_native check, xSDK build, staging; post effects (PSX dither, VHS,
-  PPv2), particles, LineRenderer, video frames, audio on console unverified.
+- Console C (host_native, 3600 frames, press_a.txt): game scene, 3 exceptions (PSXEffects CheckForUpdate: no
+  network), 0 bad lists, linear memory 158 MB, physics 0.1 ms. PC host costs per frame: list 7 ms (Scene3D +
+  draw list), submit 9 ms (u360_draw3d: CPU transform/light of ~213k 3D vertices a frame).
+- First console candidate staged to E:\Apps\clover360 (XEX ~104 MB, PLAYER.DAT 12 MB, GameData 90 MB).
+
+## Next (after the user's first console run)
+
+1. Console frame cost: the CPU vertex path will be several times slower on Xenon. Plan: meshes resident on the
+   GPU (uploaded once by mesh_data), the MVP/world/lights per draw as push constants, transform + Lambert + fog
+   in u360_3d.vert (xost: bare sin/cos, no float !=, few branches); CPU culling stays. Batch static meshes.
+2. Read the console log (game:\clover360.txt) for load times, memory, texture set, frame parts.
+3. Gaps: post effects (PSX dither, VHS, PPv2), particles, LineRenderer, video frames, CardsInspector's
+   ReflectionTypeLoadException (TextCore FontAsset), Twitch/Steam stand-ins, PSXEffects update check.
+4. Phase G (PLAN.md): the user's three mods, once the base game plays well.
