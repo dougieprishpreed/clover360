@@ -93,6 +93,12 @@ bool g_cpu3d = false;   // cpu3d.txt: the CPU's mesh path (u360_draw3d.inc) inst
 // Back + RB: the next frame's screen saved as game:\clover360_shot_NN.bmp (Renderer::frame); the pad hides both
 // from the game while Back is held, and hands a Back pressed alone over as it is let go.
 volatile int g_shot_want = 0;
+// Back + LB: the GPU mesh path's console test, cycled 0 -> 1 -> 2 -> 3 -> 0 (logged, and named in each screenshot's line):
+// 0 u360_mesh.vert (lights, fog, snap), 1 u360_mesh_flat.vert (the draw's block alone: MVP and tint), 2
+// u360_mesh_push.vert (no blocks: the MVP in push constants), 3 the CPU's path (u360_draw3d.inc) for the frames after.
+volatile int g_mesh_test = 0;
+static const char* const MESH_TEST_NAMES[4] = { "GPU meshes, full shader", "GPU meshes, the draw block alone (no lights or fog)",
+                                                "GPU meshes, push constants alone (no blocks)", "CPU meshes" };
 unsigned short g_pad_was[4];
 bool g_back_used[4];
 unsigned char g_back_tap[4];
@@ -798,7 +804,7 @@ private:
     VkBuffer vbuf3d_ = VK_NULL_HANDLE;
     VkDeviceMemory vmem3d_ = VK_NULL_HANDLE;
     unsigned char* vmap3d_ = NULL;
-    VkPipeline make_pipeline3d(VkShaderModule frag, int kind, bool gpu = false);
+    VkPipeline make_pipeline3d(VkShaderModule frag, int kind, bool gpu = false, VkShaderModule vert = VK_NULL_HANDLE);
     VkDeviceSize vring3d_ = VERTEX3D_RING;
     // GPU meshes: what of the glue's meshes (u360_mesh3d_at) has a copy where (by mesh id); the heap starts over when
     // full, once the GPU is done with every frame (mesh_gen_ then tells the copies made before from those after).
@@ -824,6 +830,9 @@ private:
     VkPipelineLayout mesh_layout_ = VK_NULL_HANDLE;
     VkShaderModule mesh_vert_ = VK_NULL_HANDLE;
     VkPipeline pipes_mesh_[5];
+    VkShaderModule mesh_flat_vert_ = VK_NULL_HANDLE, mesh_push_vert_ = VK_NULL_HANDLE;
+    VkPipeline pipes_mesh_flat_[5], pipes_mesh_push_[5];   // Back + LB's test modes 1 and 2
+    int mesh_test_ = 0;   // the mode this frame draws with
     // Back + RB's screenshot: the screen's pass drawn into shot_ (made at the first ask), read back into shot_buf_
     Tex shot_;
     VkFramebuffer shot_fb_ = VK_NULL_HANDLE;
@@ -1491,12 +1500,12 @@ VkPipeline Renderer::make_pipeline(VkShaderModule frag, VkPipelineLayout layout,
 
 // The 3D pipelines: u360_vertex3d in, depth tested (LEQUAL); opaque and cut-out write depth and
 // replace, alpha blended (premultiplied over) and additive test without writing.
-VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu) {
+VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu, VkShaderModule vert) {
     VkPipelineShaderStageCreateInfo st[2];
     memset(st, 0, sizeof(st));
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    st[0].module = gpu ? mesh_vert_ : vert3d_;
+    st[0].module = gpu ? (vert ? vert : mesh_vert_) : vert3d_;
     st[0].pName = "main";
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     st[1].module = frag;
@@ -1628,49 +1637,37 @@ bool Renderer::make_shot() {
     return true;
 }
 
-static void put_le(FILE* f, unsigned v, int bytes) {
-    for (int i = 0; i < bytes; ++i) fputc((int)((v >> (8 * i)) & 0xFF), f);
-}
-
 // The frame as drawn (before the display's gamma), as a 24-bit BMP beside the .xex.
 void Renderer::save_shot() {
     char path[64];
     snprintf(path, sizeof(path), "game:/clover360_shot_%02u.bmp", ++shots_);
-    FILE* f = fopen(path, "wb");
-    if (!f) {
-        logf("screenshot %s: can't write it", path);
-        return;
-    }
     unsigned row = (unsigned)W * 3, size = 54 + row * (unsigned)H;
-    fputc('B', f);
-    fputc('M', f);
-    put_le(f, size, 4);
-    put_le(f, 0, 4);
-    put_le(f, 54, 4);
-    put_le(f, 40, 4);
-    put_le(f, (unsigned)W, 4);
-    put_le(f, (unsigned)H, 4);
-    put_le(f, 1, 2);
-    put_le(f, 24, 2);
-    put_le(f, 0, 4);
-    put_le(f, row * (unsigned)H, 4);
-    put_le(f, 2835, 4);
-    put_le(f, 2835, 4);
-    put_le(f, 0, 4);
-    put_le(f, 0, 4);
-    std::vector<unsigned char> line(row);
+    std::vector<unsigned char> bmp(size);
+    unsigned char* o = &bmp[0];
+    const unsigned head[] = { size, 0, 54, 40, (unsigned)W, (unsigned)H, 1 | 24u << 16, 0, row * (unsigned)H, 2835, 2835, 0, 0 };
+    o[0] = 'B';
+    o[1] = 'M';
+    for (int i = 0; i < 13; ++i)
+        for (int b = 0; b < 4; ++b) o[2 + i * 4 + b] = (unsigned char)(head[i] >> (8 * b));
+    o += 54;
     for (int y = H - 1; y >= 0; --y) {   // a BMP's rows go bottom first; the image's top first
         const unsigned char* src = shot_map_ + (size_t)y * W * 4;
-        for (int x = 0; x < W; ++x) {   // B8G8R8A8: blue, green, red as a BMP has them
-            line[x * 3] = src[x * 4];
-            line[x * 3 + 1] = src[x * 4 + 1];
-            line[x * 3 + 2] = src[x * 4 + 2];
+        for (int x = 0; x < W; ++x, o += 3) {   // B8G8R8A8: blue, green, red as a BMP has them
+            o[0] = src[x * 4];
+            o[1] = src[x * 4 + 1];
+            o[2] = src[x * 4 + 2];
         }
-        fwrite(&line[0], 1, row, f);
     }
-    bool ok = !ferror(f);
-    fclose(f);
-    logf("screenshot %s: %s (frame %u)", path, ok ? "saved" : "failed", frame_no_);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    bool ok = fd >= 0;
+    for (size_t at = 0; ok && at < bmp.size();) {   // 256 KB a write: one big write holds the drive from the other threads
+        size_t n = bmp.size() - at < (256u << 10) ? bmp.size() - at : (256u << 10);
+        ssize_t w = write(fd, &bmp[at], n);
+        if (w <= 0) ok = false;
+        else at += (size_t)w;
+    }
+    if (fd >= 0) close(fd);
+    logf("screenshot %s: %s (frame %u, 3D test mode %d)", path, ok ? "saved" : "failed", frame_no_, mesh_test_);
     flush_log(true);
 }
 
@@ -1737,7 +1734,7 @@ bool Renderer::init_meshes() {
     VkPushConstantRange push;
     push.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
     push.offset = 0;
-    push.size = 16;
+    push.size = 80;   // the target's viewport; Back + LB's mode 2 takes the draw's MVP after it
     VkPipelineLayoutCreateInfo pli;
     memset(&pli, 0, sizeof(pli));
     pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
@@ -1751,6 +1748,15 @@ bool Renderer::init_meshes() {
     for (int k = 0; k < 4; ++k)
         if (!(pipes_mesh_[k] = make_pipeline3d(k == 2 ? meshcut_frag_ : mesh_frag_, k, true))) return false;
     if (!(pipes_mesh_[4] = make_pipeline3d(meshsdf_frag_, 1, true))) return false;
+    mesh_flat_vert_ = module(u360_mesh_flat_vert_spirv, U360_MESH_FLAT_VERT_SPIRV_BYTES);
+    mesh_push_vert_ = module(u360_mesh_push_vert_spirv, U360_MESH_PUSH_VERT_SPIRV_BYTES);
+    if (!mesh_flat_vert_ || !mesh_push_vert_) return false;
+    for (int k = 0; k < 5; ++k) {
+        VkShaderModule fr = k == 2 ? meshcut_frag_ : k == 4 ? meshsdf_frag_ : mesh_frag_;
+        int kind = k == 4 ? 1 : k;
+        if (!(pipes_mesh_flat_[k] = make_pipeline3d(fr, kind, true, mesh_flat_vert_))) return false;
+        if (!(pipes_mesh_push_[k] = make_pipeline3d(fr, kind, true, mesh_push_vert_))) return false;
+    }
     logf("vk: meshes drawn from GPU copies (a %u MB heap, %u MB a frame for meshes that change, %u KB of constants a frame)",
          (unsigned)(MESH_HEAP >> 20), (unsigned)(DYN_RING >> 20), (unsigned)(UBO_RING >> 10));
     return true;
@@ -3011,6 +3017,11 @@ void Renderer::take_asks() {
 
 void Renderer::frame(const u360_frame* f) {
     ++frame_no_;
+    if (gpu_meshes_ && g_mesh_test != mesh_test_) {
+        mesh_test_ = g_mesh_test;
+        u360_gpu_meshes = mesh_test_ == 3 ? 0 : 1;   // the glue's draws from its next frame on
+        logf("3D test mode %d at frame %u: %s", mesh_test_, frame_no_, MESH_TEST_NAMES[mesh_test_]);
+    }
     double t0 = now_ms();
     unsigned uploads_at = uploads;   // the loader's textures taken here count as this frame's loads
     take_asks();
@@ -3328,9 +3339,11 @@ void Renderer::frame(const u360_frame* f) {
                 vkCmdBindVertexBuffers(cmd, 0, 1, &mb, &vo);
                 vkCmdBindIndexBuffer(cmd, mb, r.ioff, VK_INDEX_TYPE_UINT32);
                 vbs = 2;
-                VkPipeline pm = pipes_mesh_[mode - 40];
+                VkPipeline pm = (mesh_test_ == 1 ? pipes_mesh_flat_ : mesh_test_ == 2 ? pipes_mesh_push_ : pipes_mesh_)[mode - 40];
                 if (pm != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pm); bound = pm; }
                 use_layout(mesh_layout_);
+                if (mesh_test_ == 2)
+                    vkCmdPushConstants(cmd, mesh_layout_, VK_SHADER_STAGE_VERTEX_BIT, 16, 64, f->blocks3d + (size_t)it.block * U360_BLOCK3D);
                 VkDescriptorSet sets[3] = { t->set, ubo_draw_set_, ubo_env_set_ };
                 uint32_t dyn[2] = { (uint32_t)(ubo_base + doff), (uint32_t)(ubo_base + (VkDeviceSize)env_at_[it.env]) };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mesh_layout_, 0, 3, sets, 2, dyn);
@@ -4016,8 +4029,13 @@ extern "C" int u360_plat_pad(int index, u360_pad* out) {
             g_shot_want = 1;
             g_back_used[index] = true;
         }
-        if (b & ~(INPUT_GAMEPAD_BACK | INPUT_GAMEPAD_RIGHT_SHOULDER)) g_back_used[index] = true;   // Back + Start and the like
-        b &= (unsigned short)~(INPUT_GAMEPAD_BACK | INPUT_GAMEPAD_RIGHT_SHOULDER);
+        if ((b & INPUT_GAMEPAD_LEFT_SHOULDER) && !(was & INPUT_GAMEPAD_LEFT_SHOULDER)) {
+            g_mesh_test = (g_mesh_test + 1) % 4;
+            g_back_used[index] = true;
+        }
+        const unsigned short ours = INPUT_GAMEPAD_BACK | INPUT_GAMEPAD_RIGHT_SHOULDER | INPUT_GAMEPAD_LEFT_SHOULDER;
+        if (b & ~ours) g_back_used[index] = true;   // Back + Start and the like
+        b &= (unsigned short)~ours;
         if (g_back_used[index] && (xs.gamepad.buttons & INPUT_GAMEPAD_START)) b |= INPUT_GAMEPAD_BACK;   // the game's own Back + Start
     } else if (was & INPUT_GAMEPAD_BACK) {
         if (!g_back_used[index]) g_back_tap[index] = 2;   // Back pressed alone: the game gets it now, for two frames

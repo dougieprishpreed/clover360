@@ -57,6 +57,34 @@ namespace Unity360.Engine
 
         public static string GetFolderPathOption(Environment.SpecialFolder folder, Environment.SpecialFolderOption option) => GetFolderPath(folder);
 
+        static System.Reflection.Assembly[] gameAssemblies;
+        static readonly System.Collections.Generic.Dictionary<System.Reflection.Assembly, Type[]> assemblyTypes =
+            new System.Collections.Generic.Dictionary<System.Reflection.Assembly, Type[]>();
+
+        /// <summary>
+        /// AppDomain.GetAssemblies() in TextAnimator's effect database (Febucci.UI.Core.TAnimBuilder, the patcher's
+        /// scoped replacements): the game's own assemblies, where every effect class is. Its scan of every assembly's
+        /// types, the runtime's too, twice, was 45% of the boot on PC.
+        /// </summary>
+        public static System.Reflection.Assembly[] GameAssemblies(AppDomain domain)
+        {
+            if (gameAssemblies != null) return gameAssemblies;
+            var list = new System.Collections.Generic.List<System.Reflection.Assembly>();
+            foreach (var a in domain.GetAssemblies())
+            {
+                var n = a.GetName().Name;
+                if (n != null && n.StartsWith("Assembly-CSharp", StringComparison.Ordinal)) list.Add(a);
+            }
+            return gameAssemblies = list.ToArray();
+        }
+
+        /// <summary>Assembly.GetTypes() in the same scan: worked out once an assembly.</summary>
+        public static Type[] TypesOf(System.Reflection.Assembly a)
+        {
+            if (!assemblyTypes.TryGetValue(a, out var t)) assemblyTypes[a] = t = a.GetTypes();
+            return t;
+        }
+
         static readonly System.Collections.Generic.Dictionary<System.Reflection.MemberInfo, int> tokens =
             new System.Collections.Generic.Dictionary<System.Reflection.MemberInfo, int>();
 

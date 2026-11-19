@@ -1396,6 +1396,9 @@ namespace Unity360.Engine
                         {
                             if (mesh.SubMeshes[sm].Length == 0) continue;
                             var mat = sm < cr.Materials.Length ? cr.Materials[sm] : null;
+                            // No material and no texture: Unity draws nothing (the dialogue's Yes/No prompt texts
+                            // before their question, which came out as grey boxes, one a letter).
+                            if (mat == null && (sm != 0 || cr.Texture == null)) continue;
                             var tex = sm == 0 && cr.Texture != null ? cr.Texture : MainTexture(mat);
                             if (tex == null && traceUi)
                                 foreach (var c2 in go.Components)

@@ -413,6 +413,7 @@ namespace Unity360.Engine
                 if (tris == null || tris.Length == 0) continue;
                 var uv = UvOf(cr, md);
                 var mat = cr.Materials.Length > 0 ? cr.Materials[0] : null;
+                if (mat == null && cr.Texture == null) continue;   // no material and no texture: Unity draws nothing
                 var col = cr.Color; col.a *= alpha;
                 var ms0 = MaterialState.Of(mat);
                 var tex = cr.Texture;

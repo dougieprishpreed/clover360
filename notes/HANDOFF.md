@@ -154,6 +154,25 @@ XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
   every assembly's GetTypes(), the runtime's too, twice. Next: a patcher replacement scoped to
   Febucci.UI.Core.TAnimBuilder* (AppDomain.GetAssemblies -> the Assembly-CSharp* ones, GetTypes cached).
 
+## Third console run (rp03, 2026-11-19; logs and shots in work/rp03)
+
+- The GPU mesh path drew nothing on hardware: the room black behind the HUD (shot 3), though ~300 mesh draws a
+  frame went out (HOST meshes line) and the GPU spent 7 ms a frame in render textures. The user confirmed the
+  CPU path (rp02) drew the room, slowly. Read through vulkan4xenon (uniform block loads c4/c16 rounded to groups
+  of 4, literals from c36, dynamic offsets per set, 32-bit indices, FLOAT3 fetches, stride 36): no fault found.
+  main.cpp's renderer never runs on PC, so the U360_CHECK3D/xost checks cover the arithmetic, not the Vulkan use.
+  Bisect build: Back + LB cycles `3D test mode` 0 full shader, 1 u360_mesh_flat.vert (the draw block alone), 2
+  u360_mesh_push.vert (MVP in push constants, no blocks), 3 the CPU path (u360_gpu_meshes 0 from the next frame;
+  the 3 MB GPU-mode ring leaves big items out). The log names the mode at each change and in each shot's line.
+- Corner boxes (shots 1-2): the dialogue's "Answer Prompt Text Yes/No" canvas renderers have a mesh but no
+  material and no texture before their question; drawn white x tint, one grey box a letter. Unity draws nothing
+  for them: RenderList and Scene3D's canvas walk skip such renderers (PC frame 940 checked).
+- TextAnimator: Platform.GameAssemblies/TypesOf through the patcher's ScopedReplacements (TAnimBuilder and its
+  nested types). The old scan also failed outright on PC (32 "Behavior Tag 'shake' is not recognized" -> 0).
+- Screenshots took 9 s each (stdio's 1 KB writes): now built in memory and written in 256 KB pieces.
+- Gameplay frame (CPU-path items aside): 72 ms, submit 47 ms (managed Draw3D + glue), update 12, present 29.
+  Room load 27.7 s (pump 20 s, GC 7 s). Next after the 3D path: profile submit, then the loads.
+
 ## Next (after the user's first console run)
 
 1. Console frame cost: the CPU vertex path will be several times slower on Xenon. Plan: meshes resident on the

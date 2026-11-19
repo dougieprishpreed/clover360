@@ -507,6 +507,27 @@ internal static class Program
         ["System.Int32 System.Reflection.MemberInfo::get_MetadataToken()"] = "MetadataToken",
     };
 
+    // Replacements in some types alone (the type's full name, nested types under it too): TextAnimator's effect
+    // database scans the game's assemblies, not the runtime's, with each assembly's types worked out once.
+    static readonly (string type, string call, string platform)[] ScopedReplacements =
+    {
+        ("Febucci.UI.Core.TAnimBuilder", "System.Reflection.Assembly[] System.AppDomain::GetAssemblies()", "GameAssemblies"),
+        ("Febucci.UI.Core.TAnimBuilder", "System.Type[] System.Reflection.Assembly::GetTypes()", "TypesOf"),
+    };
+
+    static bool Scoped(TypeDefinition t, MethodReference mr, out string name)
+    {
+        name = null!;
+        var full = t.FullName;
+        foreach (var (type, call, platform) in ScopedReplacements)
+            if ((full == type || full.StartsWith(type + "/", StringComparison.Ordinal)) && mr.FullName == call)
+            {
+                name = platform;
+                return true;
+            }
+        return false;
+    }
+
     // System.Security.Cryptography is a PlatformNotSupported stub on wasi (even its constructors throw):
     // Rewired hashes device names with SHA-1 at start (its input never initialized). In each method that
     // makes one of these, the maker becomes ldnull and HashAlgorithm.ComputeHash(byte[]) a call to the
@@ -574,7 +595,7 @@ internal static class Program
                     {
                         // newobj of a replaced constructor becomes a call that returns the object
                         if ((ins.OpCode != OpCodes.Call && ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Newobj) || !(ins.Operand is MethodReference mr)) continue;
-                        if (!CallReplacements.TryGetValue(mr.FullName, out var name)) continue;
+                        if (!CallReplacements.TryGetValue(mr.FullName, out var name) && !Scoped(t, mr, out name)) continue;
                         if ((ins.OpCode == OpCodes.Newobj) != (mr.Name == ".ctor")) continue;
                         var target = platform.Methods.First(x => x.Name == name);
                         ins.OpCode = OpCodes.Call;
