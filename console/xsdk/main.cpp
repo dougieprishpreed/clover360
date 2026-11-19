@@ -89,6 +89,13 @@ volatile bool g_audio_tid_set = false;
 // handler) ends its log within 100 ms of the freeze, at a read count the PC check (host_native's
 // U360_IO_PARK) can stop at to show what the game was doing.
 bool g_load_trace = false;
+bool g_cpu3d = false;   // cpu3d.txt: the CPU's mesh path (u360_draw3d.inc) instead of the GPU's
+// Back + RB: the next frame's screen saved as game:\clover360_shot_NN.bmp (Renderer::frame); the pad hides both
+// from the game while Back is held, and hands a Back pressed alone over as it is let go.
+volatile int g_shot_want = 0;
+unsigned short g_pad_was[4];
+bool g_back_used[4];
+unsigned char g_back_tap[4];
 volatile double g_io_ms = 0;
 
 volatile size_t g_texture_bytes = 0;   // the renderer's, for the heartbeat
@@ -291,6 +298,15 @@ const VkFormat TARGET_FORMAT = VK_FORMAT_B8G8R8A8_UNORM;
 // and the clouds). The glue also drops the off-screen triangles of meshes that large.
 const VkDeviceSize VERTEX_RING = 4 * 1024 * 1024;
 const VkDeviceSize VERTEX3D_RING = 12 * 1024 * 1024;   // 393,216 3D vertices a frame
+// GPU meshes (u360_gpu_meshes, the default): the 3D ring then holds sprites' and canvas meshes' vertices alone; meshes
+// live in MESH_HEAP (36 bytes a vertex, 4 an index), those that change every frame (posed, rebuilt) are copied into
+// the frame's part of DYN_RING, and each draw's constants (256 bytes) and each view's lights (512) go into the frame's
+// part of UBO_RING, where the GPU loads them straight into its constants.
+const VkDeviceSize VERTEX3D_RING_GPU = 3 * 1024 * 1024;
+const VkDeviceSize MESH_HEAP = 24 * 1024 * 1024;
+const VkDeviceSize DYN_RING = 2 * 1024 * 1024;
+const VkDeviceSize UBO_RING = 1024 * 1024;
+const unsigned MESH_STRIDE = 36;   // pos 3 floats, normal 3, uv 2, colour 4 bytes
 // Evict least recently used textures above this: the XEX image is ~100 MB and
 // the player's linear memory reaches ~220 MB in a level, of 512 MB. A new
 // texture first makes room from textures not drawn lately, so the set stays
@@ -782,7 +798,45 @@ private:
     VkBuffer vbuf3d_ = VK_NULL_HANDLE;
     VkDeviceMemory vmem3d_ = VK_NULL_HANDLE;
     unsigned char* vmap3d_ = NULL;
-    VkPipeline make_pipeline3d(VkShaderModule frag, int kind);
+    VkPipeline make_pipeline3d(VkShaderModule frag, int kind, bool gpu = false);
+    VkDeviceSize vring3d_ = VERTEX3D_RING;
+    // GPU meshes: what of the glue's meshes (u360_mesh3d_at) has a copy where (by mesh id); the heap starts over when
+    // full, once the GPU is done with every frame (mesh_gen_ then tells the copies made before from those after).
+    struct MeshRes {
+        unsigned version, gen, changes, dyn_frame;
+        VkDeviceSize voff, ioff;
+        bool copied, dynamic;
+        MeshRes() : version(0), gen(0), changes(0), dyn_frame(0), voff(0), ioff(0), copied(false), dynamic(false) {}
+    };
+    std::vector<MeshRes> mesh_res_;
+    std::vector<int> env_at_;   // this frame: each env block's offset in the uniform ring (-1 not written yet)
+    std::vector<unsigned char> mesh_scratch_;
+    bool gpu_meshes_ = false, dyn_full_logged_ = false, ubo_full_logged_ = false, heap_full_logged_ = false;
+    VkBuffer mesh_buf_ = VK_NULL_HANDLE, dyn_buf_ = VK_NULL_HANDLE, ubo_buf_ = VK_NULL_HANDLE;
+    VkDeviceMemory mesh_mem_ = VK_NULL_HANDLE, dyn_mem_ = VK_NULL_HANDLE, ubo_mem_ = VK_NULL_HANDLE;
+    unsigned char *mesh_map_ = NULL, *dyn_map_ = NULL, *ubo_map_ = NULL;
+    VkDeviceSize mesh_used_ = 0, dyn_used_ = 0;
+    unsigned mesh_gen_ = 1, mesh_resets_ = 0, mesh_copies_ = 0, dyn_copies_ = 0, mesh_draws_ = 0;
+    double mesh_copy_bytes_ = 0;
+    VkDescriptorSetLayout ubo_layout_ = VK_NULL_HANDLE;
+    VkDescriptorPool ubo_pool_ = VK_NULL_HANDLE;
+    VkDescriptorSet ubo_draw_set_ = VK_NULL_HANDLE, ubo_env_set_ = VK_NULL_HANDLE;
+    VkPipelineLayout mesh_layout_ = VK_NULL_HANDLE;
+    VkShaderModule mesh_vert_ = VK_NULL_HANDLE;
+    VkPipeline pipes_mesh_[5];
+    // Back + RB's screenshot: the screen's pass drawn into shot_ (made at the first ask), read back into shot_buf_
+    Tex shot_;
+    VkFramebuffer shot_fb_ = VK_NULL_HANDLE;
+    VkBuffer shot_buf_ = VK_NULL_HANDLE;
+    VkDeviceMemory shot_mem_ = VK_NULL_HANDLE;
+    unsigned char* shot_map_ = NULL;
+    unsigned shots_ = 0;
+    bool make_shot();
+    void save_shot();
+    bool init_meshes();
+    void meshes_for(const u360_frame* f);
+    int mesh_ready(unsigned id);
+    bool mesh_current(unsigned id, const u360_mesh3d** m);
     VkShaderModule frags_[MODES], mask_frag_, pass_frags_[PASS_FRAGS];
     std::map<unsigned, VkPipeline> pass_pipes_;   // by fragment program, blend, stencil and reference
     VkPipeline pipes_[MODES][STENCIL_TESTS];   // made on first use but STENCIL_NONE's
@@ -845,7 +899,7 @@ bool Renderer::make_buffer(VkBuffer* buf, VkDeviceMemory* mem, void** map, VkDev
     const VkMemoryPropertyFlags visible = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     bool cached = false;
     ai.memoryTypeIndex = memory_type(req.memoryTypeBits, visible);
-    if (usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT)
+    if (usage == VK_BUFFER_USAGE_TRANSFER_SRC_BIT || usage == VK_BUFFER_USAGE_TRANSFER_DST_BIT)
         for (uint32_t i = 0; i < mem_props_.memoryTypeCount; ++i)
             if ((req.memoryTypeBits & (1u << i)) &&
                 (mem_props_.memoryTypes[i].propertyFlags & (visible | VK_MEMORY_PROPERTY_HOST_CACHED_BIT)) ==
@@ -1254,9 +1308,16 @@ bool Renderer::init() {
     for (int k = 0; k < 4; ++k)
         if (!(pipes3d_[k] = make_pipeline3d(k == 2 ? meshcut_frag_ : mesh_frag_, k))) return false;
     if (!(pipes3d_[4] = make_pipeline3d(meshsdf_frag_, 1))) return false;
+    gpu_meshes_ = u360_gpu_meshes != 0;
+    vring3d_ = gpu_meshes_ ? VERTEX3D_RING_GPU : VERTEX3D_RING;
     void* vm3 = NULL;
-    if (!make_buffer(&vbuf3d_, &vmem3d_, &vm3, VERTEX3D_RING * FRAMES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) return false;
+    if (!make_buffer(&vbuf3d_, &vmem3d_, &vm3, vring3d_ * FRAMES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) return false;
     vmap3d_ = (unsigned char*)vm3;
+    if (gpu_meshes_ && !init_meshes()) {
+        logf("vk: the GPU mesh path's set-up failed: meshes transformed on the CPU");
+        gpu_meshes_ = false;
+        u360_gpu_meshes = 0;
+    }
     void* rm = NULL;
     if (!make_buffer(&ring_buf_, &ring_mem_, &rm, STAGING_RING, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return false;
     ring_map_ = (unsigned char*)rm;
@@ -1430,12 +1491,12 @@ VkPipeline Renderer::make_pipeline(VkShaderModule frag, VkPipelineLayout layout,
 
 // The 3D pipelines: u360_vertex3d in, depth tested (LEQUAL); opaque and cut-out write depth and
 // replace, alpha blended (premultiplied over) and additive test without writing.
-VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind) {
+VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu) {
     VkPipelineShaderStageCreateInfo st[2];
     memset(st, 0, sizeof(st));
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     st[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    st[0].module = vert3d_;
+    st[0].module = gpu ? mesh_vert_ : vert3d_;
     st[0].pName = "main";
     st[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     st[1].module = frag;
@@ -1445,6 +1506,13 @@ VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind) {
                                                 { 1, 0, VK_FORMAT_R32G32_SFLOAT, 16 },
                                                 { 2, 0, VK_FORMAT_R8G8B8A8_UNORM, 24 },
                                                 { 3, 0, VK_FORMAT_R8G8B8A8_UNORM, 28 } };
+    if (gpu) {   // a resident mesh's vertex (MESH_STRIDE): position, normal, uv, colour
+        vb.stride = MESH_STRIDE;
+        va[0].format = VK_FORMAT_R32G32B32_SFLOAT; va[0].offset = 0;
+        va[1].format = VK_FORMAT_R32G32B32_SFLOAT; va[1].offset = 12;
+        va[2].format = VK_FORMAT_R32G32_SFLOAT; va[2].offset = 24;
+        va[3].format = VK_FORMAT_R8G8B8A8_UNORM; va[3].offset = 32;
+    }
     VkPipelineVertexInputStateCreateInfo vi;
     memset(&vi, 0, sizeof(vi));
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
@@ -1519,11 +1587,271 @@ VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind) {
     ci.pColorBlendState = &cb;
     ci.pDepthStencilState = &dss;
     ci.pDynamicState = &ds;
-    ci.layout = pipe_layout_;
+    ci.layout = gpu ? mesh_layout_ : pipe_layout_;
     ci.renderPass = pass_;
     VkPipeline p = VK_NULL_HANDLE;
-    vk(vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &ci, NULL, &p), "vkCreateGraphicsPipelines (3D)");
+    vk(vkCreateGraphicsPipelines(dev_, VK_NULL_HANDLE, 1, &ci, NULL, &p), gpu ? "vkCreateGraphicsPipelines (GPU meshes)" : "vkCreateGraphicsPipelines (3D)");
     return p;
+}
+
+// Back + RB's screenshot: an image like the screen's, its framebuffer with the screen's depth, and a buffer in the
+// CPU's cached memory it is copied into (made at the first ask: 7 MB).
+bool Renderer::make_shot() {
+    if (shot_fb_) return true;
+    if (!make_image(shot_, TARGET_FORMAT, W, H, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) {
+        logf("screenshot: no memory for its image");
+        return false;
+    }
+    shot_.pinned = true;
+    VkImageView fbv[2] = { shot_.view, depth_view_ };
+    VkFramebufferCreateInfo fi;
+    memset(&fi, 0, sizeof(fi));
+    fi.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fi.renderPass = pass_;
+    fi.attachmentCount = 2;
+    fi.pAttachments = fbv;
+    fi.width = W;
+    fi.height = H;
+    fi.layers = 1;
+    if (!vk(vkCreateFramebuffer(dev_, &fi, NULL, &shot_fb_), "vkCreateFramebuffer (screenshot)")) {
+        shot_fb_ = VK_NULL_HANDLE;
+        return false;
+    }
+    void* map = NULL;
+    if (!make_buffer(&shot_buf_, &shot_mem_, &map, (VkDeviceSize)W * H * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+        logf("screenshot: no memory for its buffer");
+        vkDestroyFramebuffer(dev_, shot_fb_, NULL);
+        shot_fb_ = VK_NULL_HANDLE;
+        return false;
+    }
+    shot_map_ = (unsigned char*)map;
+    return true;
+}
+
+static void put_le(FILE* f, unsigned v, int bytes) {
+    for (int i = 0; i < bytes; ++i) fputc((int)((v >> (8 * i)) & 0xFF), f);
+}
+
+// The frame as drawn (before the display's gamma), as a 24-bit BMP beside the .xex.
+void Renderer::save_shot() {
+    char path[64];
+    snprintf(path, sizeof(path), "game:/clover360_shot_%02u.bmp", ++shots_);
+    FILE* f = fopen(path, "wb");
+    if (!f) {
+        logf("screenshot %s: can't write it", path);
+        return;
+    }
+    unsigned row = (unsigned)W * 3, size = 54 + row * (unsigned)H;
+    fputc('B', f);
+    fputc('M', f);
+    put_le(f, size, 4);
+    put_le(f, 0, 4);
+    put_le(f, 54, 4);
+    put_le(f, 40, 4);
+    put_le(f, (unsigned)W, 4);
+    put_le(f, (unsigned)H, 4);
+    put_le(f, 1, 2);
+    put_le(f, 24, 2);
+    put_le(f, 0, 4);
+    put_le(f, row * (unsigned)H, 4);
+    put_le(f, 2835, 4);
+    put_le(f, 2835, 4);
+    put_le(f, 0, 4);
+    put_le(f, 0, 4);
+    std::vector<unsigned char> line(row);
+    for (int y = H - 1; y >= 0; --y) {   // a BMP's rows go bottom first; the image's top first
+        const unsigned char* src = shot_map_ + (size_t)y * W * 4;
+        for (int x = 0; x < W; ++x) {   // B8G8R8A8: blue, green, red as a BMP has them
+            line[x * 3] = src[x * 4];
+            line[x * 3 + 1] = src[x * 4 + 1];
+            line[x * 3 + 2] = src[x * 4 + 2];
+        }
+        fwrite(&line[0], 1, row, f);
+    }
+    bool ok = !ferror(f);
+    fclose(f);
+    logf("screenshot %s: %s (frame %u)", path, ok ? "saved" : "failed", frame_no_);
+    flush_log(true);
+}
+
+// The GPU mesh path: its uniform blocks' layout and sets (one dynamic uniform buffer each: the draw's constants,
+// the view's lights), its pipeline layout (the texture's set, then those two), the heap, rings and pipelines.
+bool Renderer::init_meshes() {
+    VkDescriptorSetLayoutBinding b;
+    memset(&b, 0, sizeof(b));
+    b.binding = 0;
+    b.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    b.descriptorCount = 1;
+    b.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    VkDescriptorSetLayoutCreateInfo li;
+    memset(&li, 0, sizeof(li));
+    li.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    li.bindingCount = 1;
+    li.pBindings = &b;
+    if (!vk(vkCreateDescriptorSetLayout(dev_, &li, NULL, &ubo_layout_), "vkCreateDescriptorSetLayout (uniforms)")) return false;
+    VkDescriptorPoolSize ps;
+    ps.type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    ps.descriptorCount = 2;
+    VkDescriptorPoolCreateInfo dpi;
+    memset(&dpi, 0, sizeof(dpi));
+    dpi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dpi.maxSets = 2;
+    dpi.poolSizeCount = 1;
+    dpi.pPoolSizes = &ps;
+    if (!vk(vkCreateDescriptorPool(dev_, &dpi, NULL, &ubo_pool_), "vkCreateDescriptorPool (uniforms)")) return false;
+    VkDescriptorSetLayout two[2] = { ubo_layout_, ubo_layout_ };
+    VkDescriptorSet sets[2];
+    VkDescriptorSetAllocateInfo ai;
+    memset(&ai, 0, sizeof(ai));
+    ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool = ubo_pool_;
+    ai.descriptorSetCount = 2;
+    ai.pSetLayouts = two;
+    if (!vk(vkAllocateDescriptorSets(dev_, &ai, sets), "vkAllocateDescriptorSets (uniforms)")) return false;
+    ubo_draw_set_ = sets[0];
+    ubo_env_set_ = sets[1];
+    void* map = NULL;
+    if (!make_buffer(&ubo_buf_, &ubo_mem_, &map, UBO_RING * FRAMES, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT)) return false;
+    ubo_map_ = (unsigned char*)map;
+    if (!make_buffer(&mesh_buf_, &mesh_mem_, &map, MESH_HEAP, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) return false;
+    mesh_map_ = (unsigned char*)map;
+    if (!make_buffer(&dyn_buf_, &dyn_mem_, &map, DYN_RING * FRAMES, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) return false;
+    dyn_map_ = (unsigned char*)map;
+    VkDescriptorBufferInfo bi[2];
+    VkWriteDescriptorSet wd[2];
+    memset(bi, 0, sizeof(bi));
+    memset(wd, 0, sizeof(wd));
+    for (int k = 0; k < 2; ++k) {
+        bi[k].buffer = ubo_buf_;
+        bi[k].offset = 0;
+        bi[k].range = k == 0 ? U360_BLOCK3D * sizeof(float) : U360_ENV3D * sizeof(float);
+        wd[k].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wd[k].dstSet = sets[k];
+        wd[k].dstBinding = 0;
+        wd[k].descriptorCount = 1;
+        wd[k].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+        wd[k].pBufferInfo = &bi[k];
+    }
+    vkUpdateDescriptorSets(dev_, 2, wd, 0, NULL);
+    VkDescriptorSetLayout three[3] = { set_layout_, ubo_layout_, ubo_layout_ };
+    VkPushConstantRange push;
+    push.stageFlags = VK_SHADER_STAGE_VERTEX_BIT;
+    push.offset = 0;
+    push.size = 16;
+    VkPipelineLayoutCreateInfo pli;
+    memset(&pli, 0, sizeof(pli));
+    pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pli.setLayoutCount = 3;
+    pli.pSetLayouts = three;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &push;
+    if (!vk(vkCreatePipelineLayout(dev_, &pli, NULL, &mesh_layout_), "vkCreatePipelineLayout (GPU meshes)")) return false;
+    mesh_vert_ = module(u360_mesh_vert_spirv, U360_MESH_VERT_SPIRV_BYTES);
+    if (!mesh_vert_) return false;
+    for (int k = 0; k < 4; ++k)
+        if (!(pipes_mesh_[k] = make_pipeline3d(k == 2 ? meshcut_frag_ : mesh_frag_, k, true))) return false;
+    if (!(pipes_mesh_[4] = make_pipeline3d(meshsdf_frag_, 1, true))) return false;
+    logf("vk: meshes drawn from GPU copies (a %u MB heap, %u MB a frame for meshes that change, %u KB of constants a frame)",
+         (unsigned)(MESH_HEAP >> 20), (unsigned)(DYN_RING >> 20), (unsigned)(UBO_RING >> 10));
+    return true;
+}
+
+// Whether mesh id has a copy for this frame's draws; *m the glue's mesh.
+bool Renderer::mesh_current(unsigned id, const u360_mesh3d** m) {
+    *m = u360_mesh3d_at(id);
+    if (!*m || id >= mesh_res_.size()) return false;
+    const MeshRes& r = mesh_res_[id];
+    return r.copied && r.version == (*m)->version && (r.dynamic ? r.dyn_frame == frame_no_ : r.gen == mesh_gen_);
+}
+
+// A copy of mesh id for this frame: 1 it has one, 0 there was no room (the heap: start it over), -1 nothing to copy.
+int Renderer::mesh_ready(unsigned id) {
+    const u360_mesh3d* m = u360_mesh3d_at(id);
+    if (!m || m->n == 0) return -1;
+    if (id >= mesh_res_.size()) mesh_res_.resize(id + 1 + 1024);
+    MeshRes& r = mesh_res_[id];
+    if (r.copied && r.version != m->version) {
+        // changed since its copy: twice and it is a mesh that changes (posed, rebuilt), copied each frame it is drawn
+        if (++r.changes >= 2) r.dynamic = true;
+        r.copied = false;
+    }
+    if (r.copied && (r.dynamic ? r.dyn_frame == frame_no_ : r.gen == mesh_gen_)) return 1;
+    VkDeviceSize vbytes = ((VkDeviceSize)m->n * MESH_STRIDE + 255) & ~(VkDeviceSize)255;
+    VkDeviceSize bytes = vbytes + (((VkDeviceSize)(m->ni ? m->ni : 1) * 4 + 255) & ~(VkDeviceSize)255);
+    unsigned char* at;
+    VkDeviceSize off;
+    if (r.dynamic) {
+        if (dyn_used_ + bytes > DYN_RING) {
+            if (!dyn_full_logged_) logf("vk: the frame's meshes that change wanted over %u MB: some left out", (unsigned)(DYN_RING >> 20));
+            dyn_full_logged_ = true;
+            r.copied = false;
+            return -1;
+        }
+        off = (VkDeviceSize)frame_ * DYN_RING + dyn_used_;
+        at = dyn_map_ + off;
+        dyn_used_ += bytes;
+        r.dyn_frame = frame_no_;
+        ++dyn_copies_;
+    } else {
+        if (bytes > MESH_HEAP) return -1;
+        if (mesh_used_ + bytes > MESH_HEAP) return 0;
+        off = mesh_used_;
+        at = mesh_map_ + off;
+        mesh_used_ += bytes;
+        r.gen = mesh_gen_;
+        ++mesh_copies_;
+    }
+    // the vertices interleaved in the CPU's memory, then copied in one go into the GPU's write-combined memory
+    size_t vb = (size_t)m->n * MESH_STRIDE;
+    if (mesh_scratch_.size() < vb) mesh_scratch_.resize(vb);
+    unsigned char* o = &mesh_scratch_[0];
+    for (unsigned v = 0; v < m->n; ++v, o += MESH_STRIDE) {
+        float* fo = (float*)o;
+        fo[0] = m->pos[v * 3]; fo[1] = m->pos[v * 3 + 1]; fo[2] = m->pos[v * 3 + 2];
+        if (m->nrm) { fo[3] = m->nrm[v * 3]; fo[4] = m->nrm[v * 3 + 1]; fo[5] = m->nrm[v * 3 + 2]; }
+        else fo[3] = fo[4] = fo[5] = 0.0f;
+        if (m->uv) { fo[6] = m->uv[v * 2]; fo[7] = m->uv[v * 2 + 1]; }
+        else fo[6] = fo[7] = 0.0f;
+        if (m->col) memcpy(o + 32, m->col + v * 4, 4);
+        else memset(o + 32, 255, 4);
+    }
+    g_memcpy(at, &mesh_scratch_[0], vb);
+    if (m->ni) g_memcpy(at + vbytes, m->idx, (size_t)m->ni * 4);
+    mesh_copy_bytes_ += (double)vb + (double)m->ni * 4;
+    r.voff = off;
+    r.ioff = off + vbytes;
+    r.version = m->version;
+    r.copied = true;
+    return 1;
+}
+
+// Pass 1b: a copy of every mesh this frame draws. A full heap starts over once, after the GPU is done with the
+// frames before (their draws read it), and this frame's meshes are copied again.
+void Renderer::meshes_for(const u360_frame* f) {
+    dyn_used_ = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        bool full = false;
+        for (unsigned i = 0; i < f->item_count; ++i) {
+            const u360_item& it = f->items[i];
+            if (!it.mesh || it.mode < 40 || it.mode > 44 || !on_view_[i]) continue;
+            if (mesh_ready(it.mesh - 1) == 0) full = true;
+        }
+        if (!full) return;
+        if (pass == 1) {
+            if (!heap_full_logged_) logf("vk: one frame's meshes wanted more than the %u MB heap: some left out", (unsigned)(MESH_HEAP >> 20));
+            heap_full_logged_ = true;
+            return;
+        }
+        Stage marker("vk: the mesh heap starts over (waiting for the GPU)");
+        for (int k = 0; k < FRAMES; ++k)
+            if (k != frame_) vkWaitForFences(dev_, 1, &frames_[k].fence, VK_TRUE, ~(uint64_t)0);
+        logf("vk: the mesh heap was full (%u MB): started over (%u times so far)", (unsigned)(mesh_used_ >> 20), ++mesh_resets_);
+        mesh_used_ = 0;
+        ++mesh_gen_;
+        dyn_used_ = 0;
+        for (size_t k = 0; k < mesh_res_.size(); ++k)
+            if (mesh_res_[k].dynamic && mesh_res_[k].dyn_frame == frame_no_) mesh_res_[k].dyn_frame = 0;
+    }
 }
 
 // A texture's image, memory, view and descriptor set. Room comes first from
@@ -2752,6 +3080,7 @@ void Renderer::frame(const u360_frame* f) {
     fr.dead.clear();
     free_targets();
     flush_uploads();
+    if (gpu_meshes_) meshes_for(f);
     double t3 = now_ms();
 
     uint32_t image = 0;
@@ -2762,6 +3091,12 @@ void Renderer::frame(const u360_frame* f) {
         return;
     }
     double t4 = now_ms();
+    // Back + RB: this frame's screen into the shot's image (the swapchain's shows the frame before once more)
+    bool shooting = false;
+    if (g_shot_want) {
+        g_shot_want = 0;
+        shooting = make_shot();
+    }
     g_stage = "vk: recording";
     VkCommandBuffer cmd = fr.cmd;
     vkResetCommandBuffer(cmd, 0);
@@ -2791,10 +3126,12 @@ void Renderer::frame(const u360_frame* f) {
     };
     VkDeviceSize base = (VkDeviceSize)frame_ * VERTEX_RING;
     vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_, &base);
-    VkDeviceSize base3d = (VkDeviceSize)frame_ * VERTEX3D_RING;
+    VkDeviceSize base3d = (VkDeviceSize)frame_ * vring3d_;
     u360_vertex3d* ring3d = (u360_vertex3d*)(vmap3d_ + base3d);
-    size_t used3d = 0, cap3d = VERTEX3D_RING / sizeof(u360_vertex3d);
-    bool vb3d = false;   // the 3D ring is the bound vertex buffer
+    size_t used3d = 0, cap3d = vring3d_ / sizeof(u360_vertex3d);
+    int vbs = 0;   // the bound vertex buffer: 0 the 2D ring, 1 the 3D ring, 2 a mesh's
+    VkDeviceSize ubo_base = (VkDeviceSize)frame_ * UBO_RING, ubo_used = 0;
+    env_at_.assign(f->env3d_count, -1);
     u360_vertex* ring = (u360_vertex*)(vmap_ + base);
     size_t used = 0, cap = VERTEX_RING / sizeof(u360_vertex);
     // More vertices than the ring holds: the largest items (a sky's or a cloud bank's layers, meshes of
@@ -2872,7 +3209,7 @@ void Renderer::frame(const u360_frame* f) {
         rbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
         if (view.target == 0) {
             rbi.renderPass = screen_begun ? pass_load_ : pass_;
-            rbi.framebuffer = fbs_[image];
+            rbi.framebuffer = shooting ? shot_fb_ : fbs_[image];
             pw = W;
             ph = H;
             clears[0].color.float32[3] = 1.0f;
@@ -2912,7 +3249,7 @@ void Renderer::frame(const u360_frame* f) {
         use_layout(pipe_layout_);
         stencil_dirty = false;
         in_pass = true;
-        if (vb3d) { vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_, &base); vb3d = false; }
+        if (vbs != 0) { vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_, &base); vbs = 0; }
     };
     for (unsigned v = 0; v < f->view_count; ++v) {
         const u360_view& view = f->views[v];
@@ -2966,8 +3303,46 @@ void Renderer::frame(const u360_frame* f) {
                 continue;
             }
             unsigned mode = it.mode;
+            if (mode >= 40 && mode <= 44 && it.mesh) {
+                // a resident mesh: its constants into the frame's uniform ring, its copy bound, drawn by index
+                const u360_mesh3d* m = NULL;
+                if (!gpu_meshes_ || !f->blocks3d || it.block >= f->block3d_count || it.env >= f->env3d_count) continue;
+                if (!mesh_current(it.mesh - 1, &m) || it.first + it.count > m->ni) continue;
+                if (ubo_used + 256 + 512 > UBO_RING) {
+                    if (!ubo_full_logged_) logf("vk: a frame's draw constants wanted over %u KB: draws left out", (unsigned)(UBO_RING >> 10));
+                    ubo_full_logged_ = true;
+                    continue;
+                }
+                flush();
+                VkDeviceSize doff = ubo_used;
+                g_memcpy(ubo_map_ + ubo_base + doff, f->blocks3d + (size_t)it.block * U360_BLOCK3D, U360_BLOCK3D * sizeof(float));
+                ubo_used += 256;
+                if (env_at_[it.env] < 0) {
+                    env_at_[it.env] = (int)ubo_used;
+                    g_memcpy(ubo_map_ + ubo_base + ubo_used, f->envs3d + (size_t)it.env * U360_ENV3D, U360_ENV3D * sizeof(float));
+                    ubo_used += 512;
+                }
+                const MeshRes& r = mesh_res_[it.mesh - 1];
+                VkBuffer mb = r.dynamic ? dyn_buf_ : mesh_buf_;
+                VkDeviceSize vo = r.voff;
+                vkCmdBindVertexBuffers(cmd, 0, 1, &mb, &vo);
+                vkCmdBindIndexBuffer(cmd, mb, r.ioff, VK_INDEX_TYPE_UINT32);
+                vbs = 2;
+                VkPipeline pm = pipes_mesh_[mode - 40];
+                if (pm != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pm); bound = pm; }
+                use_layout(mesh_layout_);
+                VkDescriptorSet sets[3] = { t->set, ubo_draw_set_, ubo_env_set_ };
+                uint32_t dyn[2] = { (uint32_t)(ubo_base + doff), (uint32_t)(ubo_base + (VkDeviceSize)env_at_[it.env]) };
+                vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mesh_layout_, 0, 3, sets, 2, dyn);
+                bound_set = VK_NULL_HANDLE;   // the other paths bind their texture again, with their layout
+                vkCmdDrawIndexed(cmd, it.count, 1, it.first, 0, 0);
+                ++draws;
+                ++mesh_draws_;
+                if (mode == 40 || mode == 42) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
+                continue;
+            }
             if (mode >= 40 && mode <= 44) {
-                if (!f->vertices3d || it.first + it.count > f->vertex3d_count) continue;
+                if (it.mesh || !f->vertices3d || it.first + it.count > f->vertex3d_count) continue;
                 if (used3d + it.count > cap3d) {
                     if (!overflow_logged_) logf("vk: 3D vertex ring full (%u vertices)", (unsigned)cap3d);
                     overflow_logged_ = true;
@@ -2975,9 +3350,9 @@ void Renderer::frame(const u360_frame* f) {
                     continue;
                 }
                 flush();
-                if (!vb3d) {
+                if (vbs != 1) {
                     vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf3d_, &base3d);
-                    vb3d = true;
+                    vbs = 1;
                 }
                 VkPipeline p3 = pipes3d_[mode - 40];
                 if (p3 != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p3); bound = p3; }
@@ -2993,10 +3368,10 @@ void Renderer::frame(const u360_frame* f) {
                 if (mode == 40 || mode == 42) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
                 continue;
             }
-            if (vb3d) {   // back to the 2D ring
+            if (vbs != 0) {   // back to the 2D ring
                 flush();
                 vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf_, &base);
-                vb3d = false;
+                vbs = 0;
                 bound = VK_NULL_HANDLE;
             }
             if (mode >= 20 && mode <= 38) {
@@ -3102,6 +3477,16 @@ void Renderer::frame(const u360_frame* f) {
         vkCmdEndRenderPass(cmd);
     }
     stamp(true);
+    if (shooting) {
+        VkBufferImageCopy region;
+        memset(&region, 0, sizeof(region));
+        region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        region.imageSubresource.layerCount = 1;
+        region.imageExtent.width = W;
+        region.imageExtent.height = H;
+        region.imageExtent.depth = 1;
+        vkCmdCopyImageToBuffer(cmd, shot_.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot_buf_, 1, &region);
+    }
     vkEndCommandBuffer(cmd);
     double t5 = now_ms();
     VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -3128,6 +3513,11 @@ void Renderer::frame(const u360_frame* f) {
     pi.pImageIndices = &image;
     g_stage = "vk: presenting";
     vk(vkQueuePresentKHR(queue_, &pi), "vkQueuePresentKHR");
+    if (shooting) {
+        g_stage = "vk: saving a screenshot";
+        vkWaitForFences(dev_, 1, &fr.fence, VK_TRUE, ~(uint64_t)0);
+        save_shot();
+    }
     double t7 = now_ms();
     present_ms += t7 - t6;
     frame_ = (frame_ + 1) % FRAMES;
@@ -3210,6 +3600,13 @@ void Renderer::frame(const u360_frame* f) {
              frame_no_ - 299, frame_no_, host_gpu_[GPU_KINDS] / gf, host_gpu_[GPU_RT] / gf, host_gpu_[GPU_FX] / gf, host_gpu_[GPU_SCREEN] / gf,
              host_gpu_frames_, host_passes_ / 300.0, host_fill_[0] / 300, host_fill_[1] / 300, host_slow_, host_slow_logged_,
              u360_fold_counts(NULL, NULL, NULL), fold_cleared_now(), fold_items_now());
+        if (gpu_meshes_)
+            logf("HOST meshes frames %u-%u: %.1f GPU mesh draws a frame; %u copied into the heap (%u MB of %u used, started over %u "
+                 "times), %u copies of meshes that change (%.1f KB a frame copied in all)", frame_no_ - 299, frame_no_,
+                 mesh_draws_ / 300.0, mesh_copies_, (unsigned)(mesh_used_ >> 20), (unsigned)(MESH_HEAP >> 20), mesh_resets_, dyn_copies_,
+                 mesh_copy_bytes_ / 300.0 / 1024.0);
+        mesh_draws_ = mesh_copies_ = dyn_copies_ = 0;
+        mesh_copy_bytes_ = 0;
         if (dense_verts_) logf("HOST densest frame %u: %u vertices: %s", dense_frame_, dense_verts_, dense_top_);
         dense_verts_ = 0;
         memset(host_ms_, 0, sizeof(host_ms_));
@@ -3612,7 +4009,25 @@ extern "C" int u360_plat_pad(int index, u360_pad* out) {
     INPUT_STATE xs;
     memset(&xs, 0, sizeof(xs));
     if (index < 0 || index > 3 || XamInputGetState((uint32_t)index, 0, &xs) != 0) return 0;
-    out->buttons = xs.gamepad.buttons;
+    unsigned short b = xs.gamepad.buttons, was = g_pad_was[index];
+    g_pad_was[index] = xs.gamepad.buttons;
+    if (b & INPUT_GAMEPAD_BACK) {
+        if ((b & INPUT_GAMEPAD_RIGHT_SHOULDER) && !(was & INPUT_GAMEPAD_RIGHT_SHOULDER)) {
+            g_shot_want = 1;
+            g_back_used[index] = true;
+        }
+        if (b & ~(INPUT_GAMEPAD_BACK | INPUT_GAMEPAD_RIGHT_SHOULDER)) g_back_used[index] = true;   // Back + Start and the like
+        b &= (unsigned short)~(INPUT_GAMEPAD_BACK | INPUT_GAMEPAD_RIGHT_SHOULDER);
+        if (g_back_used[index] && (xs.gamepad.buttons & INPUT_GAMEPAD_START)) b |= INPUT_GAMEPAD_BACK;   // the game's own Back + Start
+    } else if (was & INPUT_GAMEPAD_BACK) {
+        if (!g_back_used[index]) g_back_tap[index] = 2;   // Back pressed alone: the game gets it now, for two frames
+        g_back_used[index] = false;
+    }
+    if (g_back_tap[index]) {
+        b |= INPUT_GAMEPAD_BACK;
+        --g_back_tap[index];
+    }
+    out->buttons = b;
     out->lx = xs.gamepad.thumb_lx;
     out->ly = xs.gamepad.thumb_ly;
     out->rx = xs.gamepad.thumb_rx;
@@ -4102,6 +4517,11 @@ int main() {
             u360_fold_effects = 0;
             logf("nofold.txt: image effects over an empty layer are drawn as the game asks (Glumstone's geese)");
         }
+        if ((q = fopen("game:/cpu3d.txt", "rb")) != NULL) {
+            fclose(q);
+            g_cpu3d = true;
+            logf("cpu3d.txt: meshes transformed and lit on the CPU (the first candidate's way), not on the GPU");
+        }
         if ((q = fopen("game:/loadtrace.txt", "rb")) != NULL) {
             fclose(q);
             g_load_trace = true;
@@ -4165,6 +4585,7 @@ int main() {
     if (pthread_create(&th, NULL, log_writer, NULL) == 0) g_log_thread = true;
     static Renderer renderer;
     g_renderer = &renderer;
+    u360_gpu_meshes = g_cpu3d ? 0 : 1;
     if (!renderer.init()) {
         logf("renderer set-up failed");
         flush_log();

@@ -193,6 +193,7 @@ namespace Clover360.Player
             // CloverPit draws its own post effects on the host: cameras render straight into their targets.
             Effects.Bypass = true;
             RenderList.WorldCanvasesIn3D = true;
+            RenderList.RenderersIn3D = true;
             if (console)
             {
                 // The 64-bit check: failures only in play builds; the test build logs every result and stops
@@ -237,7 +238,16 @@ namespace Clover360.Player
             }
             PlayerLoop.InstallSyncContext();
             CustomLoop.RuntimeInit(4, 2, 3, 1);
+            if (console) ConsoleHost.InputBeforeBoot();
             Unity360.Engine.SceneLoader.Load(0, false);
+            // the game's first prompts follow the input kind Controls picked as it woke (a pad seen: the pad)
+            try
+            {
+                var player = Panik.Controls.GetPlayersCount() > 0 ? Panik.Controls.GetPlayerByIndex(0) : null;
+                Console.WriteLine($"INPUT at boot: joysticks {(Rewired.ReInput.isReady ? Rewired.ReInput.controllers.joystickCount : -1)}, "
+                    + $"the game starts on {(player != null ? player.lastInputKindUsed.ToString() : "no player")}");
+            }
+            catch (Exception e) { Console.WriteLine("INPUT at boot: " + e.GetType().Name + ": " + e.Message); }
             CustomLoop.RuntimeInit(0);
             var sw = System.Diagnostics.Stopwatch.StartNew();
             if (console)

@@ -31,6 +31,7 @@ ap.add_argument('--delay', type=float, default=5)
 ap.add_argument('--after-count', type=int, default=1, help='wait for this many matches of --after')
 ap.add_argument('--seconds', type=float, default=20)
 ap.add_argument('--hz', type=float, default=400)
+ap.add_argument('--pick', type=float, default=1.0, help='seconds of CPU time that choose the thread sampled (the busiest)')
 ap.add_argument('--focus', action='append', default=[])
 ap.add_argument('--callers', action='append', default=[], help='functions to list the callers of (the frame above each)')
 ap.add_argument('--out')
@@ -191,7 +192,7 @@ psapi.EnumProcessModules(hp, mods, ctypes.sizeof(mods), ctypes.byref(need))
 base = mods[0] or 0
 hts = [(tid, k32.OpenThread(0x1FFFFF, False, tid)) for tid in threads(proc.pid)]
 c0 = {tid: cpu_time(h) for tid, h in hts}
-time.sleep(1.0)
+time.sleep(a.pick)
 tid, ht = max(hts, key=lambda th: cpu_time(th[1]) - c0[th[0]])
 print('sampling thread %d, exe base %#x' % (tid, base), flush=True)
 

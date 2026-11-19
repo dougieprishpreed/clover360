@@ -17,7 +17,7 @@
 #include "u360_host.h"
 
 static long frames_left = 3600, frame_no;
-static unsigned long draw_items, draw_vertices, draw_vertices3d, views_seen, bad_lists, textures_files, textures_pixels;
+static unsigned long draw_items, draw_vertices, draw_vertices3d, draw_meshes3d, views_seen, bad_lists, textures_files, textures_pixels;
 static unsigned long audio_frames;
 static FILE* wav;
 static clock_t started;
@@ -264,10 +264,10 @@ int u360_plat_frame_begin(void) {
         double secs = (double)(clock() - started) / CLOCKS_PER_SEC;
         unsigned am[7];
         u360_audio_memory(am);
-        printf("[host] frame %ld: %.1f fps; last frame %lu views, %lu items, %lu vertices, %lu 3D vertices; textures %lu files, %lu runtime; "
+        printf("[host] frame %ld: %.1f fps; last frame %lu views, %lu items, %lu vertices, %lu 3D vertices, %lu GPU mesh draws; textures %lu files, %lu runtime; "
                "audio %.1f s; memory %u MB; bad lists %lu; items off the sprite pages %u; loading-screen frames %lu (%lu recorded ahead); "
                "audio memory: %u clips decoded %u KB (peak %u), compressed %u KB open + %u KB kept, stream buffers %u KB, %u decoders\n",
-               frame_no, frame_no / (secs > 0 ? secs : 1), views_seen, draw_items, draw_vertices, draw_vertices3d, textures_files,
+               frame_no, frame_no / (secs > 0 ? secs : 1), views_seen, draw_items, draw_vertices, draw_vertices3d, draw_meshes3d, textures_files,
                textures_pixels, audio_frames / 48000.0, u360_memory_kb() / 1024, bad_lists, u360_remap_misses(), loading_frames, ahead_frames,
                am[0], am[1], am[2], am[3], am[4], am[5], am[6]);
         fflush(stdout);
@@ -284,6 +284,8 @@ void u360_plat_host_stats(unsigned* out, int n) {
     if (n > 0) out[0] = (unsigned)(frame_no - frames_seen);
     frames_seen = frame_no;
 }
+
+void u360_check3d_report(void);   /* u360_draw3d.inc */
 
 int u360_plat_pad(int index, u360_pad* out) {
     (void)out;
@@ -316,7 +318,7 @@ void u360_plat_draw(const u360_frame* f) {
         fputc('\n', drawn_trace);
     }
     views_seen = f->view_count;
-    draw_items = draw_vertices = draw_vertices3d = 0;
+    draw_items = draw_vertices = draw_vertices3d = draw_meshes3d = 0;
     if (dump_file && dump_every > 0 && frame_no % dump_every == 0) {
         unsigned head[5];
         head[0] = (unsigned)frame_no;
@@ -335,6 +337,16 @@ void u360_plat_draw(const u360_frame* f) {
         if (view->first_item + view->items > f->item_count) { bad_lists++; return; }
         for (i = view->first_item; i < view->first_item + view->items; i++) {
             const u360_item* it = &f->items[i];
+            if (it->mode >= 40 && it->mode <= 44 && it->mesh) {   /* a GPU mesh draw: its index range and blocks */
+                const u360_mesh3d* m = u360_mesh3d_at(it->mesh - 1);
+                if (!m || it->count % 3 != 0 || it->first + it->count > m->ni || it->block >= f->block3d_count || it->env >= f->env3d_count) {
+                    bad_lists++;
+                    return;
+                }
+                draw_items++;
+                draw_meshes3d++;
+                continue;
+            }
             if (it->mode >= 40 && it->mode <= 44) {   /* 3D items index the clip-space vertices */
                 if (it->count % 3 != 0 || it->first + it->count > f->vertex3d_count) { bad_lists++; return; }
                 draw_items++;
@@ -589,7 +601,11 @@ int main(int argc, char** argv) {
     u360_player_data_at(getenv("U360_PLAYER_DATA") ? getenv("U360_PLAYER_DATA") : "work/managed/c/PLAYER.DAT");
     for (i = 0; i < TRACE_IDS; i++) tex_bytes[i] = -1;
     started = clock();
+    /* meshes drawn from GPU copies, as the console draws them (U360_GPU3D=0: transformed here, the old path);
+     * U360_CHECK3D=1 compares the two for every mesh draw */
+    u360_gpu_meshes = !getenv("U360_GPU3D") || atoi(getenv("U360_GPU3D")) != 0;
     code = u360_run(root, guestc, guest, memory_mb, getenv("U360_STACK_MB") ? (unsigned)atoi(getenv("U360_STACK_MB")) : 64, -1);
+    u360_check3d_report();
     if (wav) { wav_header(wav, audio_frames); fclose(wav); }
     if (dump_file) fclose(dump_file);
     u360_cover_write();

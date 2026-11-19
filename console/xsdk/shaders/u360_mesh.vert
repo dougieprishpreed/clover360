@@ -1,0 +1,86 @@
+#version 450
+// Meshes kept on the GPU: the glue's vertex3d (u360_draw3d.inc) as a vertex shader, with the same arithmetic.
+// Model space in; the draw's model-view-projection (Unity's clip space, the camera's rect folded in), its world
+// rows for the lights; vertex lighting (ambient plus up to 8 lights, Unity's built-in attenuation approximated),
+// fog on the clip w, the PS1 snap of positions to a coarse screen grid; then Vulkan's clip space as u360_3d.vert.
+// xost (xsdk docs/xsc.md): no branches (selects), a constant 8-light loop it unrolls, the block's matrix used where
+// it is (a copied mat4 is multiplied as its transpose), no second length(), and nothing a select drops may be NaN.
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_nrm;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in vec4 a_color;
+
+layout(push_constant) uniform Target {
+    vec4 viewport; // 2 / width, -+2 / height, -1, +-1: viewport.y < 0 for the screen
+} T;
+
+layout(set = 1, binding = 0) uniform Draw {
+    mat4 mvp;
+    vec4 w0, w1, w2;   // the world matrix's rows 0-2
+    vec4 tint;
+    vec4 params;       // lit, additive, the blend alpha (mode 42's cutoff), 1 when the mesh has no normals
+} D;
+
+layout(set = 2, binding = 0) uniform Env {
+    vec4 ambient;            // rgb, fog mode (0 off, 1 linear, 2 exp, 3 exp2)
+    vec4 fog;                // linear: f = x w + y; z density
+    vec4 fogColor;
+    vec4 snap;               // grid, 1 / grid (0 off)
+    vec4 lightPos[8];        // xyz, w 1 for a directional light (xyz towards it), else a point light at xyz
+    vec4 lightColor[8];      // rgb (colour x intensity), w range
+} E;
+
+layout(location = 0) out vec4 v_color;
+layout(location = 1) out vec2 v_uv;
+layout(location = 2) out vec4 v_blend;
+
+void main() {
+    vec4 p = vec4(a_pos, 1.0);
+    vec4 clip = D.mvp * p;
+    vec3 wp = vec3(dot(D.w0, p), dot(D.w1, p), dot(D.w2, p));
+    vec3 wn = vec3(dot(D.w0.xyz, a_nrm), dot(D.w1.xyz, a_nrm), dot(D.w2.xyz, a_nrm));
+    wn = wn * inversesqrt(max(dot(wn, wn), 1e-12));
+    vec3 n = mix(wn, vec3(0.0, 1.0, 0.0), D.params.w);
+    vec3 light = E.ambient.rgb;
+    for (int i = 0; i < 8; i++) {
+        vec4 lp = E.lightPos[i];
+        vec4 lc = E.lightColor[i];
+        vec3 d = lp.xyz - wp;
+        float d2 = dot(d, d);
+        float r2 = lc.w * lc.w;
+        float inRange = 1.0 - step(r2, d2);
+        float kp = dot(n, d) * inversesqrt(max(d2, 1e-12)) / (1.0 + 25.0 * d2 / max(r2, 1e-12)) * inRange;
+        float kd = dot(n, lp.xyz);
+        float k = max(mix(kp, kd, lp.w), 0.0);
+        light += lc.rgb * k;
+    }
+    light = mix(vec3(1.0), light, D.params.x);
+    vec4 c = D.tint * a_color;
+    c.rgb = c.rgb * light;
+
+    float w = clip.w;
+    float wf = max(w, 0.0);   // behind the eye exp2 would overflow, and a select passes on the side it drops
+    float fl = E.fog.x * wf + E.fog.y;
+    float fe = exp2(-E.fog.z * wf * 1.4426950);
+    float dw = E.fog.z * wf;
+    float fe2 = exp2(-dw * dw * 1.4426950);
+    float mode = E.ambient.w;
+    float f = mix(1.0, fl, step(0.5, mode));
+    f = mix(f, fe, step(1.5, mode));
+    f = mix(f, fe2, step(2.5, mode));
+    f = clamp(f, 0.0, 1.0);
+    f = mix(1.0, f, step(1e-20, w));
+    vec3 fogged = E.fogColor.rgb + (c.rgb - E.fogColor.rgb) * f;
+    c.rgb = mix(fogged, c.rgb * f, D.params.y);   // additive fades to nothing
+
+    float on = step(0.5, E.snap.x) * step(1e-6, w);
+    float invw = 1.0 / max(w, 1e-6);
+    vec2 snapped = floor(clip.xy * invw * E.snap.x + 0.5) * E.snap.y * w;
+    clip.xy = mix(clip.xy, snapped, on);
+
+    float flip = T.viewport.y < 0.0 ? -1.0 : 1.0;
+    gl_Position = vec4(clip.x, clip.y * flip, (clip.z + clip.w) * 0.5, clip.w);
+    v_color = clamp(c, 0.0, 1.0);
+    v_uv = a_uv;
+    v_blend = vec4(1.0, 1.0, 1.0, D.params.z);
+}

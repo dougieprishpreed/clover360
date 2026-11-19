@@ -88,6 +88,10 @@ typedef struct u360_item {
      * mask's sprite: texel alpha at or above the blend alpha, no colour); 3
      * draws where the stencil is 1 or more, 4 where it is 0; 0 no stencil */
     unsigned stencil;
+    /* modes 40-44 drawn from a mesh kept on the GPU (u360_gpu_meshes): its id + 1 (0: the item's vertices are in
+     * u360_frame.vertices3d), first/count its index range; block its draw's constants in u360_frame.blocks3d
+     * (U360_BLOCK3D floats), env its view's lights and fog in u360_frame.envs3d (U360_ENV3D floats) */
+    unsigned mesh, block, env;
 } u360_item;
 
 /* A view: its rect in its target's pixels (from the bottom left), clear (1
@@ -112,6 +116,31 @@ typedef struct u360_vertex3d {
     unsigned char color[4], blend[4];
 } u360_vertex3d;
 
+/* A mesh the glue keeps (mesh_data), as the GPU path's vertex shader (u360_mesh.vert) reads it once copied: n
+ * vertices, ni u32 indices; pos and nrm 3 floats a vertex (nrm NULL: none), uv 2 (NULL: none), col 4 bytes (NULL:
+ * white). version changes with its data. */
+typedef struct u360_mesh3d {
+    unsigned version, n, ni;
+    const float* pos;
+    const float* nrm;
+    const float* uv;
+    const unsigned char* col;
+    const unsigned* idx;
+} u360_mesh3d;
+/* The mesh of that id, or NULL. */
+const u360_mesh3d* u360_mesh3d_at(unsigned id);
+/* Set by the platform before the player starts: 1 draws meshes from GPU copies, transformed, lit and fogged in the
+ * vertex shader (items with mesh != 0); 0 transforms them on the CPU into u360_frame.vertices3d. */
+extern int u360_gpu_meshes;
+/* A GPU mesh draw's constants (u360_mesh.vert's Draw block): 16 the model-view-projection (column-major, the
+ * camera's rect folded in), 12 the world matrix's rows 0-2, 4 the tint, 4 params (lit, additive, the blend alpha,
+ * 1 when the mesh has no normals). */
+#define U360_BLOCK3D 36
+/* A view's lights and fog for those draws (the Env block): ambient rgb + fog mode (0 off, 1 linear, 2 exp,
+ * 3 exp2); fog a, b (linear: f = a w + b), density, 0; fog colour rgb, 0; snap grid, 1 / grid, 0, 0; 8 light
+ * positions (xyz, w 1 directional: xyz towards it); 8 light colours (rgb, w range). */
+#define U360_ENV3D 80
+
 typedef struct u360_frame {
     const u360_view* views;
     unsigned view_count;
@@ -121,6 +150,10 @@ typedef struct u360_frame {
     unsigned vertex_count;
     const u360_vertex3d* vertices3d;
     unsigned vertex3d_count;
+    const float* blocks3d; /* U360_BLOCK3D floats an item (u360_item.block) */
+    unsigned block3d_count;
+    const float* envs3d; /* U360_ENV3D floats a view's lights and fog (u360_item.env) */
+    unsigned env3d_count;
     double build_ms; /* the glue's time writing it */
     unsigned loading; /* the game's loading screen, its hourglass faded in (the host may draw it again while the game is held up):
                          0 if not, else 0x80000000 | the hourglass's cycle in ms << 16 | where it is in its cycle, ms */

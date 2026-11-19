@@ -139,10 +139,15 @@ namespace Clover360.Player
                 float fullW = v.Target != null ? Icalls.RtWidth(v.Target) : Icalls.ScreenWidth, fullH = v.Target != null ? Icalls.RtHeight(v.Target) : Icalls.ScreenHeight;
                 foreach (var rv in uiViews)
                     if (ReferenceEquals(rv.Camera, v.Camera))
-                        foreach (var it in rv.Items) if (it.Kind == "ui") RasterItem(it, fullW, fullH);
+                        foreach (var it in rv.Items)
+                            if (it.Kind == "ui")
+                            {
+                                if (traceItems) Console.WriteLine($"PREVIEW   camera item {it.Name} tex={it.Texture?.GetType().Name}:{it.Texture?.name} {(it.Texture != null ? Icalls.TextureWidth(it.Texture) + "x" + Icalls.TextureHeight(it.Texture) : "")} shader={(MaterialState.Of(it.Material)?.Shader is Shader sh ? Objects.Of(sh)?.Name : "-")} verts={it.Screen?.Length}");
+                                RasterItem(it, fullW, fullH);
+                            }
                 if (traceCam != null && v.Camera.Name == traceCam)
                     foreach (var d in v.Opaque.Concat(v.Transparent))
-                        Console.WriteLine($"PREVIEW    draw {d.Name} kind={d.Kind} queue={d.Queue} shader={(d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name : "-")} tex={d.Texture?.name} color={d.Color} kw={string.Join(" ", d.Mat?.Keywords ?? new List<string>())} at={(Vector3)d.World.GetColumn(3)} seq={d.Sequence}");
+                        Console.WriteLine($"PREVIEW    draw {d.Name} kind={d.Kind} indices={(d.Triangles != null ? d.Triangles.Length : d.Mesh != null && d.SubMesh < d.Mesh.SubMeshes.Count ? d.Mesh.SubMeshes[d.SubMesh].Length : 0)} queue={d.Queue} shader={(d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name : "-")} tex={d.Texture?.name} color={d.Color} kw={string.Join(" ", d.Mat?.Keywords ?? new List<string>())} at={(Vector3)d.World.GetColumn(3)} seq={d.Sequence}");
                 Console.WriteLine($"PREVIEW  camera {v.Camera.Name} depth={v.Camera.Depth} target={(v.Target == null ? "screen" : v.Target.name + " " + tw + "x" + th)} clear={v.Clear} bg={v.Background} mask={v.Camera.CullingMask:X} ortho={v.Camera.Ortho} fov={v.Camera.Fov} near={v.Camera.Near} far={v.Camera.Far} opaque={v.Opaque.Count} transparent={v.Transparent.Count} lights={v.Lights.Count} pixels={drawnPixels} eye={v.Eye}");
                 if (v.Target != null)
                 {

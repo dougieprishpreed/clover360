@@ -20,9 +20,22 @@ namespace Clover360.Player
         static extern void DrawEnv(float* args);
         [DllImport("u360", EntryPoint = "draw_mesh"), WasmImportLinkage]
         static extern void DrawMesh(int* args);
+        [DllImport("u360", EntryPoint = "mesh_weights"), WasmImportLinkage]
+        static extern void MeshWeightsImport(int id, int n, int* bones, float* weights);
+        [DllImport("u360", EntryPoint = "mesh_skin"), WasmImportLinkage]
+        static extern void MeshSkin(int dst, int src, int bones, float* mats);
 
-        sealed class Uploaded { public int Version = -1; public int[] SubFirst; public int[] SubCount; }
+        sealed class Uploaded
+        {
+            public int Version = -1, WeightsVersion = -1;
+            public int[] SubFirst, SubCount;
+            // what the last upload sent, kept while the mesh's submeshes and uvs are the same arrays (a mesh posed on
+            // the managed side keeps its source's)
+            public List<int[]> Subs; public int SubsTotal; public int[] Idx;
+            public Vector4[] UvFrom; public float[] Uv;
+        }
         static readonly Dictionary<int, Uploaded> uploaded = new Dictionary<int, Uploaded>();
+        static float[] skinMats;
 
         /// <summary>PS1 vertex snapping grid (NDC units of 1/snap); 0 turns it off. snap.txt beside the XEX can set it.</summary>
         public static float Snap = 160f;
@@ -35,22 +48,35 @@ namespace Clover360.Player
             int n = d.Vertices.Length;
             int total = 0;
             for (int s = 0; s < d.SubMeshes.Count; s++) total += d.SubMeshes[s].Length;
-            var idx = new int[Math.Max(1, total)];
-            u.SubFirst = new int[d.SubMeshes.Count];
-            u.SubCount = new int[d.SubMeshes.Count];
-            int at = 0;
-            for (int s = 0; s < d.SubMeshes.Count; s++)
+            bool sameSubs = u.Subs != null && u.Subs.Count == d.SubMeshes.Count && u.SubsTotal == total;
+            for (int s = 0; sameSubs && s < d.SubMeshes.Count; s++) sameSubs = ReferenceEquals(u.Subs[s], d.SubMeshes[s]);
+            if (!sameSubs)
             {
-                u.SubFirst[s] = at; u.SubCount[s] = d.SubMeshes[s].Length;
-                Array.Copy(d.SubMeshes[s], 0, idx, at, d.SubMeshes[s].Length);
-                at += d.SubMeshes[s].Length;
+                var idx = new int[Math.Max(1, total)];
+                u.SubFirst = new int[d.SubMeshes.Count];
+                u.SubCount = new int[d.SubMeshes.Count];
+                int at = 0;
+                for (int s = 0; s < d.SubMeshes.Count; s++)
+                {
+                    u.SubFirst[s] = at; u.SubCount[s] = d.SubMeshes[s].Length;
+                    Array.Copy(d.SubMeshes[s], 0, idx, at, d.SubMeshes[s].Length);
+                    at += d.SubMeshes[s].Length;
+                }
+                u.Idx = idx;
+                u.Subs = new List<int[]>(d.SubMeshes);
+                u.SubsTotal = total;
             }
             float[] uv = null;
             var u0 = d.Uv[0];
             if (u0 != null && u0.Length >= n)
             {
-                uv = new float[n * 2];
-                for (int i = 0; i < n; i++) { uv[i * 2] = u0[i].x; uv[i * 2 + 1] = u0[i].y; }
+                if (ReferenceEquals(u.UvFrom, u0) && u.Uv != null && u.Uv.Length == n * 2) uv = u.Uv;
+                else
+                {
+                    uv = new float[n * 2];
+                    for (int i = 0; i < n; i++) { uv[i * 2] = u0[i].x; uv[i * 2 + 1] = u0[i].y; }
+                    u.UvFrom = u0; u.Uv = uv;
+                }
             }
             var nrm = d.Normals != null && d.Normals.Length >= n ? d.Normals : null;
             var col = d.Colors != null && d.Colors.Length >= n ? d.Colors : null;
@@ -58,9 +84,43 @@ namespace Clover360.Player
             fixed (Vector3* np = nrm)
             fixed (float* up = uv)
             fixed (Color32* cp = col)
-            fixed (int* ip = idx)
+            fixed (int* ip = u.Idx)
                 MeshDataImport(d.Id, d.Version, n, pp, np, up, cp, total, ip);
+            u.WeightsVersion = -1;   // the host's copy was made again without them
             return u;
+        }
+
+        /// <summary>
+        /// A skinned draw posed on the host (Scene3D.SkinOnHost): the bind-pose mesh uploaded with its bone weights once,
+        /// its bones' matrices each frame, posed into the renderer's own mesh slot; that slot's id.
+        /// </summary>
+        static int PoseOnHost(Scene3D.Draw d, Uploaded u)
+        {
+            var md = d.Mesh;
+            if (u.WeightsVersion != md.Version)
+            {
+                int n = md.Vertices.Length;
+                var bones = new int[n * 4];
+                var weights = new float[n * 4];
+                var bw = md.BoneWeights;
+                for (int i = 0; i < n && i < bw.Length; i++)
+                {
+                    var w = bw[i];
+                    bones[i * 4] = w.boneIndex0; bones[i * 4 + 1] = w.boneIndex1; bones[i * 4 + 2] = w.boneIndex2; bones[i * 4 + 3] = w.boneIndex3;
+                    weights[i * 4] = w.weight0; weights[i * 4 + 1] = w.weight1; weights[i * 4 + 2] = w.weight2; weights[i * 4 + 3] = w.weight3;
+                }
+                fixed (int* bp = bones) fixed (float* wp = weights) MeshWeightsImport(md.Id, n, bp, wp);
+                u.WeightsVersion = md.Version;
+            }
+            var slot = d.Skin.PosedSlot;
+            // once a frame per renderer (its submeshes and cameras draw the same pose); the slot's Version is its frame
+            if (slot.Version != Clock.FrameCount)
+            {
+                slot.Version = Clock.FrameCount;
+                int nb = d.Skin.SkinMatrices(md, ref skinMats);
+                fixed (float* sm = skinMats) MeshSkin(slot.Id, md.Id, nb, sm);
+            }
+            return slot.Id;
         }
 
         static readonly int cutoffId3 = ShaderProps.Id("_Cutoff");
@@ -125,9 +185,12 @@ namespace Clover360.Player
             var mvp = vp * d.World;
             a[0] = 0; a[1] = 0; a[2] = 0; a[3] = tex;
             f[5] = ms != null && ms.Floats.TryGetValue(cutoffId3, out var co) ? co : 0.5f;
-            for (int k = 0; k < 16; k++) f[6 + k] = mvp[k % 4, k / 4];
+            // column-major, as Matrix4x4 lays out its fields (m00 m10 m20 m30 m01 ...): copied whole
+            *(Matrix4x4*)(f + 6) = mvp;
             var w = d.World;
-            for (int r = 0; r < 3; r++) for (int c = 0; c < 4; c++) f[22 + r * 4 + c] = w[r, c];
+            f[22] = w.m00; f[23] = w.m01; f[24] = w.m02; f[25] = w.m03;
+            f[26] = w.m10; f[27] = w.m11; f[28] = w.m12; f[29] = w.m13;
+            f[30] = w.m20; f[31] = w.m21; f[32] = w.m22; f[33] = w.m23;
             f[34] = d.Color.r; f[35] = d.Color.g; f[36] = d.Color.b; f[37] = d.Color.a;
             f[38] = d.Kind == 0 || d.Kind == 3 ? Snap : 0f;
             a[39] = 0;
@@ -135,7 +198,7 @@ namespace Clover360.Player
             {
                 var u = Upload(d.Mesh);
                 if (d.SubMesh >= u.SubFirst.Length) return;
-                a[0] = d.Mesh.Id; a[1] = u.SubFirst[d.SubMesh]; a[2] = u.SubCount[d.SubMesh];
+                a[0] = d.Skin != null ? PoseOnHost(d, u) : d.Mesh.Id; a[1] = u.SubFirst[d.SubMesh]; a[2] = u.SubCount[d.SubMesh];
                 a[4] = flags;
                 DrawMesh(a);
                 return;

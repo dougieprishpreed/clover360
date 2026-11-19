@@ -28,15 +28,29 @@ python -I tools/convert_audio.py --game game/CloverPit --out work/GameData      
 - `Impl/SteamStandIn.cs`: Facepunch interface accessors return a non-null pointer (offline Steam).
 - `Effects.Bypass = true` (Program.cs): cameras draw straight into their targets; no OnRenderImage temps.
 
-## Console path (in progress)
+## Console path
 
 - `managed/Clover360.Player/ConsoleHost3D.cs`: per Scene3D view: draw_view, draw_env (lights/fog),
-  draw_mesh per draw (meshes uploaded once via mesh_data, sprites with their own vertices), then that
-  camera's RenderList UI items; overlay canvases last.
-- `console/u360_draw3d.inc` (included by u360_imports.c): transforms, lights, fogs, snaps (PS1),
-  culls on the CPU into `u360_vertex3d` (clip space). Items modes 40 opaque, 41 blend, 42 cutout, 43 add.
-- `console/xsdk/main.cpp`: `make_pipeline3d`, 3D ring (12 MB/frame), modes 40-43 in the item loop;
-  shaders `u360_3d.vert`, `mesh.frag`, `meshcut.frag` (build.sh list updated). Not compiled yet.
+  draw_mesh per draw, then that camera's RenderList UI items; overlay canvases last. Every 3D draw is a
+  mesh uploaded by mesh_data when its MeshData.Version changes: meshes, skinned meshes (bind pose +
+  mesh_weights once; mesh_skin poses them in C each frame into the renderer's PosedSlot), sprites
+  (Scene3D.SpritesAsMeshes: one MeshData per sprite and flips) and world-space canvas meshes.
+- GPU path (default, `u360_gpu_meshes`): u360_draw3d.inc turns a draw into an item naming the mesh
+  (item.mesh = id + 1, first/count its index range) and two constant blocks (U360_BLOCK3D per draw:
+  MVP with the camera rect folded in, world rows, tint, lit/additive/blend alpha/no-normals;
+  U360_ENV3D per view: ambient, fog, snap grid, 8 lights). main.cpp keeps a copy of each mesh in a
+  24 MB heap (started over when full, after a GPU wait), meshes whose version changed twice are copied
+  into the frame's 2 MB dynamic ring each frame they are drawn, constants go to the frame's 1 MB
+  uniform ring (dynamic offsets, 256-aligned: the GPU loads them straight into its constants), drawn
+  indexed by `u360_mesh.vert` (vertex lighting, fog, PS1 snap; xost rules: selects, unrolled 8
+  lights, no NaN on the side a select drops). `cpu3d.txt` beside the .xex: the old CPU path.
+- Checks: `U360_CHECK3D=1` host_native compares each GPU draw's shader arithmetic (gpu_vs_ref) with the
+  CPU path (2026-11-18: 251M vertices, clip 8e-5 of w, colour 0.002, plus snap-step roundings).
+  `python3 tools/sim_mesh.py console/xsdk/shaders/u360_mesh.vert 1500` (in CTR360-XSDK) runs the shader on xost's simulator
+  against the same arithmetic (1500 cases exact; the simulator's fetch registers are r0 pos, r1 colour,
+  r2 uv, r3 normal: its default order).
+- Back + RB: the next frame's screen saved as game:\clover360_shot_NN.bmp (an offscreen copy of the
+  screen pass; the pad hides Back and RB while Back is held and hands a lone Back over on release).
 - Imports are `i4_u360...` (module name length 4), not `i5_`.
 - build.sh output: /opt/clover360-xsdk (shared CTR360-XSDK distro: never terminate it).
 
@@ -116,6 +130,29 @@ XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
   tools/sample_native.py names the stack) shows what the game was doing there.
 - CloverPit saves to Application.dataPath/../SaveData: on the console that is game:\SaveData (beside the .xex), not
   save\ (left as is).
+
+## Second console run (rp02, 2026-11-18; logs in work/rp02)
+
+- rp01 was not a freeze: the room load just took long (the user waited this time). Boot 14 s to the
+  loading scene, room load 32 s (scene build 21 s of which GC 10 s; ~10 s of the load is 112 MB of USB
+  reads at ~11 MB/s), then gameplay at ~1.5 fps: list 467 ms + submit 217 ms a frame.
+- list: RenderList made sprite and mesh items for every camera (all mesh vertices through managed
+  matrices) that the 3D host never drew: RenderList.RenderersIn3D skips them. submit: the CPU vertex
+  path (216k vertices a frame, mostly sprites and skinned meshes) replaced by the GPU path; Scene3D
+  pools its draws and views (0.5 -> 0.03 MB allocated a frame). PC host_native frame 18 -> 4.6 ms.
+- Mouse prompts on the warning screen: Controls.PlayersInit (Awake of the boot scene) found no joystick
+  because the pads were first read in the host loop: ConsoleHost.InputBeforeBoot reads them first
+  ("INPUT at boot: joysticks 1, the game starts on Joystick").
+- The user saw a corrupted UI element on the first in-game text (unknown which; the menus' controller
+  icons were fine): ask for a Back + RB shot.
+- Load budgets tried on host_native (work/rp02/budgets.sh): tree/block budgets 16-32 MB and a 4 MB gen0
+  don't cut the room's 3,500 reads / 126 MB, and add gen2s: the env defaults stay. Console managed code
+  runs 13-16x the PC's (loading scene build 5.3 s vs 0.39); the ~6 s before the first scene is CPU work
+  (RuntimeInitializeOnLoad, static constructors).
+- Boot profile (host_native, `sample_native.py --after "PLAYERLOOP set" --pick 0.02`): 45% in Febucci's
+  TAnimBuilder.InitializeGlobalDatabase (CardsInspectorScript's first text): GetAssemblyClasses<T> walks
+  every assembly's GetTypes(), the runtime's too, twice. Next: a patcher replacement scoped to
+  Febucci.UI.Core.TAnimBuilder* (AppDomain.GetAssemblies -> the Assembly-CSharp* ones, GetTypes cached).
 
 ## Next (after the user's first console run)
 

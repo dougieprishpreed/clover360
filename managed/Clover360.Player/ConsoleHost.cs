@@ -581,6 +581,8 @@ namespace Clover360.Player
             ChobFile.BlockBudget = 8L << 20;   // large files' blocks kept
             Unity360.Engine.SceneLoader.CollectEveryBytes = 32L << 20;   // collections while scenes load (the memory's peak stays)
             RenderList.HostTransforms = !managedDraw;   // sprites' vertices go to the host untransformed
+            Scene3D.SkinOnHost = true;   // skinned meshes posed in C (u360_draw3d.inc mesh_skin)
+            Scene3D.SpritesAsMeshes = true;   // sprites and world-space canvas meshes kept as meshes too (the GPU's path)
             step = "long.Parse and ToString";
             foreach (var s in new[] { "5848540871337674781", "-2592357432173453771", "4294967296", "-4294967296", "2147483648", "-1" })
                 if (long.Parse(s).ToString() != s) bad.Add("format " + s + " -> " + long.Parse(s));
@@ -608,6 +610,20 @@ namespace Clover360.Player
             ulong ua = ulong.Parse("4294967296"), ub = ulong.Parse("4294967295"), uc = ulong.Parse("18446744069414584320");
             if (!(ua > ub) || !(uc > ua) || Math.Max(ua, ub) != ua || Math.Min(uc, ua) != ua) bad.Add("unsigned compare");
             if (ub + 1 != ua || ua - 1 != ub || unchecked(uc + ua) != 0) bad.Add("carry");
+        }
+
+        /// <summary>
+        /// The pads read once before the boot scene loads, as the frame loop reads them: Rewired counts the joysticks
+        /// as it starts, and the game picks its prompts then (Controls.PlayersInit, in its Awake: with no joystick it
+        /// starts on the desktop default, the mouse, and showed mouse prompts until a pad was touched).
+        /// </summary>
+        public static void InputBeforeBoot()
+        {
+            if (Inputs.Source != null) { Inputs.Update(); return; }   // a script drives the run: its first frame
+            PollPads();
+            Inputs.Source = f => input;
+            Inputs.Update();
+            Inputs.Source = null;   // Play sets it (a null source there means the pads, not a script)
         }
 
         static void PollPads()

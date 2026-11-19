@@ -1515,6 +1515,10 @@ void i4_u3608_drawX5Fend(wasmModuleInstance* inst) {
     f.vertex_count = draw_vert_count;
     f.vertices3d = draw_verts3d;
     f.vertex3d_count = draw_vert3d_count;
+    f.blocks3d = draw_blocks3d;
+    f.block3d_count = draw_block3d_count;
+    f.envs3d = draw_envs3d;
+    f.env3d_count = draw_env3d_count;
     f.build_ms = draw_build_ms;
     u360_plat_draw(&f);
     if (f.loading == 0) learn_drawn();
@@ -1532,6 +1536,8 @@ void i4_u3608_drawX5Fend(wasmModuleInstance* inst) {
     tween_gen[tween_cur]++;
     draw_view_count = draw_item_count = draw_vert_count = 0;
     draw_vert3d_count = 0;
+    draw_block3d_count = draw_env3d_count = 0;
+    draw_env_cur = -1;
     draw_build_ms = 0;
 }
 

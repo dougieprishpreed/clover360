@@ -182,6 +182,12 @@ namespace Unity360.Engine
         public static Camera Current;
         /// <summary>3D games: world-space canvases are drawn by Scene3D (in the scene, depth tested), not as screen items.</summary>
         public static bool WorldCanvasesIn3D;
+        /// <summary>
+        /// 3D games: sprite and mesh renderers are drawn by Scene3D too, so the cameras' lists leave them out (they
+        /// were made each frame and dropped: every mesh vertex through each camera's matrices, 467 ms of the
+        /// console's frame in the room).
+        /// </summary>
+        public static bool RenderersIn3D;
         static readonly bool traceUi = Environment.GetEnvironmentVariable("U360_TRACE_UI") == "1";
 
         /// <summary>
@@ -1099,6 +1105,7 @@ namespace Unity360.Engine
                 int seq = 0;
                 foreach (var sr in renderers)
                 {
+                    if (RenderersIn3D) break;
                     if ((cam.CullingMask & (1 << sr.GameObject.Layer)) == 0) continue;
                     var it = SpriteItem(cam, xf, sr);
                     if (SpawnTrace.On && sr.GameObject.Spawn != null) SpawnTrace.Sprite(cam, sr, it, "off the view or clipped");
@@ -1126,6 +1133,7 @@ namespace Unity360.Engine
                 }
                 foreach (var mr in meshRenderers)
                 {
+                    if (RenderersIn3D) break;
                     if ((cam.CullingMask & (1 << mr.GameObject.Layer)) == 0) continue;
                     foreach (var it in MeshItems(cam, xf, mr)) { it.Sequence = seq++; v.Add(it); }
                 }

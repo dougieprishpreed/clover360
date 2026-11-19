@@ -1,11 +1,18 @@
 /* ---- 3D draws (Clover360: Unity360.Engine.Scene3D) ------------------------------------------
  * Included at the end of u360_imports.c (it shares the frame's draw list). The glue keeps meshes
- * host-side and turns each draw into clip-space triangles already lit and fogged: vertex lighting
- * is what the PS1 look wants, and the console then needs one pass-through vertex shader.
+ * host-side. With u360_gpu_meshes (the console) a mesh's draw is an item naming the mesh, its index
+ * range and its constants: the renderer keeps a GPU copy of the mesh and u360_mesh.vert transforms,
+ * lights, fogs and snaps its vertices. Otherwise (and for sprites and canvas meshes, which bring
+ * their own vertices) each draw becomes clip-space triangles already lit and fogged here, drawn
+ * through one pass-through vertex shader (u360_3d.vert). Vertex lighting is what the PS1 look wants.
  *
  * mesh_data(id, version, n, pos, nrm, uv, col, ni, idx): a mesh's vertices (f32 x y z; normals
  * f32 x y z or 0; uvs f32 u v or 0; colours u8 r g b a or 0) and u32 indices, kept by id until
  * its version changes.
+ * mesh_weights(id, n, bones, weights): a mesh's four bone indices (i32) and weights (f32) a vertex,
+ * after its mesh_data, for mesh_skin.
+ * mesh_skin(dst, src, bones, mats): mesh dst is mesh src posed by its bones' matrices (12 f32 each:
+ * rows 0-2 of the 3x4 that takes the bind pose to the renderer's space), its normals by their 3x3.
  * draw_env(args): the lights and fog for the draws after it (until the next draw_env):
  *   f32 ambient r g b, u32 fog (0 off, 1 linear, 2 exp, 3 exp2), f32 start end density, f32 fog r g b,
  *   u32 lights, then per light 12 f32: type (0 spot, 1 directional, 2 point), x y z (position, or
@@ -18,21 +25,31 @@
  *   46 u32 n, 47 pos (f32 x y z), 48 uv (f32 u v), 49 col (u8 rgba), 50 tri count, 51 tris (u32).
  * flags 32: TextMesh Pro SDF text (mode 44).
  * The items: mode 40 opaque, 41 alpha blended, 42 cut out (blend alpha = cutoff), 43 additive, 44 SDF text.
+ *
+ * U360_CHECK3D=1 (PC): every GPU mesh draw is also made on the CPU, and its vertices compared with
+ * u360_mesh.vert's arithmetic done here (gpu_vs_ref): the largest differences go to the log.
  */
 
 typedef struct mesh3d {
-    U32 version, n, ni;
-    float* pos;      /* x y z */
-    float* nrm;      /* x y z, or NULL */
-    float* uv;       /* u v, or NULL */
-    U8* col;         /* r g b a, or NULL */
-    U32* idx;
+    u360_mesh3d m;   /* what the renderer reads (u360_mesh3d_at) */
+    U16* bones;      /* 4 a vertex (0xFFFF none), or NULL */
+    float* weights;  /* 4 a vertex, or NULL */
+    U32 skin_of;     /* posed by mesh_skin from this mesh + 1 (0: its own data); its uv, col and idx are that mesh's */
+    U32 skin_ver;    /* the source's version it was laid out for */
 } mesh3d;
+
+int u360_gpu_meshes = 0;
 
 static mesh3d* meshes3d;
 static unsigned meshes3d_cap;
 static u360_vertex3d* draw_verts3d;
 static unsigned draw_vert3d_count, draw_vert3d_cap;
+static float* draw_blocks3d;
+static unsigned draw_block3d_count, draw_block3d_cap;
+static float* draw_envs3d;
+static unsigned draw_env3d_count, draw_env3d_cap;
+static int draw_env_cur = -1;   /* this frame's env block for the draws now (-1: none yet) */
+static U32 mesh_versions = 0x40000000u;   /* versions mesh_skin gives (apart from the managed ones) */
 
 typedef struct light3d { int type; float x, y, z, r, g, b, range; } light3d;
 static struct {
@@ -43,54 +60,192 @@ static struct {
     light3d light[8];
 } env3d;
 
+const u360_mesh3d* u360_mesh3d_at(unsigned id) {
+    return id < meshes3d_cap && meshes3d[id].m.n ? &meshes3d[id].m : NULL;
+}
+
 static void mesh_free(mesh3d* m) {
-    free(m->pos); free(m->nrm); free(m->uv); free(m->col); free(m->idx);
+    free((void*)m->m.pos); free((void*)m->m.nrm);
+    if (!m->skin_of) { free((void*)m->m.uv); free((void*)m->m.col); free((void*)m->m.idx); }
+    free(m->bones); free(m->weights);
     memset(m, 0, sizeof(*m));
+}
+
+/* The slot for id, the table grown to hold it; NULL past the ids it takes. */
+static mesh3d* mesh_slot(U32 id) {
+    if (id >= 1u << 20) return NULL;
+    if (id >= meshes3d_cap) {
+        unsigned c = meshes3d_cap ? meshes3d_cap : 256, old = meshes3d_cap;
+        void* b;
+        while (c <= id) c *= 2;
+        b = realloc(meshes3d, (size_t)c * sizeof(mesh3d));
+        if (b == NULL) return NULL;
+        meshes3d = (mesh3d*)b;
+        memset(meshes3d + old, 0, (size_t)(c - old) * sizeof(mesh3d));
+        meshes3d_cap = c;
+    }
+    return &meshes3d[id];
 }
 
 void i4_u3609_meshX5Fdata(wasmModuleInstance* inst, U32 id, U32 version, U32 n, U32 pos, U32 nrm, U32 uv, U32 col, U32 ni, U32 idx) {
     mesh3d* m;
     U32 i;
     const U8* s;
+    float* f;
+    U32* ix;
     (void)inst;
-    if (id >= 1u << 20) return;
-    if (id >= meshes3d_cap) {
-        unsigned c = meshes3d_cap ? meshes3d_cap : 256, old = meshes3d_cap;
-        void* b;
-        while (c <= id) c *= 2;
-        b = realloc(meshes3d, (size_t)c * sizeof(mesh3d));
-        if (b == NULL) return;
-        meshes3d = (mesh3d*)b;
-        memset(meshes3d + old, 0, (size_t)(c - old) * sizeof(mesh3d));
-        meshes3d_cap = c;
-    }
-    m = &meshes3d[id];
+    if ((m = mesh_slot(id)) == NULL) return;
+    /* A mesh posed from this one shares its uvs, colours and indices: its next pose (before any draw of it, in
+     * ConsoleHost3D) sees the new version and lays it out again. */
     mesh_free(m);
-    m->version = version;
+    m->m.version = version;
     if (n == 0 || !srt_mem_ok(pos, n * 12) || (ni && !srt_mem_ok(idx, ni * 4))) return;
-    m->n = n;
-    m->ni = ni;
-    m->pos = (float*)malloc((size_t)n * 12);
-    m->idx = (U32*)malloc((size_t)(ni ? ni : 1) * 4);
-    if (!m->pos || !m->idx) { mesh_free(m); return; }
+    f = (float*)malloc((size_t)n * 12);
+    ix = (U32*)malloc((size_t)(ni ? ni : 1) * 4);
+    m->m.pos = f;
+    m->m.idx = ix;
+    if (!f || !ix) { mesh_free(m); return; }
+    m->m.n = n;
+    m->m.ni = ni;
     s = srt_mem_ptr(pos);
-    for (i = 0; i < n * 3; i++) m->pos[i] = lef(s + i * 4);
-    if (nrm && srt_mem_ok(nrm, n * 12) && (m->nrm = (float*)malloc((size_t)n * 12)) != NULL) {
+    for (i = 0; i < n * 3; i++) f[i] = lef(s + i * 4);
+    if (nrm && srt_mem_ok(nrm, n * 12) && (f = (float*)malloc((size_t)n * 12)) != NULL) {
         s = srt_mem_ptr(nrm);
-        for (i = 0; i < n * 3; i++) m->nrm[i] = lef(s + i * 4);
+        for (i = 0; i < n * 3; i++) f[i] = lef(s + i * 4);
+        m->m.nrm = f;
     }
-    if (uv && srt_mem_ok(uv, n * 8) && (m->uv = (float*)malloc((size_t)n * 8)) != NULL) {
+    if (uv && srt_mem_ok(uv, n * 8) && (f = (float*)malloc((size_t)n * 8)) != NULL) {
         s = srt_mem_ptr(uv);
-        for (i = 0; i < n * 2; i++) m->uv[i] = lef(s + i * 4);
+        for (i = 0; i < n * 2; i++) f[i] = lef(s + i * 4);
+        m->m.uv = f;
     }
-    if (col && srt_mem_ok(col, n * 4) && (m->col = (U8*)malloc((size_t)n * 4)) != NULL) memcpy(m->col, srt_mem_ptr(col), (size_t)n * 4);
+    if (col && srt_mem_ok(col, n * 4)) {
+        U8* c = (U8*)malloc((size_t)n * 4);
+        if (c != NULL) { memcpy(c, srt_mem_ptr(col), (size_t)n * 4); m->m.col = c; }
+    }
     s = srt_mem_ptr(idx);
-    for (i = 0; i < ni; i++) m->idx[i] = le32(s + i * 4);
+    for (i = 0; i < ni; i++) {
+        U32 v = le32(s + i * 4);
+        ix[i] = v < n ? v : 0;   /* an index past the vertices draws the first (as the CPU path did) */
+    }
 }
 
 U32 i4_u36012_meshX5Fversion(wasmModuleInstance* inst, U32 id) {
     (void)inst;
-    return id < meshes3d_cap ? meshes3d[id].version : 0xFFFFFFFFu;
+    return id < meshes3d_cap ? meshes3d[id].m.version : 0xFFFFFFFFu;
+}
+
+void i4_u36012_meshX5Fweights(wasmModuleInstance* inst, U32 id, U32 n, U32 bones, U32 weights) {
+    mesh3d* m;
+    const U8 *b, *w;
+    U32 i;
+    (void)inst;
+    if (id >= meshes3d_cap) return;
+    m = &meshes3d[id];
+    if (m->m.n == 0 || n != m->m.n || !srt_mem_ok(bones, n * 16) || !srt_mem_ok(weights, n * 16)) return;
+    free(m->bones); free(m->weights);
+    m->bones = (U16*)malloc((size_t)n * 8);
+    m->weights = (float*)malloc((size_t)n * 16);
+    if (!m->bones || !m->weights) { free(m->bones); free(m->weights); m->bones = NULL; m->weights = NULL; return; }
+    b = srt_mem_ptr(bones);
+    w = srt_mem_ptr(weights);
+    for (i = 0; i < n * 4; i++) {
+        U32 bi = le32(b + i * 4);
+        m->bones[i] = (U16)(bi > 0xFFFEu ? 0xFFFFu : bi);
+        m->weights[i] = lef(w + i * 4);
+    }
+}
+
+/* NSkinnedMeshRenderer.Posed's arithmetic, in the same order (a bone's point times its weight, summed bone 0 to 3). */
+void i4_u3609_meshX5Fskin(wasmModuleInstance* inst, U32 dst, U32 src, U32 nbones, U32 mats) {
+    static float* sk;
+    static unsigned sk_cap;
+    const mesh3d* s;
+    mesh3d* d;
+    const U8* mp;
+    U32 i, v, n;
+    (void)inst;
+    if (src >= meshes3d_cap || dst == src || nbones == 0 || nbones > 4096 || !srt_mem_ok(mats, nbones * 48)) return;
+    if (meshes3d[src].m.n == 0 || !meshes3d[src].bones || !meshes3d[src].weights) return;
+    if ((d = mesh_slot(dst)) == NULL) return;
+    s = &meshes3d[src];   /* after mesh_slot: the table may have moved */
+    n = s->m.n;
+    if (d->skin_of != src + 1 || d->skin_ver != s->m.version || d->m.n != n || (s->m.nrm != NULL) != (d->m.nrm != NULL)) {
+        float *p, *q = NULL;
+        mesh_free(d);
+        p = (float*)malloc((size_t)n * 12);
+        if (s->m.nrm) q = (float*)malloc((size_t)n * 12);
+        if (!p || (s->m.nrm && !q)) { free(p); free(q); return; }
+        d->m.pos = p; d->m.nrm = q;
+        d->m.uv = s->m.uv; d->m.col = s->m.col; d->m.idx = s->m.idx;
+        d->m.n = n; d->m.ni = s->m.ni;
+        d->skin_of = src + 1;
+        d->skin_ver = s->m.version;
+    }
+    if (nbones * 12 > sk_cap) {
+        float* b = (float*)realloc(sk, (size_t)nbones * 12 * sizeof(float));
+        if (b == NULL) return;
+        sk = b;
+        sk_cap = nbones * 12;
+    }
+    mp = srt_mem_ptr(mats);
+    for (i = 0; i < nbones * 12; i++) sk[i] = lef(mp + i * 4);
+    {
+        const float* sp = s->m.pos;
+        const float* sn = s->m.nrm;
+        float* dp = (float*)d->m.pos;
+        float* dn = (float*)d->m.nrm;
+        for (v = 0; v < n; v++) {
+            float x = sp[v * 3], y = sp[v * 3 + 1], z = sp[v * 3 + 2];
+            float ax = 0.0f, ay = 0.0f, az = 0.0f, bx = 0.0f, by = 0.0f, bz = 0.0f;
+            float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+            unsigned k;
+            if (sn) { nx = sn[v * 3]; ny = sn[v * 3 + 1]; nz = sn[v * 3 + 2]; }
+            for (k = 0; k < 4; k++) {
+                float wt = s->weights[v * 4 + k];
+                unsigned bi = s->bones[v * 4 + k];
+                const float* M;
+                if (wt <= 0.0f || bi >= nbones) continue;
+                M = sk + bi * 12;
+                ax += (M[0] * x + M[1] * y + M[2] * z + M[3]) * wt;
+                ay += (M[4] * x + M[5] * y + M[6] * z + M[7]) * wt;
+                az += (M[8] * x + M[9] * y + M[10] * z + M[11]) * wt;
+                if (sn) {
+                    bx += (M[0] * nx + M[1] * ny + M[2] * nz) * wt;
+                    by += (M[4] * nx + M[5] * ny + M[6] * nz) * wt;
+                    bz += (M[8] * nx + M[9] * ny + M[10] * nz) * wt;
+                }
+            }
+            dp[v * 3] = ax; dp[v * 3 + 1] = ay; dp[v * 3 + 2] = az;
+            if (dn) { dn[v * 3] = bx; dn[v * 3 + 1] = by; dn[v * 3 + 2] = bz; }
+        }
+    }
+    d->m.version = ++mesh_versions;
+}
+
+/* This frame's env block for the GPU's draws, with the snap grid a draw asks for. */
+static int env_block(float snap) {
+    float* e;
+    unsigned i;
+    if (draw_env_cur >= 0 && draw_envs3d[draw_env_cur * U360_ENV3D + 12] == snap) return draw_env_cur;
+    if (!draw_grow((void**)&draw_envs3d, &draw_env3d_cap, draw_env3d_count + 1, U360_ENV3D * sizeof(float))) return -1;
+    e = draw_envs3d + draw_env3d_count * U360_ENV3D;
+    memset(e, 0, U360_ENV3D * sizeof(float));
+    e[0] = env3d.ar; e[1] = env3d.ag; e[2] = env3d.ab; e[3] = (float)env3d.fog;
+    if (env3d.fe > env3d.fs) { e[4] = -1.0f / (env3d.fe - env3d.fs); e[5] = env3d.fe / (env3d.fe - env3d.fs); }
+    else { e[4] = 0.0f; e[5] = 1.0f; }
+    e[6] = env3d.fd;
+    e[8] = env3d.fr; e[9] = env3d.fg; e[10] = env3d.fb;
+    e[12] = snap; e[13] = snap > 0.0f ? 1.0f / snap : 0.0f;
+    for (i = 0; i < env3d.lights; i++) {
+        const light3d* l = &env3d.light[i];
+        float* lp = e + 16 + i * 4;
+        float* lc = e + 48 + i * 4;
+        lp[0] = l->x; lp[1] = l->y; lp[2] = l->z; lp[3] = l->type == 1 ? 1.0f : 0.0f;
+        lc[0] = l->r; lc[1] = l->g; lc[2] = l->b; lc[3] = l->range;
+    }
+    draw_env_cur = (int)draw_env3d_count++;
+    return draw_env_cur;
 }
 
 void i4_u3608_drawX5Fenv(wasmModuleInstance* inst, U32 args) {
@@ -114,6 +269,7 @@ void i4_u3608_drawX5Fenv(wasmModuleInstance* inst, U32 args) {
         env3d.light[i].r = lef(l + 16); env3d.light[i].g = lef(l + 20); env3d.light[i].b = lef(l + 24);
         env3d.light[i].range = lef(l + 28);
     }
+    draw_env_cur = -1;   /* the next GPU draw makes this env's block */
 }
 
 /* One vertex: clip position, lit and fogged colour. */
@@ -179,6 +335,82 @@ static void vertex3d(u360_vertex3d* o, const float* mvp, const float* w, const f
     o->color[0] = unorm8(r); o->color[1] = unorm8(g); o->color[2] = unorm8(b); o->color[3] = unorm8(a);
 }
 
+#ifdef U360_HOST_NATIVE
+/* u360_mesh.vert's arithmetic, step for step (selects as the shader makes them), for U360_CHECK3D: out x y z w
+ * (Unity's clip space, before the shader's flip and depth remap), r g b a (clamped), blend alpha. */
+static void gpu_vs_ref(const float* D, const float* E, const float* pos, const float* nrm, const U8* col, float* out) {
+    float px = pos[0], py = pos[1], pz = pos[2];
+    float ax = nrm ? nrm[0] : 0.0f, ay = nrm ? nrm[1] : 0.0f, az = nrm ? nrm[2] : 0.0f;
+    float cx = D[0] * px + D[4] * py + D[8] * pz + D[12];
+    float cy = D[1] * px + D[5] * py + D[9] * pz + D[13];
+    float cz = D[2] * px + D[6] * py + D[10] * pz + D[14];
+    float cw = D[3] * px + D[7] * py + D[11] * pz + D[15];
+    float wx = D[16] * px + D[17] * py + D[18] * pz + D[19];
+    float wy = D[20] * px + D[21] * py + D[22] * pz + D[23];
+    float wz = D[24] * px + D[25] * py + D[26] * pz + D[27];
+    float nx = D[16] * ax + D[17] * ay + D[18] * az;
+    float ny = D[20] * ax + D[21] * ay + D[22] * az;
+    float nz = D[24] * ax + D[25] * ay + D[26] * az;
+    float l2 = nx * nx + ny * ny + nz * nz, inv = 1.0f / (float)sqrt(l2 > 1e-12f ? l2 : 1e-12f);
+    float lr = E[0], lg = E[1], lb = E[2], c[4], f, fl, fe, fe2, m, s, t;
+    unsigned i;
+    nx *= inv; ny *= inv; nz *= inv;
+    nx = nx + (0.0f - nx) * D[35]; ny = ny + (1.0f - ny) * D[35]; nz = nz + (0.0f - nz) * D[35];
+    for (i = 0; i < 8; i++) {
+        const float* lp = E + 16 + i * 4;
+        const float* lc = E + 48 + i * 4;
+        float dx = lp[0] - wx, dy = lp[1] - wy, dz = lp[2] - wz;
+        float d2 = dx * dx + dy * dy + dz * dz, r2 = lc[3] * lc[3];
+        float in_range = 1.0f - (d2 >= r2 ? 1.0f : 0.0f);
+        float kp = (nx * dx + ny * dy + nz * dz) / (float)sqrt(d2 > 1e-12f ? d2 : 1e-12f) / (1.0f + 25.0f * d2 / (r2 > 1e-12f ? r2 : 1e-12f));
+        float kd = nx * lp[0] + ny * lp[1] + nz * lp[2], k;
+        kp *= in_range;
+        k = kp + (kd - kp) * lp[3];
+        k = k > 0.0f ? k : 0.0f;
+        lr += lc[0] * k; lg += lc[1] * k; lb += lc[2] * k;
+    }
+    lr = 1.0f + (lr - 1.0f) * D[32]; lg = 1.0f + (lg - 1.0f) * D[32]; lb = 1.0f + (lb - 1.0f) * D[32];
+    c[0] = D[28] * (col ? col[0] / 255.0f : 1.0f) * lr;
+    c[1] = D[29] * (col ? col[1] / 255.0f : 1.0f) * lg;
+    c[2] = D[30] * (col ? col[2] / 255.0f : 1.0f) * lb;
+    c[3] = D[31] * (col ? col[3] / 255.0f : 1.0f);
+    {
+        float wf = cw > 0.0f ? cw : 0.0f;
+        fl = E[4] * wf + E[5];
+        fe = (float)exp2(-E[6] * wf * 1.4426950f);
+        fe2 = (float)exp2(-(E[6] * wf) * (E[6] * wf) * 1.4426950f);
+    }
+    m = E[3];
+    f = 1.0f + (fl - 1.0f) * (m >= 0.5f ? 1.0f : 0.0f);
+    f = f + (fe - f) * (m >= 1.5f ? 1.0f : 0.0f);
+    f = f + (fe2 - f) * (m >= 2.5f ? 1.0f : 0.0f);
+    f = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+    f = 1.0f + (f - 1.0f) * (cw >= 1e-20f ? 1.0f : 0.0f);
+    for (i = 0; i < 3; i++) {
+        float fogged = E[8 + i] + (c[i] - E[8 + i]) * f, faded = c[i] * f;
+        c[i] = fogged + (faded - fogged) * D[33];
+    }
+    s = (E[12] >= 0.5f ? 1.0f : 0.0f) * (cw >= 1e-6f ? 1.0f : 0.0f);
+    t = 1.0f / (cw > 1e-6f ? cw : 1e-6f);
+    {
+        float sx = (float)floor(cx * t * E[12] + 0.5f) * E[13] * cw, sy = (float)floor(cy * t * E[12] + 0.5f) * E[13] * cw;
+        cx = cx + (sx - cx) * s;
+        cy = cy + (sy - cy) * s;
+    }
+    out[0] = cx; out[1] = cy; out[2] = cz; out[3] = cw;
+    for (i = 0; i < 4; i++) out[4 + i] = c[i] < 0.0f ? 0.0f : c[i] > 1.0f ? 1.0f : c[i];
+    out[8] = D[34];
+}
+static int check3d = -1;
+static double check3d_pos, check3d_col;
+static unsigned long check3d_verts, check3d_draws, check3d_snaps;
+void u360_check3d_report(void) {
+    if (check3d_draws)
+        fprintf(stderr, "CHECK3D %lu GPU draws, %lu vertices: largest clip-space difference %.6g (w-relative), colour %.4f; %lu "
+                        "differed by a snap step\n", check3d_draws, check3d_verts, check3d_pos, check3d_col, check3d_snaps);
+}
+#endif
+
 void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     const U8* p;
     float mvp[16], w[12], tint[4], cutoff, snap;
@@ -229,14 +461,79 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     } else {
         if (mesh >= meshes3d_cap) return;
         m = &meshes3d[mesh];
-        if (m->n == 0 || first >= m->ni) return;
-        if (first + count > m->ni) count = m->ni - first;
+        if (m->m.n == 0 || first >= m->m.ni) return;
+        if (first + count > m->m.ni) count = m->m.ni - first;
     }
     count -= count % 3;
     if (count == 0) return;
     if (!draw_grow((void**)&draw_items, &draw_item_cap, draw_item_count + 1, sizeof(u360_item))) return;
-    if (!draw_grow((void**)&draw_verts3d, &draw_vert3d_cap, draw_vert3d_count + count, sizeof(u360_vertex3d))) return;
     mode = (flags & 32) ? 44u : (flags & 8) ? 43u : (flags & 4) ? 41u : (flags & 2) ? 42u : 40u;
+#ifdef U360_HOST_NATIVE
+    if (check3d < 0) check3d = getenv("U360_CHECK3D") && *getenv("U360_CHECK3D") == '1';
+#endif
+    if (m && u360_gpu_meshes && !cull) {
+        /* the GPU's draw: the mesh, its index range and its constants (u360_mesh.vert) */
+        float* b;
+        int env = env_block(snap);
+        if (env < 0 || !draw_grow((void**)&draw_blocks3d, &draw_block3d_cap, draw_block3d_count + 1, U360_BLOCK3D * sizeof(float))) return;
+        b = draw_blocks3d + draw_block3d_count * U360_BLOCK3D;
+        memcpy(b, mvp, 16 * sizeof(float));
+        memcpy(b + 16, w, 12 * sizeof(float));
+        memcpy(b + 28, tint, 4 * sizeof(float));
+        b[32] = (flags & 1) ? 1.0f : 0.0f;
+        b[33] = (flags & 8) ? 1.0f : 0.0f;
+        b[34] = mode == 42 ? unorm8(cutoff) / 255.0f : 1.0f;
+        b[35] = m->m.nrm ? 0.0f : 1.0f;
+        it = &draw_items[draw_item_count++];
+        memset(it, 0, sizeof(*it));
+        it->texture = tex >= 0 ? draw_texture(tex) : -1;
+        it->mode = mode;
+        it->first = first;
+        it->count = count;
+        it->x0 = 1.0f; it->x1 = 0.0f;   /* no box: drawn wherever it lands */
+        it->textures[0] = it->textures[1] = -1;
+        it->mesh = mesh + 1;
+        it->block = draw_block3d_count++;
+        it->env = (unsigned)env;
+        draw_views[draw_view_count - 1].items++;
+#ifdef U360_HOST_NATIVE
+        if (check3d) {
+            /* the CPU's vertices for the same triangles, against the shader's arithmetic */
+            const float* E = draw_envs3d + env * U360_ENV3D;
+            check3d_draws++;
+            for (t = 0; t < count; t++) {
+                u360_vertex3d o;
+                float g[9], d, dc, scale;
+                U32 v = m->m.idx[first + t];
+                vertex3d(&o, mvp, w, tint, flags, snap, m->m.pos + v * 3, m->m.nrm ? m->m.nrm + v * 3 : NULL,
+                         m->m.uv ? m->m.uv + v * 2 : NULL, m->m.col ? m->m.col + v * 4 : NULL);
+                gpu_vs_ref(b, E, m->m.pos + v * 3, m->m.nrm ? m->m.nrm + v * 3 : NULL, m->m.col ? m->m.col + v * 4 : NULL, g);
+                scale = o.w > 0.0f ? o.w : -o.w;
+                if (scale < 1e-6f) scale = 1e-6f;
+                d = (float)fabs(o.z - g[2]) / scale;
+                if ((float)fabs(o.w - g[3]) / scale > d) d = (float)fabs(o.w - g[3]) / scale;
+                {
+                    /* x and y: a snap step apart (a rounding at a grid line) counts separately */
+                    float dx = (float)fabs(o.x - g[0]) / scale, dy = (float)fabs(o.y - g[1]) / scale;
+                    float step = snap > 0.0f ? 1.5f / snap : 0.0f;
+                    if (step > 0.0f && (dx > 1e-4f || dy > 1e-4f) && dx <= step && dy <= step) check3d_snaps++;
+                    else { if (dx > d) d = dx; if (dy > d) d = dy; }
+                }
+                if (d > check3d_pos) check3d_pos = d;
+                for (k = 0; k < 4; k++) {
+                    dc = (float)fabs(o.color[k] / 255.0f - g[4 + k]);
+                    if (dc > check3d_col) check3d_col = dc;
+                }
+                dc = (float)fabs((mode == 42 ? unorm8(cutoff) : 255) / 255.0f - g[8]);
+                if (dc > check3d_col) check3d_col = dc;
+                check3d_verts++;
+            }
+        }
+#endif
+        draw_build_ms += draw_now_ms() - t0;
+        return;
+    }
+    if (!draw_grow((void**)&draw_verts3d, &draw_vert3d_cap, draw_vert3d_count + count, sizeof(u360_vertex3d))) return;
     it = &draw_items[draw_item_count++];
     memset(it, 0, sizeof(*it));
     it->texture = tex >= 0 ? draw_texture(tex) : -1;
@@ -248,10 +545,9 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
         u360_vertex3d* o = draw_verts3d + draw_vert3d_count;
         for (k = 0; k < 3; k++) {
             if (m) {
-                U32 v = m->idx[first + t + k];
-                if (v >= m->n) v = 0;
-                vertex3d(&o[k], mvp, w, tint, flags, snap, m->pos + v * 3, m->nrm ? m->nrm + v * 3 : NULL, m->uv ? m->uv + v * 2 : NULL,
-                         m->col ? m->col + v * 4 : NULL);
+                U32 v = m->m.idx[first + t + k];
+                vertex3d(&o[k], mvp, w, tint, flags, snap, m->m.pos + v * 3, m->m.nrm ? m->m.nrm + v * 3 : NULL, m->m.uv ? m->m.uv + v * 2 : NULL,
+                         m->m.col ? m->m.col + v * 4 : NULL);
             } else {
                 U32 v = le32(own_idx + (t + k) * 4);
                 float pp[3], uu[2];
