@@ -173,6 +173,18 @@ XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
 - Gameplay frame (CPU-path items aside): 72 ms, submit 47 ms (managed Draw3D + glue), update 12, present 29.
   Room load 27.7 s (pump 20 s, GC 7 s). Next after the 3D path: profile submit, then the loads.
 
+## Fourth console run (rp04, 2026-11-19; logs and shots in work/rp04)
+
+- All four Back + LB modes black, the CPU path too: the GPU mesh path was not the cause. The user saw the room
+  briefly as it loaded. Cause: main.cpp began every render texture's pass with a colour CLEAR unless the view had
+  flag 4 (a grab's resume), so a camera back on a texture drawn earlier in the frame wiped it. The room's frame:
+  Camera Game -> RenderTexture, Camera Powerup Trigger Anim -> its own texture (from ~frame 1300, the passes
+  going 2 -> 5), Camera Ui Global -> RenderTexture again with a depth clear: the HUD on black. Before the powerup
+  camera ran, the two shared one pass. Now a target already drawn this frame begins with rt_pass_load_ unless the
+  view clears all its colour (HOST line: "render texture passes a frame went on from earlier in the frame";
+  host_native counts the same at exit: 321 in a 1400-frame room run).
+- Depth is still cleared at each pass start (shared by size): a clear=Nothing camera resuming would lose it.
+
 ## Next (after the user's first console run)
 
 1. Console frame cost: the CPU vertex path will be several times slower on Xenon. Plan: meshes resident on the

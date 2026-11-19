@@ -18,6 +18,9 @@
 
 static long frames_left = 3600, frame_no;
 static unsigned long draw_items, draw_vertices, draw_vertices3d, draw_meshes3d, views_seen, bad_lists, textures_files, textures_pixels;
+/* Render texture passes that go on with what the target held, as xsdk/main.cpp begins them: a camera back on a target drawn
+ * earlier in the frame, after another target's pass, not clearing all of its colour (the room's Camera Ui Global). */
+static unsigned long rt_resumes;
 static unsigned long audio_frames;
 static FILE* wav;
 static clock_t started;
@@ -332,6 +335,22 @@ void u360_plat_draw(const u360_frame* f) {
         fwrite(f->items, sizeof(u360_item), f->item_count, dump_file);
         fwrite(f->vertices, sizeof(u360_vertex), f->vertex_count, dump_file);
     }
+    {
+        unsigned drawn[64], nd = 0, cur = 0, k;
+        int open = 0;
+        for (v = 0; v < f->view_count; v++) {
+            const u360_view* view = &f->views[v];
+            int again = 0, whole;
+            if (open && view->target == cur) continue;
+            open = 1;
+            cur = view->target;
+            if (view->target == 0) continue;
+            for (k = 0; k < nd; k++) again |= drawn[k] == view->target;
+            if (!again && nd < 64) drawn[nd++] = view->target;
+            whole = view->x <= 0 && view->y <= 0 && view->x + view->w >= (float)view->tw && view->y + view->h >= (float)view->th;
+            if (again && !(view->clear & 4u) && !((view->clear & 1u) && whole)) rt_resumes++;
+        }
+    }
     for (v = 0; v < f->view_count; v++) {
         const u360_view* view = &f->views[v];
         if (view->first_item + view->items > f->item_count) { bad_lists++; return; }
@@ -614,7 +633,7 @@ int main(int argc, char** argv) {
             if (drawn_du[i] > 0 || drawn_dv[i] > 0) fprintf(drawn_trace, "D %d %.1f %.1f\n", i, drawn_du[i], drawn_dv[i]);
         fclose(drawn_trace);
     }
-    printf("[host] exit %d after %ld frames; linear memory %u MB; bad lists %lu\n", code, frame_no, u360_memory_kb() / 1024,
-           bad_lists);
+    printf("[host] exit %d after %ld frames; linear memory %u MB; bad lists %lu; render texture passes going on from earlier in their frame %lu\n",
+           code, frame_no, u360_memory_kb() / 1024, bad_lists, rt_resumes);
     return code;
 }

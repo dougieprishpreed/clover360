@@ -822,6 +822,7 @@ private:
     VkDeviceMemory mesh_mem_ = VK_NULL_HANDLE, dyn_mem_ = VK_NULL_HANDLE, ubo_mem_ = VK_NULL_HANDLE;
     unsigned char *mesh_map_ = NULL, *dyn_map_ = NULL, *ubo_map_ = NULL;
     VkDeviceSize mesh_used_ = 0, dyn_used_ = 0;
+    unsigned rt_resumes_ = 0;   // render texture passes that went on with what the target held (drawn earlier this frame)
     unsigned mesh_gen_ = 1, mesh_resets_ = 0, mesh_copies_ = 0, dyn_copies_ = 0, mesh_draws_ = 0;
     double mesh_copy_bytes_ = 0;
     VkDescriptorSetLayout ubo_layout_ = VK_NULL_HANDLE;
@@ -3183,7 +3184,12 @@ void Renderer::frame(const u360_frame* f) {
     unsigned draws = 0;
     bool stencil_dirty = false;   // a mask (stencil) or a 3D draw (depth) has written since they were last cleared
     bool in_pass = false, screen_begun = false, skip_target = false;
+    bool pass_cleared = false;   // the pass now open cleared its render texture's colour as it began
     unsigned cur_target = 0;
+    // Render textures drawn so far this frame: a camera going back to one after another target's pass goes on with
+    // what it holds, as Unity's does (the room: Camera Game, then the powerup camera's own texture, then Camera Ui
+    // Global back on the room's with a depth clear alone; a cleared pass there left the HUD on black).
+    std::vector<unsigned> rts_drawn;
     int pw = W, ph = H;
     float pc[4] = { 2.0f / W, -2.0f / H, -1.0f, 1.0f };
     auto flush = [&]() {
@@ -3233,7 +3239,15 @@ void Renderer::frame(const u360_frame* f) {
                 skip_target = true;
                 return;
             }
-            rbi.renderPass = (view.clear & 4) ? rt_pass_load_ : rt_pass_;
+            bool again = std::find(rts_drawn.begin(), rts_drawn.end(), view.target) != rts_drawn.end();
+            if (!again) rts_drawn.push_back(view.target);
+            bool whole_view = view.x <= 0 && view.y <= 0 && view.x + view.w >= (float)view.tw && view.y + view.h >= (float)view.th;
+            // kept: a grab's copy goes on (4), or the target was drawn earlier this frame and this view doesn't
+            // clear all of its colour
+            bool keep = (view.clear & 4) || (again && !((view.clear & 1) && whole_view));
+            rbi.renderPass = keep ? rt_pass_load_ : rt_pass_;
+            pass_cleared = !keep;
+            if (again && keep && !(view.clear & 4)) ++rt_resumes_;
             rbi.framebuffer = t->fb;
             pw = (int)view.tw;
             ph = (int)view.th;
@@ -3288,9 +3302,9 @@ void Renderer::frame(const u360_frame* f) {
             vkCmdClearAttachments(cmd, 1, &ca, 1, &cr);
             stencil_dirty = false;
         }
-        // A render texture's first view, over all of it, was cleared with its pass.
+        // A render texture's first view, over all of it, was cleared with its pass (unless the pass kept what it held).
         bool whole = view.x <= 0 && view.y <= 0 && view.x + view.w >= pw && view.y + view.h >= ph;
-        if ((view.clear & 1) && !(first && view.target && whole)) {
+        if ((view.clear & 1) && !(first && view.target && whole && pass_cleared)) {
             VkClearAttachment ca;
             memset(&ca, 0, sizeof(ca));
             ca.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -3600,11 +3614,12 @@ void Renderer::frame(const u360_frame* f) {
     if (frame_no_ % 300 == 0) {
         logf("HOST frames %u-%u: glue %.1f, boxes+loads %.1f, fence %.1f, uploads %.1f, acquire %.1f, record %.1f, submit %.1f, "
              "present %.1f ms/frame; %u draws, %u vertices, %u items a frame; %u items left on halved atlas pages so far; "
-             "%u items drawn without their texture",
+             "%u items drawn without their texture; %.1f render texture passes a frame went on from earlier in the frame",
              frame_no_ - 299, frame_no_, host_ms_[0] / 300, host_ms_[1] / 300, host_ms_[2] / 300, host_ms_[3] / 300,
              host_ms_[4] / 300, host_ms_[5] / 300, host_ms_[6] / 300, host_ms_[7] / 300, host_draws_ / 300,
-             (unsigned)(host_vertices_ / 300), host_items_ / 300, u360_remap_misses(), without_items_);
+             (unsigned)(host_vertices_ / 300), host_items_ / 300, u360_remap_misses(), without_items_, rt_resumes_ / 300.0);
         without_items_ = 0;
+        rt_resumes_ = 0;
         // The GPU's own time (time stamps on every 4th frame), the passes and the pixels the items cover.
         double gf = host_gpu_frames_ ? host_gpu_frames_ : 1;
         logf("GPU frames %u-%u: %.1f ms/frame (render textures %.1f, effects %.1f, screen %.1f; %u frames timed); %.1f passes a frame; "
