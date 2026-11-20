@@ -125,11 +125,62 @@ namespace Unity360.Engine
             MethodInfo r = null;
             // By name: GetMethods() made a MethodInfo for every method of every behaviour type and its bases, which
             // the runtime keeps per type (71,000 of them, ~3 MB of the map's heap after three levels: the census).
+            bool indexed = MessageLike(name);
             for (var c = t; r == null && c != null && c != typeof(MonoBehaviour) && c != typeof(Behaviour); c = c.BaseType)
+            {
+                if (indexed && Declared(c) is HashSet<string> names && !names.Contains(name)) continue;   // the patcher's index: not declared here
                 foreach (var mem in c.GetMember(name, MemberTypes.Method, F))
                     if (mem is MethodInfo m && m.GetParameters().Length == parms && !m.IsGenericMethodDefinition) { r = m; break; }
+            }
+            if (checkIndex)
+            {
+                MethodInfo r2 = null;
+                for (var c = t; r2 == null && c != null && c != typeof(MonoBehaviour) && c != typeof(Behaviour); c = c.BaseType)
+                    foreach (var mem in c.GetMember(name, MemberTypes.Method, F))
+                        if (mem is MethodInfo m && m.GetParameters().Length == parms && !m.IsGenericMethodDefinition) { r2 = m; break; }
+                checkedLookups++;
+                if (!Equals(r, r2)) Log.Line($"MESSAGES index differs: {t.FullName}.{name} {r} against {r2}");
+                if (checkedLookups % 1000 == 0) Log.Line($"MESSAGES {checkedLookups} lookups checked against reflection, {IndexedClasses} classes indexed");
+            }
             found[(t, name, parms)] = r;
             return r;
+        }
+
+        /// <summary>U360_CHECK_MESSAGES=1: every lookup the index skipped is asked of reflection too and compared.</summary>
+        static readonly bool checkIndex = Environment.GetEnvironmentVariable("U360_CHECK_MESSAGES") == "1";
+        static int checkedLookups;
+
+        /// <summary>The names the patcher's message index covers (its MessageLike): Unity's messages are these five and On*.</summary>
+        static bool MessageLike(string name) =>
+            name.StartsWith("On", StringComparison.Ordinal) || name == "Awake" || name == "Start" || name == "Update" || name == "FixedUpdate" || name == "LateUpdate";
+
+        // The patcher's __U360Messages index, read once per assembly: each MonoBehaviour class's message-like instance methods.
+        static readonly Dictionary<Type, HashSet<string>> declared = new Dictionary<Type, HashSet<string>>();
+        static readonly HashSet<System.Reflection.Assembly> indexedAssemblies = new HashSet<System.Reflection.Assembly>();
+        static readonly HashSet<string> none = new HashSet<string>();
+        public static int IndexedClasses;
+
+        /// <summary>The message-like methods class c declares, or null when the patcher's index doesn't list it.</summary>
+        static HashSet<string> Declared(Type c)
+        {
+            if (declared.TryGetValue(c, out var set)) return set;
+            var asm = c.Assembly;
+            if (!indexedAssemblies.Add(asm)) return null;
+            try
+            {
+                var reg = asm.GetType("__U360Messages", false);
+                var types = reg?.GetMethod("Types", BindingFlags.Static | BindingFlags.Public)?.Invoke(null, null) as Type[];
+                var names = reg?.GetMethod("Names", BindingFlags.Static | BindingFlags.Public)?.Invoke(null, null) as string[];
+                if (types != null && names != null && types.Length == names.Length)
+                    for (int i = 0; i < types.Length; i++)
+                    {
+                        if (types[i] == null) continue;
+                        declared[types[i]] = names[i].Length == 0 ? none : new HashSet<string>(names[i].Split('|'), StringComparer.Ordinal);
+                        IndexedClasses++;
+                    }
+            }
+            catch (Exception) { }
+            return declared.TryGetValue(c, out set) ? set : null;
         }
 
         static readonly Dictionary<(Type, string, int), MethodInfo> found = new Dictionary<(Type, string, int), MethodInfo>();

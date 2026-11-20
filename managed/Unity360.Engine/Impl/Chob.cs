@@ -59,6 +59,17 @@ namespace Unity360.Engine
         /// <summary>Estimated bytes of parsed trees kept before the oldest are dropped (the console host sets it).</summary>
         public static long TreeBudget = long.TryParse(Environment.GetEnvironmentVariable("U360_TREE_BUDGET_MB"), out var mb) ? mb << 20 : long.MaxValue;
         public static int TreesDropped, TreesReparsed;
+        /// <summary>Bytes the parses allocated (the trees themselves; the SCENE costs line).</summary>
+        public static long ParseAllocated;
+
+        // Objects read from the drive for one parse land here (up to 256 KB; larger ones get their own array).
+        static byte[] scratch = new byte[64 << 10];
+        static byte[] Scratch(int n)
+        {
+            if (n > 256 << 10) return new byte[n];
+            if (scratch.Length < n) scratch = new byte[Math.Max(n, scratch.Length * 2)];
+            return scratch;
+        }
         /// <summary>
         /// While a scene is built or activated (SceneLoad sets it): every DropCollectBytes of parsed trees let go by the
         /// budget, a full collection. A tree kept in the cache lives through the young collections into the oldest
@@ -88,29 +99,33 @@ namespace Unity360.Engine
                     if (buf == null && again != null) { buf = again; at = 0; }
                     else if (buf == null)
                     {
-                        // From the drive, through the block cache: the object's bytes, less its font data.
+                        // From the drive, through the block cache: the object's bytes, less its font data. Into the
+                        // shared scratch buffer unless they are kept for the next parse (the parse copies out what it
+                        // keeps: a buffer per object was a third of a scene build's garbage).
                         int pre = HoleLen > 0 ? (int)(HoleAt - Offset) : Length, post = HoleLen > 0 ? Length - pre - HoleLen : 0;
-                        buf = new byte[pre + post];
+                        int len = pre + post;
+                        bool keep = HoleLen == 0 && len <= SmallAgainBytes && againBytes + len <= SmallAgainBudget && File?.SourcePath != null;
+                        buf = keep ? new byte[len] : Scratch(len);
                         int blocks0 = ChobFile.BlockReads;
                         File.ReadAt(Offset, buf, 0, pre);
                         if (post > 0) File.ReadAt(HoleAt + HoleLen, buf, pre, post);
                         ChobFile.ObjectReads++;
-                        ChobFile.ObjectBytes += buf.Length;
+                        ChobFile.ObjectBytes += len;
                         if (ChobFile.TraceReads)
                             Console.WriteLine($"READ {File?.Name} {Offset} {Length} {HoleLen} {Type} {PathId} frame {Clock.FrameCount}{(table != null ? " again" : "")} blocks {ChobFile.BlockReads - blocks0}");
                         at = 0;
                         if (HoleLen > 0) holeAt = pre;
-                        else if (buf.Length <= SmallAgainBytes && againBytes + buf.Length <= SmallAgainBudget && File?.SourcePath != null)
+                        else if (keep)
                         {
                             again = buf;
-                            againBytes += buf.Length;
+                            againBytes += len;
                         }
                     }
-                    var rd = new ChobFile.Reader(buf, at, Strings)
-                    {
-                        BlobPath = File?.SourcePath, BlobBase = Offset - at, HoleAt = holeAt, HoleLen = HoleLen, HoleFile = HoleAt
-                    };
-                    tree = rd.Value();
+                    var rd = ChobFile.Reader.For(buf, at, Strings, File?.SourcePath, Offset - at, holeAt, HoleLen, HoleAt, File?.Shapes);
+                    long a0 = GC.GetAllocatedBytesForCurrentThread();
+                    try { tree = rd.Value(); }
+                    finally { rd.Done(); }
+                    ParseAllocated += GC.GetAllocatedBytesForCurrentThread() - a0;
                     if (ParseStats != null)
                     {
                         ParseStats.TryGetValue(Type, out var st);
@@ -190,8 +205,121 @@ namespace Unity360.Engine
             cached.RemoveRange(0, i);
             if (kept) cached.Add(keep);
         }
-        public Dictionary<string, object> Map => Tree as Dictionary<string, object>;
-        public object this[string key] => Map != null && Map.TryGetValue(key, out var v) ? v : null;
+        public object this[string key] => Unity360.Engine.Tree.Get(Tree, key);
+
+        /// <summary>Fields read from an object's first bytes without parsing the rest (Head), and of those the ones read from the drive.</summary>
+        public static int FirstReads, FirstDriveReads;
+        static readonly byte[] firstBuf = new byte[256];
+
+        /// <summary>
+        /// The object's top-level field key when it lies in its first 256 bytes and holds a plain value (a named
+        /// asset's m_Name, a component's m_GameObject or m_Enabled, a script's m_Script), read without parsing the
+        /// rest; otherwise the parsed tree's. A scene load named every asset it built through a whole parse: the
+        /// room's 534 meshes (19 MB) were each parsed for their name, let go by the tree budget and parsed again
+        /// for their vertices; its components were parsed for m_Enabled and again for their fields.
+        /// </summary>
+        public object Head(string key)
+        {
+            if (Strings == null) return Unity360.Engine.Tree.Get(tree, key);
+            byte[] buf;
+            int at, end;
+            if (Data != null) { buf = Data; at = Offset; end = Offset + Length; }
+            else if (again != null) { buf = again; at = 0; end = again.Length; }
+            else
+            {
+                int n = Math.Min(Length, firstBuf.Length);
+                if (HoleLen > 0 && HoleAt - Offset < n) n = (int)(HoleAt - Offset);
+                if (n < 9 || File == null) return Unity360.Engine.Tree.Get(Tree, key);
+                File.ReadAt(Offset, firstBuf, 0, n);
+                FirstDriveReads++;
+                buf = firstBuf; at = 0; end = n;
+            }
+            if (end - at >= 5 && buf[at] == 9)
+            {
+                uint count = ChobFile.U32At(buf, at + 1);
+                int p = at + 5;
+                uint i = 0;
+                for (; i < count && p + 4 <= end; i++)
+                {
+                    uint k = ChobFile.U32At(buf, p);
+                    p += 4;
+                    if (k < (uint)Strings.Length && Strings[k] == key)
+                    {
+                        if (PlainAt(buf, p, end, out var v)) { FirstReads++; return v; }
+                        break;
+                    }
+                    p = SkipTo(buf, p, end, 0);
+                    if (p < 0) break;
+                }
+                if (i == count && p >= 0) { FirstReads++; return null; }   // the whole object read: no such field
+            }
+            return Unity360.Engine.Tree.Get(Tree, key);
+        }
+
+        /// <summary>A plain value (no list, map or bytes) at p, when it lies before end.</summary>
+        static bool PlainAt(byte[] d, int p, int end, out object v)
+        {
+            v = null;
+            if (p >= end) return false;
+            switch (d[p++])
+            {
+                case 0: return true;
+                case 1: v = false; return true;
+                case 2: v = true; return true;
+                case 3:
+                    {
+                        ulong z = 0; int shift = 0; byte b;
+                        do { if (p >= end || shift > 63) return false; b = d[p++]; z |= (ulong)(b & 0x7F) << shift; shift += 7; } while ((b & 0x80) != 0);
+                        v = (long)(z >> 1) ^ -(long)(z & 1);
+                        return true;
+                    }
+                case 4: if (p + 4 > end) return false; v = BitConverter.Int32BitsToSingle((int)ChobFile.U32At(d, p)); return true;
+                case 5: if (p + 8 > end) return false; v = BitConverter.Int64BitsToDouble((long)(ChobFile.U32At(d, p) | (ulong)ChobFile.U32At(d, p + 4) << 32)); return true;
+                case 6:
+                    {
+                        if (p + 4 > end) return false;
+                        long len = ChobFile.U32At(d, p);
+                        if (p + 4 + len > end) return false;
+                        v = Encoding.UTF8.GetString(d, p + 4, (int)len);
+                        return true;
+                    }
+                case 10:
+                    if (p + 12 > end) return false;
+                    v = new PPtr((int)ChobFile.U32At(d, p), (long)(ChobFile.U32At(d, p + 4) | (ulong)ChobFile.U32At(d, p + 8) << 32));
+                    return true;
+            }
+            return false;
+        }
+
+        /// <summary>Where the value at p ends, or -1 when it runs past end.</summary>
+        static int SkipTo(byte[] d, int p, int end, int depth)
+        {
+            if (p >= end || depth > 16) return -1;
+            switch (d[p++])
+            {
+                case 0: case 1: case 2: return p;
+                case 3: while (p < end && (d[p] & 0x80) != 0) p++; return p < end ? p + 1 : -1;
+                case 4: return p + 4 <= end ? p + 4 : -1;
+                case 5: return p + 8 <= end ? p + 8 : -1;
+                case 6: case 7: { if (p + 4 > end) return -1; long q = p + 4L + ChobFile.U32At(d, p); return q <= end ? (int)q : -1; }
+                case 8:
+                    {
+                        if (p + 4 > end) return -1;
+                        uint n = ChobFile.U32At(d, p); p += 4;
+                        for (uint j = 0; j < n; j++) { p = SkipTo(d, p, end, depth + 1); if (p < 0) return -1; }
+                        return p;
+                    }
+                case 9:
+                    {
+                        if (p + 4 > end) return -1;
+                        uint n = ChobFile.U32At(d, p); p += 4;
+                        for (uint j = 0; j < n; j++) { if (p + 4 > end) return -1; p = SkipTo(d, p + 4, end, depth + 1); if (p < 0) return -1; }
+                        return p;
+                    }
+                case 10: return p + 12 <= end ? p + 12 : -1;
+            }
+            return -1;
+        }
 
         /// <summary>The parsed tree if there is one (nothing is parsed by asking).</summary>
         internal object Parsed => Strings == null ? tree : null;
@@ -242,6 +370,8 @@ namespace Unity360.Engine
             {
                 case Dictionary<string, object> m:
                     { long s = 80 + m.Count * 40L; foreach (var x in m.Values) s += Size(x); return s; }
+                case ChobMap cm:
+                    { long s = 40 + cm.Count * 8L; foreach (var x in cm.Values) s += Size(x); return s; }
                 case List<object> l:
                     { long s = 40 + l.Capacity * 8L; foreach (var x in l) s += Size(x); return s; }
                 case byte[] b: return 24 + b.Length;
@@ -265,6 +395,8 @@ namespace Unity360.Engine
         public string SourcePath;
         public readonly Dictionary<long, ChobObject> Objects = new Dictionary<long, ChobObject>();
         public readonly List<ChobObject> Ordered = new List<ChobObject>();
+        /// <summary>The key lists of the maps parsed from this file, by the hash of their key indices (ChobMap's shared keys).</summary>
+        internal readonly Dictionary<ulong, (uint[] idx, string[] keys)> Shapes = new Dictionary<ulong, (uint[], string[])>();
 
         public static long LoadedBytes; public static int LoadedFiles;
         /// <summary>Objects read from the drive one at a time, and their bytes.</summary>
@@ -301,17 +433,46 @@ namespace Unity360.Engine
                 if (open[0] != this) { open.Remove(this); open.Insert(0, this); }
                 return stream;
             }
-            stream = new FileStream(SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1);
-            length = stream.Length;
+            Adopt(new FileStream(SourcePath, FileMode.Open, FileAccess.Read, FileShare.Read, 1));
+            return stream;
+        }
+
+        /// <summary>
+        /// Files kept open at once (the most recently read). Each open of a file on the console's USB drive takes
+        /// ~110 ms: with four kept, the boot and the room's load opened the converted files 30 times.
+        /// </summary>
+        const int MaxOpen = 12;
+
+        void Adopt(FileStream s)
+        {
+            stream = s;
+            length = s.Length;
             open.Insert(0, this);
-            if (open.Count > 4)
+            if (open.Count > MaxOpen)
             {
-                var f = open[4];
-                open.RemoveAt(4);
+                var f = open[MaxOpen];
+                open.RemoveAt(MaxOpen);
                 f.stream.Dispose();
                 f.stream = null;
             }
-            return stream;
+        }
+
+        // AssetUnload's pass: the open streams set aside by file while the files are held weakly (a stream doesn't
+        // hold its file), and given back to the files that stayed.
+        static readonly Dictionary<string, FileStream> parked = new Dictionary<string, FileStream>();
+
+        /// <summary>After AssetUnload's collection: the streams of the files still loaded go back to them, the rest close.</summary>
+        internal static void Reattach(IEnumerable<ChobFile> live)
+        {
+            foreach (var f in live)
+                if (f != null && f.SourcePath != null && f.stream == null && open.Count < MaxOpen && parked.Remove(f.SourcePath, out var st))
+                {
+                    f.stream = st;
+                    f.length = st.Length;
+                    open.Add(f);
+                }
+            foreach (var st in parked.Values) st.Dispose();
+            parked.Clear();
         }
 
         /// <summary>count bytes of the file from off into dst at at (through the blocks; long runs straight).</summary>
@@ -340,7 +501,13 @@ namespace Unity360.Engine
         {
             blocks.Clear();
             lru.Clear();
-            foreach (var f in open) { f.stream?.Dispose(); f.stream = null; }
+            foreach (var f in open)
+            {
+                if (f.stream == null) continue;
+                if (f.SourcePath != null && !parked.ContainsKey(f.SourcePath)) parked[f.SourcePath] = f.stream;
+                else f.stream.Dispose();
+                f.stream = null;
+            }
             open.Clear();
         }
 
@@ -414,6 +581,7 @@ namespace Unity360.Engine
                 {
                     t1 = t0;
                     FromIndex(f, index, 0, n, strings, path, null);
+                    f.Adopt(sc.Take());   // its objects are read from this file: the open stays (an open is ~110 ms on the console)
                 }
                 else
                 {
@@ -457,7 +625,7 @@ namespace Unity360.Engine
             return f;
         }
 
-        static uint U32At(byte[] b, int p) => (uint)(b[p] | b[p + 1] << 8 | b[p + 2] << 16 | b[p + 3] << 24);
+        internal static uint U32At(byte[] b, int p) => (uint)(b[p] | b[p + 1] << 8 | b[p + 2] << 16 | b[p + 3] << 24);
 
         /// <summary>
         /// The converter's object index ('CHIX' at the end: tools/convert_objects.py): true and its
@@ -506,6 +674,9 @@ namespace Unity360.Engine
         sealed class Scan : IDisposable
         {
             readonly FileStream fs;
+            bool taken;
+            /// <summary>The open file, kept by the caller (Dispose leaves it open).</summary>
+            public FileStream Take() { taken = true; return fs; }
             readonly byte[] b = new byte[64 * 1024];
             int n, i;
             long at;   // file offset of b[0]
@@ -598,12 +769,12 @@ namespace Unity360.Engine
                 }
                 throw new InvalidDataException("bad CHOB value tag " + tag + " at " + (Pos - 1));
             }
-            public void Dispose() => fs.Dispose();
+            public void Dispose() { if (!taken) fs.Dispose(); }
         }
 
         internal sealed class Reader
         {
-            readonly byte[] d; int p;
+            byte[] d; int p;
             public string[] Strings;
             public Reader(byte[] data) { d = data; }
             public Reader(byte[] data, int pos, string[] strings) { d = data; p = pos; Strings = strings; }
@@ -614,6 +785,52 @@ namespace Unity360.Engine
             long FileAt(int pos) => BlobBase + pos + (HoleAt >= 0 && pos >= HoleAt ? HoleLen : 0);
             bool lazyKey;   // the value being read is a font's m_FontData
             public int Pos => p;
+            /// <summary>The file's map shapes (null: every map gets its own key list).</summary>
+            public Dictionary<ulong, (uint[] idx, string[] keys)> Shapes;
+            // The keys of the maps being read (a map's values may be maps): its key indices, then its key list. Shared by
+            // every parse (parses don't nest; a stack all the same).
+            static uint[] keyIdx = new uint[256];
+            static int keyTop;
+
+            // The parses' reader, set up again for each (a reader and its key stack per parse were 12 MB of a run's garbage).
+            static Reader shared;
+            bool busy;
+
+            /// <summary>A reader of the object at pos in data, the shared one when it isn't in use (Done gives it back).</summary>
+            public static Reader For(byte[] data, int pos, string[] strings, string blobPath, long blobBase, int holeAt, int holeLen, long holeFile,
+                Dictionary<ulong, (uint[] idx, string[] keys)> shapes)
+            {
+                var r = shared != null && !shared.busy ? shared : new Reader(data, pos, strings);
+                if (shared == null) shared = r;
+                if (r == shared) keyTop = 0;   // a parse that threw left its keys behind
+                r.d = data; r.p = pos; r.Strings = strings; r.BlobPath = blobPath; r.BlobBase = blobBase;
+                r.HoleAt = holeAt; r.HoleLen = holeLen; r.HoleFile = holeFile; r.Shapes = shapes; r.lazyKey = false;
+                r.busy = true;
+                return r;
+            }
+
+            /// <summary>The parse is over: the reader lets go of its buffer and can be used again.</summary>
+            public void Done() { busy = false; d = null; Shapes = null; Strings = null; }
+
+            static readonly object False = false, True = true;
+
+            /// <summary>The key list of the map whose key indices are keyIdx[at, at + n): shared with the file's earlier maps of that shape.</summary>
+            string[] ShapeOf(int at, int n, ulong h)
+            {
+                if (n == 0) return ChobMap.NoKeys;
+                if (Shapes != null && Shapes.TryGetValue(h, out var sh) && sh.idx.Length == n)
+                {
+                    int i = 0;
+                    while (i < n && sh.idx[i] == keyIdx[at + i]) i++;
+                    if (i == n) return sh.keys;
+                }
+                var keys = new string[n];
+                var idx = new uint[n];
+                // interned: the code's literal keys find them by reference
+                for (int i = 0; i < n; i++) { idx[i] = keyIdx[at + i]; keys[i] = string.Intern(Strings[idx[i]]); }
+                if (Shapes != null && !Shapes.ContainsKey(h)) Shapes[h] = (idx, keys);
+                return keys;
+            }
 
             /// <summary>Step over one value without building it.</summary>
             public void Skip()
@@ -648,8 +865,8 @@ namespace Unity360.Engine
                 switch (tag)
                 {
                     case 0: return null;
-                    case 1: return false;
-                    case 2: return true;
+                    case 1: return False;
+                    case 2: return True;
                     case 3:
                         {
                             ulong z = 0; int shift = 0; byte b;
@@ -748,21 +965,54 @@ namespace Unity360.Engine
                         }
                     case 9:
                         {
+                            // A ChobMap: its values, and its keys shared with the file's maps of the same shape (a
+                            // Dictionary per map was half of a scene build's allocations: buckets, entries, hashing).
                             int n = (int)U32();
-                            var m = new Dictionary<string, object>(n, StringComparer.Ordinal);
+                            var vals = n == 0 ? ChobMap.NoValues : new object[n];
+                            if (keyTop + n > keyIdx.Length) Array.Resize(ref keyIdx, Math.Max(keyIdx.Length * 2, keyTop + n));
+                            int at = keyTop;
+                            keyTop += n;
+                            ulong h = 14695981039346656037UL ^ (ulong)n;
                             for (int i = 0; i < n; i++)
                             {
-                                var k = Strings[U32()];
-                                lazyKey = k == "m_FontData";
-                                m[k] = Value();
+                                uint ki = U32();
+                                keyIdx[at + i] = ki;
+                                h = (h ^ ki) * 1099511628211UL;
+                                lazyKey = Strings[ki] == "m_FontData";
+                                vals[i] = Value();
                                 lazyKey = false;
                             }
-                            return m;
+                            var keys = ShapeOf(at, n, h);
+                            keyTop = at;
+                            return new ChobMap(keys, vals);
                         }
                     case 10: { int f = I32(); long pid = I64(); return new PPtr(f, pid); }
                 }
                 throw new InvalidDataException("bad CHOB value tag " + tag + " at " + (p - 1));
             }
+        }
+    }
+
+    /// <summary>
+    /// A parsed map (CHOB tag 9): its keys, shared by the maps of the same shape a file's parses made, and its values.
+    /// Read through Tree.Get/TryGet; a key looked up twice in a map finds its last value, as the Dictionary it replaced.
+    /// </summary>
+    public sealed class ChobMap
+    {
+        public static readonly string[] NoKeys = new string[0];
+        public static readonly object[] NoValues = new object[0];
+        public readonly string[] Keys;
+        public readonly object[] Values;
+        public ChobMap(string[] keys, object[] values) { Keys = keys; Values = values; }
+        public int Count => Keys.Length;
+
+        public bool TryGetValue(string key, out object value)
+        {
+            var k = Keys;
+            for (int i = k.Length - 1; i >= 0; i--)
+                if (string.Equals(k[i], key)) { value = Values[i]; return true; }
+            value = null;
+            return false;
         }
     }
 
@@ -814,7 +1064,16 @@ namespace Unity360.Engine
     /// <summary>Helpers for reading value trees.</summary>
     public static class Tree
     {
-        public static object Get(object t, string key) => t is Dictionary<string, object> m && m.TryGetValue(key, out var v) ? v : null;
+        public static object Get(object t, string key) => TryGet(t, key, out var v) ? v : null;
+
+        /// <summary>Whether map t has key (a parsed ChobMap, or a Dictionary set at run time), and its value.</summary>
+        public static bool TryGet(object t, string key, out object v)
+        {
+            if (t is ChobMap cm) return cm.TryGetValue(key, out v);
+            if (t is Dictionary<string, object> m) return m.TryGetValue(key, out v);
+            v = null;
+            return false;
+        }
         public static long Int(object t, string key, long def = 0) => Get(t, key) is long l ? l : Get(t, key) is bool b ? (b ? 1 : 0) : def;
         public static float Float(object t, string key, float def = 0) => Get(t, key) switch { float f => f, double d => (float)d, long l => l, _ => def };
         public static bool Bool(object t, string key, bool def = false) => Get(t, key) switch { bool b => b, long l => l != 0, _ => def };

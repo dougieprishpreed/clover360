@@ -246,14 +246,71 @@ clover icon after the numbers; the slot screen is dark with a 5 x 3 grid; the 3D
   against ~2.4 ms; 567 fps against 418 over a 4,800-frame run; linear memory 142 MB against 159. CHECK3D: 414M vertices,
   clip 8e-5 of w, colour 0.002; tools/sim_mesh.py (reference updated for the linear light) 1500 cases, 0 bad.
 
+## Load times (2026-11-20, before rp06; work/rp06pre)
+
+Asked after rp05's build: work on the loads before the next test. Measured on host_native (the console C on PC; console
+~15-20x slower) and the JIT player (dotnet-trace: sampled CPU, gc-verbose + cuphead360/work/t53/allocprof).
+
+- Room (03GameScene) load before: 51 MB of sharedassets2 objects parsed (27 MB ParticleSystems the engine never
+  uses, 19 MB meshes parsed for their name then again for their vertices), 3,115 32 KB block reads (97 MB) for them,
+  369 MB allocated, GC 495 ms of the 1,368 ms load frame (console: build 17.3 s, GC 6.4 s, reads ~9 s).
+- ChobObject.Head(key): a plain top-level field (m_Name, m_GameObject, m_Enabled, m_Script) from the object's first
+  256 bytes (bounded walk, no parse; falls back to the tree). AssetDb names assets, finds components' GameObjects,
+  script classes and m_Enabled with it. SceneBuild.Enabled: a class without m_Enabled (ParticleSystem) is learned
+  from its first object and never parsed again. RectTransform layout read in FinishHierarchy's pass (not again in
+  ApplyFields: the tree budget had let 551 go).
+- FieldDecoder: a Plan per type (kind, element/underlying plans, field plans, constructor), primitive arrays filled
+  without boxing, shared boxes for small ints/0f/1f/bools. U360_TRACE_FIELDS=1 (JIT): every decoded field; 852k lines
+  identical before/after.
+- ChobMap replaces Dictionary<string, object> for parsed maps (keys shared per shape per file, interned; last key
+  wins as before). Read only through Tree.Get/TryGet/helpers (398 uses). Reader reused (Reader.For/Done), key stack
+  static, object bytes read into a 256 KB scratch unless kept as `again`. Checks: two room previews and the frame
+  700/1250 capture byte-identical.
+- Files: the Scan's stream is kept as the file's stream (an open is ~110 ms on the console USB), 12 files open (was
+  4), streams parked across AssetUnload's weak pass and given back to the files that stay (ChobFile.Reattach).
+- Boot: PPv2's RuntimeUtilities.GetAllAssemblyTypes scoped (patcher ScopedReplacements -> Platform.PostProcessAssemblies:
+  Assembly-CSharp* + Unity.Postprocessing.Runtime, 11 = 11 effect classes); RuntimeInit misses no longer go through
+  Find.TypeByName's every-type scan (8 misses each boot); Serialization.Fields names each class once; Objects.Census
+  counts by Type; message index (patcher GenerateMessageIndex: __U360Messages.Types()/Names() per assembly, 560
+  classes; MessageSet.Find asks reflection only for declared names; U360_CHECK_MESSAGES=1 compares: 0 of 3,000 differ).
+- Outline.SmoothNormals (Quick Outline, LINQ GroupBy) -> Platform.SmoothNormals (patcher BodyReplacements);
+  U360_CHECK_SMOOTH=1: 170 meshes identical. MeshData.FromAsset reads each channel's layout once.
+- EnumNames cache without a lock (5% of a room frame in host_native samples: thread-static lookups).
+- New log lines: SCENE <name> costs (allocated, trees parsed, collections, object/block/first-field reads) and
+  BOOT ms (set-up, self-check, asset index, runtime inits, pads, first scene, after-scene inits).
+- Tried, no gain: tree budget 1/2/8 MB (4 stays), gen0 2/4 MB (1 MB stays: more gen1/gen2).
+- Test artifact: JIT runs write the game's save to work/SaveData; a run past frame ~987 changes it (24 fewer objects
+  spawned after). Compare runs from the same save.
+- host_native sampling of the boot: U360_START_DELAY_MS=3000 makes host_native wait (prints "[host] waiting");
+  `sample_native.py --leave-waiter --after "waiting 3000 ms" --delay 2.6 --pick 0.1` follows the guest thread
+  (--leave-waiter moves off the main thread once it waits in srt_thread_join). Pool several runs (--save-stacks).
+- Results (host_native, same press_a run): room load frame 1,368 -> 580 ms (build 808 -> 237, first submit 172 -> 31);
+  the build's allocations ~290 -> 42 MB; block reads 3,115 -> 438; file opens through the room 53 -> 31; loading
+  scene built 304 -> 175 ms, activated 153 -> 108. 2,400-frame check: 3 exceptions (PSXEffects' update check, as
+  before), 0 bad lists, linear memory 142 MB. JIT spin check (U360_DEBUG_GAMBLE=1100): same draws and exceptions.
+- What's left in the room load (host_native samples): GC ~45% of the build and ~58% of RunStarts (survivors copied;
+  GameplayMaster.Start instantiates the powerups, whose Outline.Awake decodes their meshes), FieldDecoder/prefab
+  building, the unload pass's full collection. Boot's first scene: FieldDecoder of the loading scene's data (Rewired's
+  169 joystick maps, the CJK/Cyrillic fallback fonts, I2 languages 930 KB), Rewired init (Delegate.Method reverse
+  lookups), GC ~39%. The console's ~5 s before the first scene was RuntimeInit's 8 every-type scans (fixed).
+
 ## Next (after the user's first console run)
 
 1. Console checks of rp06: the room's light (no dark pulse; a gentle flicker), point-sampled textures, the slot screen
    (dark, 5 x 3, its top screen's text changing), HUD coin/clover icons, the bet menu's icons, frame rate and GC hitches.
-2. Loads: the room's 370 MB of allocations (ChobObject trees) and USB block re-reads (8 MB cache, 32 KB blocks); boot
-   (14 s on the console, <1 s on PC: sample on the console or with a slowed PC run).
-3. Frame: TMP rebuilds from CrtTextEffect's alpha (full GenerateTextMesh a text a frame), the remaining Scene3D/Draw3D
+2. Loads in the rp06 log: the BOOT ms line and SCENE ... costs lines (boot was ~14 s, room ~27 s on rp05). Next cuts:
+   GC during builds (survivor copies), Rewired's data and init at boot, the unload pass's full collection, the
+   converter laying sharedassets2's objects out in first-read order (438 block reads for 6 MB of objects).
+3. Late game, CloverPlusPlus's approach (the user asked 2026-11-20 to consider it now; its page read that day) as
+   native patcher body replacements, not Harmony: ClassExtensions.ToStringSmart(BigInteger) (66 call sites; vanilla
+   BigInteger.ToString("E4") above 10^12, a 10-30 s freeze at 10^1000+ on PC Mono) in O(1) from the top bits and the
+   bit length, checked string-for-string against ToString("E4"); GameplayData's per-frame spin-cost division
+   (SpinCostMax_Get / GetHypotehticalMaxSpinsBuyable) cached; then the bug fixes (ticket saturation at long.MaxValue,
+   camera step clamp at high transition speeds, capsule-shop restock loop bound) if the user wants them before phase
+   G. Already covered here: Twitch never polls (its native SDK fails at creation), Physics3D shares same-frame rays
+   (the menu raycasts), this game version's save XOR uses a StringBuilder.
+4. Frame: TMP rebuilds from CrtTextEffect's alpha (full GenerateTextMesh a text a frame), the remaining Scene3D/Draw3D
    cost, a render thread for the Vulkan record/submit/present (~6.6 ms of the console's game thread).
-4. Gaps: PSXEffects colour depth + dither, PPv2 ambient occlusion/bloom/chromatic aberration, particles, LineRenderer,
+5. Gaps: PSXEffects colour depth + dither, PPv2 ambient occlusion/bloom/chromatic aberration, particles, LineRenderer,
    the Outline effect (yellow outline on hovered objects), shadows, video frames.
-5. Phase G (PLAN.md): the user's three mods, once the base game plays well.
+6. Phase G (PLAN.md): the user's three mods, once the base game plays well.

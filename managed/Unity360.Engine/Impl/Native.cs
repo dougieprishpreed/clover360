@@ -304,21 +304,24 @@ namespace Unity360.Engine
         /// <summary>Live objects by kind (loaded assets, scene objects) and type, the most numerous first.</summary>
         public static string Census(int top)
         {
-            var count = new Dictionary<string, int>();
+            // Counted by type, named only for the lines printed: a name per object (a string built, and the type's
+            // name decoded from NativeAOT's metadata each time) for the room's 45,000 objects after every load.
+            var count = new Dictionary<(bool, Type), int>();
             int assets = 0, scene = 0;
             for (int i = 1; i < table.Count; i++)
             {
                 var r = table[i];
                 if (r == null) continue;
                 if (r.Persistent) assets++; else scene++;
-                string key = (r.Persistent ? "asset " : "") + (r.Managed?.GetType().Name ?? r.GetType().Name);
+                var key = (r.Persistent, r.Managed?.GetType() ?? r.GetType());
                 count.TryGetValue(key, out int n);
                 count[key] = n + 1;
             }
-            var list = new List<KeyValuePair<string, int>>(count);
+            var list = new List<KeyValuePair<(bool, Type), int>>(count);
             list.Sort((x, y) => y.Value.CompareTo(x.Value));
             var sb = new System.Text.StringBuilder($"OBJECTS {assets} assets, {scene} scene/run-time:");
-            for (int i = 0; i < list.Count && i < top; i++) sb.Append(i == 0 ? " " : ", ").Append(list[i].Key).Append(' ').Append(list[i].Value);
+            for (int i = 0; i < list.Count && i < top; i++)
+                sb.Append(i == 0 ? " " : ", ").Append(list[i].Key.Item1 ? "asset " : "").Append(list[i].Key.Item2.Name).Append(' ').Append(list[i].Value);
             return sb.ToString();
         }
     }

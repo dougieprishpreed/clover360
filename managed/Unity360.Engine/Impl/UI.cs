@@ -376,12 +376,23 @@ namespace Unity360.Engine
             var start = new int[streams];
             for (int s = 1; s < streams; s++) start[s] = (start[s - 1] + stride[s - 1] * count + 15) & ~15;
             var md = new MeshData { Vertices = new Vector3[count] };
+            // Each channel's stream, format, offset and dimension, read from its tree once (Comp looked them up for
+            // every component of every vertex: most of a mesh's decode).
+            int nch = channels.Count;
+            var chStream = new int[nch]; var chFmt = new int[nch]; var chOff = new int[nch]; var chDim = new int[nch];
+            for (int i = 0; i < nch; i++)
+            {
+                var c = channels[i];
+                chStream[i] = (int)Tree.Int(c, "stream");
+                chFmt[i] = Math.Min(11, (int)Tree.Int(c, "format"));
+                chOff[i] = (int)Tree.Int(c, "offset");
+                chDim[i] = (int)(Tree.Int(c, "dimension") & 0xF);
+            }
             // (channel, float components wanted): 0 position, 2 colour, 3 the first uvs
             float Comp(int ch, int v, int k)
             {
-                var c = channels[ch];
-                int s = (int)Tree.Int(c, "stream"), fmt = Math.Min(11, (int)Tree.Int(c, "format"));
-                int at = start[s] + v * stride[s] + (int)Tree.Int(c, "offset") + k * formatSize[fmt];
+                int s = chStream[ch], fmt = chFmt[ch];
+                int at = start[s] + v * stride[s] + chOff[ch] + k * formatSize[fmt];
                 if (at + formatSize[fmt] > data.Length) return 0f;
                 switch (fmt)
                 {
@@ -399,7 +410,7 @@ namespace Unity360.Engine
                     default: return BitConverter.ToInt32(data, at);
                 }
             }
-            int Dim(int ch) => ch < channels.Count ? (int)(Tree.Int(channels[ch], "dimension") & 0xF) : 0;
+            int Dim(int ch) => ch < nch ? chDim[ch] : 0;
             int pd = Dim(ChPosition);
             for (int v = 0; v < count; v++)
                 md.Vertices[v] = new Vector3(pd > 0 ? Comp(ChPosition, v, 0) : 0, pd > 1 ? Comp(ChPosition, v, 1) : 0, pd > 2 ? Comp(ChPosition, v, 2) : 0);

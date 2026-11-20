@@ -224,6 +224,7 @@ namespace Unity360.Engine
                 if (w.Target is ChobFile f) files[key] = f;
                 else gone++;
             }
+            ChobFile.Reattach(files.Values);
             ChobObject.RecountAgain(files.Values);
             return gone;
         }
@@ -284,7 +285,7 @@ namespace Unity360.Engine
                     }
                 case "MonoBehaviour":
                     {
-                        var goPtr = Tree.Ptr(co.Tree, "m_GameObject");
+                        var goPtr = co.Head("m_GameObject") is PPtr gp ? gp : default;
                         if (!goPtr.IsNull)
                         {
                             // A prefab component: build its hierarchy.
@@ -314,7 +315,7 @@ namespace Unity360.Engine
                     {
                         if (IsComponentClass(co.Type))
                         {
-                            var goObj = Lookup(co.File, Tree.Ptr(co.Tree, "m_GameObject"));
+                            var goObj = Lookup(co.File, co.Head("m_GameObject") is PPtr gp ? gp : default);
                             if (goObj != null) BuildAsset(goObj);
                             return built.TryGetValue((co.File, co.PathId), out var c) ? c : null;
                         }
@@ -325,7 +326,8 @@ namespace Unity360.Engine
                             return null;
                         }
                         var managed = Lifecycle.NewManaged(type);
-                        Objects.Register(managed, new NAsset { Source = co }, Tree.Str(co.Tree, "m_Name"), persistent: true);
+                        // Named from its first bytes: its tree is parsed when its data is asked for (a mesh's vertices).
+                        Objects.Register(managed, new NAsset { Source = co }, co.Head("m_Name") as string ?? "", persistent: true);
                         built[(co.File, co.PathId)] = managed;
                         Assets.OnBuilt?.Invoke(managed, co);
                         // Unity binds a sprite to its atlas when the sprite loads (or asks for a late-bound one).
@@ -400,7 +402,7 @@ namespace Unity360.Engine
         /// <summary>The managed class of a MonoBehaviour object, from its MonoScript.</summary>
         public static Type ScriptType(ChobObject mb)
         {
-            var sp = Tree.Ptr(mb.Tree, "m_Script");
+            var sp = mb.Head("m_Script") is PPtr hp ? hp : default;
             var script = Lookup(mb.File, sp);
             if (script == null) { Problem("MonoBehaviour without a MonoScript: " + mb.File.Name + " " + mb.PathId); return null; }
             if (scriptTypes.TryGetValue((script.File, script.PathId), out var t)) return t;
@@ -562,7 +564,7 @@ namespace Unity360.Engine
                 var mb = (MonoBehaviour)Lifecycle.NewManaged(type);
                 var b = Behaviours.Attach(mb, go);
                 b.Persistent = true;
-                b.Enabled = Tree.Bool(co.Tree, "m_Enabled", true);
+                b.Enabled = co.Head("m_Enabled") switch { bool hb => hb, long hl => hl != 0, _ => true };
                 return b;
             }
             var t = AssetDb.UnityType(co.Type);
@@ -574,11 +576,30 @@ namespace Unity360.Engine
             var managed = (Component)Lifecycle.NewManaged(t);
             var rec = Engine.Objects.Register(managed, Builtins.Create(t), go.Name, persistent: true);
             rec.GameObject = go;
-            rec.Enabled = Tree.Bool(co.Tree, "m_Enabled", true);
+            rec.Enabled = Enabled(co);
             rec.Data = co;
             go.Components.Add(rec);
             go.ComponentsVersion++;
             return rec;
+        }
+
+        // Whether a class serializes m_Enabled, from its first object parsed (Behaviours, Renderers and Colliders do;
+        // a ParticleSystem doesn't): the room's 1,471 particle systems (27 MB, nothing the engine draws yet) were
+        // parsed whole for a field they don't have.
+        static readonly Dictionary<string, bool> hasEnabled = new Dictionary<string, bool>();
+
+        static bool Enabled(ChobObject co)
+        {
+            if (hasEnabled.TryGetValue(co.Type, out bool has))
+            {
+                if (!has) return true;
+                return co.Head("m_Enabled") switch { bool hb => hb, long hl => hl != 0, _ => true };
+            }
+            var t = co.Tree;
+            if (t == null) return true;
+            bool found = Tree.TryGet(t, "m_Enabled", out var v);
+            hasEnabled[co.Type] = found;
+            return !found ? true : v switch { bool b => b, long l => l != 0, _ => true };
         }
 
         void Finish()
@@ -590,7 +611,9 @@ namespace Unity360.Engine
         /// <summary>The transforms' places and parents, the scene's roots, RectTransforms' anchors.</summary>
         internal void FinishHierarchy()
         {
-            // Hierarchy.
+            // Hierarchy. A RectTransform's layout fields are read in the same pass, from the same parse (a pass of
+            // their own read the room's 551 again: the tree budget had let them go).
+            var rects = new List<NRectTransform>();
             foreach (var (rec, co) in Components)
             {
                 if (!(rec is NTransform t)) continue;
@@ -604,13 +627,11 @@ namespace Unity360.Engine
                         child.Parent = t;
                         t.Children.Add(child);
                     }
+                if (t is NRectTransform rt0) { rt0.Load(co, this); rects.Add(rt0); }
             }
             foreach (var go in GameObjects)
                 if (go.Transform.Parent == null && !IsAsset) Scenes.AddRoot(go);
-            // Fields: scripts by Unity's rules, built-ins by their modules.
             // RectTransforms: localPosition follows the saved anchoredPosition, parents first.
-            var rects = new List<NRectTransform>();
-            foreach (var (rec, co) in Components) if (rec is NRectTransform rt0) { rt0.Load(co, this); rects.Add(rt0); }
             int Depth(NTransform t) { int d = 0; for (var p = t.Parent; p != null; p = p.Parent) d++; return d; }
             rects.Sort((x, y) => Depth(x).CompareTo(Depth(y)));
             foreach (var rt in rects) rt.AnchoredPosition = rt.SerializedAnchored;
@@ -621,7 +642,7 @@ namespace Unity360.Engine
         {
             var (rec, co) = Components[i];
             if (rec is NBehaviour) FieldDecoder.Apply(rec.Managed, co, this);
-            else Builtins.OnLoaded(rec, co, this);
+            else if (!(rec is NRectTransform)) Builtins.OnLoaded(rec, co, this);   // RectTransforms: FinishHierarchy's
         }
 
         public UObject Resolve(PPtr p) => AssetDb.Resolve(File, p, this);

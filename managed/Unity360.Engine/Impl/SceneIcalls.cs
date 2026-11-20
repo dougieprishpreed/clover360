@@ -397,6 +397,7 @@ namespace Unity360.Engine
             string path = AssetDb.BuildScenes[index];
             string name = System.IO.Path.GetFileNameWithoutExtension(path);
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp(), files0 = ChobFile.LoadedFiles, bytes0 = ChobFile.LoadedBytes;
+            var c0 = LoadCounts.Now();
             ControllerData.NewLoad();
             var file = AssetDb.File("level" + index);
             if (file == null) { Log.Line("SCENE level" + index + " (" + name + ") is not converted"); return; }
@@ -414,14 +415,17 @@ namespace Unity360.Engine
                 + (traceMem ? $"; heap {GC.GetTotalMemory(true) >> 20} MB, files read {ChobFile.LoadedFiles} ({ChobFile.LoadedBytes >> 20} MB), live objects {Objects.LiveCount}" : ""));
             if (traceMem) Log.Line(ChobObject.Census(AssetDb.LoadedFiles) + $"; trees dropped {ChobObject.TreesDropped}, parsed again {ChobObject.TreesReparsed}");
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            var c1 = LoadCounts.Now();
             long calls0 = Clone.Calls, copied0 = Clone.Copied, tree0 = Clone.TreeTicks, fields0 = Clone.FieldTicks;
             long bind0 = Behaviours.BindTicks, objs0 = Behaviours.BoundObjects, thunks0 = Behaviours.BoundThunks;
             build.Activate();
             if (!additive) AssetUnload.SceneActivated(name);
             if (Timing)
             {
+                var c2 = LoadCounts.Now();
                 Log.Line($"SCENE {name}: built in {Ms(t0, t1)} ms ({ChobFile.LoadedFiles - files0} files read, {(ChobFile.LoadedBytes - bytes0) >> 20} MB), "
                     + $"activated in {Ms(t1, System.Diagnostics.Stopwatch.GetTimestamp())} ms ({Instantiated(calls0, copied0, tree0, fields0, bind0, objs0, thunks0)})");
+                Log.Line($"SCENE {name} costs: build {c1.Minus(c0)}; activation {c2.Minus(c1)}");
                 MemoryLine();
             }
             AfterLoad(scene, index, additive);
@@ -447,6 +451,27 @@ namespace Unity360.Engine
         }
 
         static long Ms(long a, long b) => (b - a) * 1000 / System.Diagnostics.Stopwatch.Frequency;
+
+        /// <summary>A load's reads, parses, allocations and collections (the SCENE costs line).</summary>
+        struct LoadCounts
+        {
+            long alloc, objBytes, parsed;
+            int objReads, blocks, firsts, firstDrive, reparsed, gc0, gc1, gc2;
+            public static LoadCounts Now() => new LoadCounts
+            {
+                alloc = AllocatedBytes(), parsed = ChobObject.ParseAllocated, objBytes = ChobFile.ObjectBytes, objReads = ChobFile.ObjectReads, blocks = ChobFile.BlockReads,
+                firsts = ChobObject.FirstReads, firstDrive = ChobObject.FirstDriveReads, reparsed = ChobObject.TreesReparsed,
+                gc0 = GC.CollectionCount(0), gc1 = GC.CollectionCount(1), gc2 = GC.CollectionCount(2),
+            };
+            static long AllocatedBytes()
+            {
+                try { return GC.GetTotalAllocatedBytes(false); } catch (Exception) { return 0; }
+            }
+            public string Minus(LoadCounts a) =>
+                $"allocated {(alloc - a.alloc) >> 20} MB (trees parsed {(parsed - a.parsed) >> 20} MB), collections {gc0 - a.gc0}/{gc1 - a.gc1}/{gc2 - a.gc2}; objects read {objReads - a.objReads} "
+                + $"({(objBytes - a.objBytes) >> 10} KB, {reparsed - a.reparsed} parsed again) in {blocks - a.blocks} block reads; "
+                + $"first fields read alone {firsts - a.firsts} ({firstDrive - a.firstDrive} from the drive)";
+        }
 
         /// <summary>What an activation instantiated since the counters were read (the scene timing lines).</summary>
         static string Instantiated(long calls0, long copied0, long tree0, long fields0, long bind0, long objs0, long thunks0) =>

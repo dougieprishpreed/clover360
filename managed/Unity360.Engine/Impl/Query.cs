@@ -373,8 +373,12 @@ namespace Unity360.Engine
             for (var c = t; c != null && c != typeof(MonoBehaviour) && c != typeof(ScriptableObject) && c != typeof(object); c = c.BaseType) chain.Add(c);
             chain.Reverse();   // base class fields first, as Unity lays them out
             foreach (var c in chain)
+            {
+                // the class's name once (NativeAOT decodes FullName from its metadata at each ask)
+                string dtName = null;
                 foreach (var fi in c.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
-                    if (IsSerialized(fi)) list.Add(fi);
+                    if (IsSerialized(fi, ref dtName)) list.Add(fi);
+            }
             f = list.ToArray();
             fieldCache[t] = f;
             return f;
@@ -382,9 +386,19 @@ namespace Unity360.Engine
 
         public static bool IsSerialized(FieldInfo fi)
         {
+            string dtName = null;
+            return IsSerialized(fi, ref dtName);
+        }
+
+        static bool IsSerialized(FieldInfo fi, ref string dtName)
+        {
             if (fi.IsStatic || fi.IsInitOnly || fi.IsLiteral || fi.IsNotSerialized) return false;
-            var dt = fi.DeclaringType.IsGenericType ? fi.DeclaringType.GetGenericTypeDefinition() : fi.DeclaringType;
-            bool wasPublic = fi.IsPublic && !Publicized.Fields.Contains(dt.FullName + "::" + fi.Name);
+            if (fi.IsPublic && dtName == null)
+            {
+                var dt = fi.DeclaringType.IsGenericType ? fi.DeclaringType.GetGenericTypeDefinition() : fi.DeclaringType;
+                dtName = dt.FullName + "::";
+            }
+            bool wasPublic = fi.IsPublic && !Publicized.Fields.Contains(dtName + fi.Name);
             if (!wasPublic && fi.GetCustomAttribute<SerializeField>() == null) return false;
             return IsSerializableType(fi.FieldType);
         }

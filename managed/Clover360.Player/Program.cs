@@ -134,6 +134,8 @@ namespace Clover360.Player
         static int Run(string[] a)
         {
             string data = "work/GameData", save = "work/managed/save";
+            // U360_TRACE_FIELDS=1: every decoded script field (a check that a decoder change reads the same values)
+            if (Environment.GetEnvironmentVariable("U360_TRACE_FIELDS") == "1") FieldDecoder.Trace = Console.WriteLine;
             int frames = 600, report = 60, seed = 360;
             bool live = false, console = false, test64 = false;
             for (int i = 0; i + 1 < a.Length; i += 2)
@@ -185,6 +187,10 @@ namespace Clover360.Player
                 System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Capture.Path));
                 System.IO.File.WriteAllText(Capture.Path, "");
             }
+            // The boot's steps timed for the BOOT line (the console's boot took ~14 s to the first frame).
+            var boot = System.Diagnostics.Stopwatch.StartNew();
+            var bootSteps = new System.Text.StringBuilder();
+            void BootStep(string name) { bootSteps.Append(bootSteps.Length > 0 ? ", " : "").Append(name).Append(' ').Append(boot.ElapsedMilliseconds); boot.Restart(); }
             // Unity seeds Random from the clock; runs here are reproducible.
             Icalls.SeedRandom(seed);
             Platform.SaveRoot = System.IO.Path.GetFullPath(save);
@@ -216,9 +222,12 @@ namespace Clover360.Player
                 Test64.Line("T64 fonts threw " + Describe(e));   // the test build goes on to its next steps
             }
             Test64.Step("ConsoleHost.SelfCheck");
+            BootStep("set-up and fonts");
             if (console) ConsoleHost.SelfCheck();
+            BootStep("self-check");
             Test64.Step("AssetDb.Init");
             AssetDb.Init(System.IO.Path.GetFullPath(data));
+            BootStep("asset index");
             if (test64)
             {
                 Test64.Line("T64 done: the test build stops here, before the game reads the saves");
@@ -238,9 +247,12 @@ namespace Clover360.Player
             }
             PlayerLoop.InstallSyncContext();
             CustomLoop.RuntimeInit(4, 2, 3, 1);
+            BootStep("runtime inits");
             if (console) Icalls.MousePresent = false;   // no mouse on the console (UGUI's mouse events off)
             if (console) ConsoleHost.InputBeforeBoot();
+            BootStep("pads");
             Unity360.Engine.SceneLoader.Load(0, false);
+            BootStep("first scene");
             // the game's first prompts follow the input kind Controls picked as it woke (a pad seen: the pad)
             try
             {
@@ -250,6 +262,8 @@ namespace Clover360.Player
             }
             catch (Exception e) { Console.WriteLine("INPUT at boot: " + e.GetType().Name + ": " + e.Message); }
             CustomLoop.RuntimeInit(0);
+            BootStep("after-scene inits");
+            Console.WriteLine($"BOOT ms: {bootSteps} (the process's {Environment.TickCount64} ms clock at the first frame)");
             var sw = System.Diagnostics.Stopwatch.StartNew();
             if (console)
             {

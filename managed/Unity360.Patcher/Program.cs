@@ -469,10 +469,12 @@ internal static class Program
         int replaced = ReplaceCalls(keep, engine);
         ReplaceHashes(keep, engine);
         CacheEnumNames(keep, engine);
+        ReplaceBodies(keep, engine);
         var publicized = File.Exists(Path.Combine(inDir, "publicized_fields.txt"))
             ? new HashSet<string>(File.ReadAllLines(Path.Combine(inDir, "publicized_fields.txt")), StringComparer.Ordinal) : new HashSet<string>();
         GenerateCopies(keep, engine, publicized);
         GenerateThunks(keep);
+        GenerateMessageIndex(keep);
         foreach (var asm in keep)
             asm.Write(Path.Combine(outDir, asm.MainModule.Name));
         foreach (var a in keep) a.Dispose();
@@ -514,6 +516,9 @@ internal static class Program
     {
         ("Febucci.UI.Core.TAnimBuilder", "System.Reflection.Assembly[] System.AppDomain::GetAssemblies()", "GameAssemblies"),
         ("Febucci.UI.Core.TAnimBuilder", "System.Type[] System.Reflection.Assembly::GetTypes()", "TypesOf"),
+        // PPv2's effect classes (PostProcessManager.ReloadBaseTypes, at the first PostProcessVolume's OnEnable)
+        ("UnityEngine.Rendering.PostProcessing.RuntimeUtilities", "System.Reflection.Assembly[] System.AppDomain::GetAssemblies()", "PostProcessAssemblies"),
+        ("UnityEngine.Rendering.PostProcessing.RuntimeUtilities", "System.Type[] System.Reflection.Assembly::GetTypes()", "TypesOf"),
     };
 
     static bool Scoped(TypeDefinition t, MethodReference mr, out string name)
@@ -586,6 +591,39 @@ internal static class Program
     // enum's metadata (3.5% of host_native's room frame: GameplayData's _Ensure*Array check 40 names a frame). Its body
     // becomes Platform.EnumName<T> (each value's ToString kept: the same strings).
     static readonly (string type, string method)[] EnumNameMethods = { ("Panik.PlatformDataMaster", "EnumEntryToString") };
+
+    // Game methods whose whole body becomes a call to the engine's Platform method of the same name and result
+    // (an instance method's arguments without its receiver): the same answers, cheaper on the console.
+    static readonly (string type, string method)[] BodyReplacements =
+    {
+        ("Outline", "SmoothNormals"),   // Quick Outline: LINQ grouping of every vertex at each outlined object's Awake
+    };
+
+    static int ReplaceBodies(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)
+    {
+        var platform = engine.MainModule.GetType(EngineNamespace + ".Platform")
+            ?? throw new InvalidOperationException("no Platform type in the engine");
+        int n = 0;
+        foreach (var asm in assemblies)
+            foreach (var t in AllTypes(asm.MainModule))
+                foreach (var m in t.Methods)
+                {
+                    if (!m.HasBody || m.HasGenericParameters || !BodyReplacements.Any(e => e.type == t.FullName && e.method == m.Name)) continue;
+                    var target = platform.Methods.FirstOrDefault(x => x.Name == m.Name && x.IsStatic && x.Parameters.Count == m.Parameters.Count
+                        && x.ReturnType.FullName == m.ReturnType.FullName
+                        && x.Parameters.Select(q => q.ParameterType.FullName).SequenceEqual(m.Parameters.Select(q => q.ParameterType.FullName)));
+                    if (target == null) throw new InvalidOperationException("no Platform." + m.Name + " matching " + m.FullName);
+                    m.Body = new MethodBody(m);
+                    var il = m.Body.GetILProcessor();
+                    for (int i = 0; i < m.Parameters.Count; i++) il.Append(il.Create(OpCodes.Ldarg, m.Parameters[i]));
+                    il.Append(il.Create(OpCodes.Call, m.Module.ImportReference(target)));
+                    il.Append(il.Create(OpCodes.Ret));
+                    n++;
+                }
+        Console.WriteLine($"body replacements: {n} of {BodyReplacements.Length} methods call Platform");
+        if (n != BodyReplacements.Length) throw new InvalidOperationException("a body replacement found no method");
+        return n;
+    }
 
     static int CacheEnumNames(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)
     {
@@ -804,6 +842,70 @@ internal static class Program
             }
         }
         Console.WriteLine($"redirect: {n} message thunks");
+    }
+
+    /// <summary>A name MessageSet.Find may look up: Unity's messages are these five and On*.</summary>
+    static bool MessageLike(string name) =>
+        name.StartsWith("On", StringComparison.Ordinal) || name == "Awake" || name == "Start" || name == "Update" || name == "FixedUpdate" || name == "LateUpdate";
+
+    // Each assembly's MonoBehaviour classes and the message-like instance methods each declares (__U360Messages.Types()
+    // and .Names(), '|'-separated): MessageSet.Find asks reflection only about a class that declares the name. It asked
+    // for 25 names on every class of every behaviour's chain, each a pass over the class's methods in NativeAOT's
+    // metadata: 11% of the room's build in host_native samples.
+    static void GenerateMessageIndex(List<AssemblyDefinition> assemblies)
+    {
+        int classes = 0, files = 0;
+        foreach (var asm in assemblies)
+        {
+            var mod = asm.MainModule;
+            if (mod.GetType("__U360Messages") != null) continue;
+            var list = new List<(TypeDefinition t, string names)>();
+            foreach (var t in AllTypes(mod))
+            {
+                if (t.Name == "<Module>" || !t.IsClass || t.IsValueType || HasGenerics(t) || !IsMonoBehaviour(t)) continue;
+                var names = t.Methods.Where(m => !m.IsStatic && MessageLike(m.Name)).Select(m => m.Name).Distinct().OrderBy(x => x, StringComparer.Ordinal);
+                list.Add((t, string.Join("|", names)));
+            }
+            if (list.Count == 0) continue;
+            var core = mod.TypeSystem.CoreLibrary;
+            var typeRef = new TypeReference("System", "Type", mod, core);
+            var handleRef = new TypeReference("System", "RuntimeTypeHandle", mod, core) { IsValueType = true };
+            var fromHandle = new MethodReference("GetTypeFromHandle", typeRef, typeRef) { HasThis = false };
+            fromHandle.Parameters.Add(new ParameterDefinition(handleRef));
+            var reg = new TypeDefinition("", "__U360Messages", TypeAttributes.Public | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.Class
+                | TypeAttributes.BeforeFieldInit, mod.TypeSystem.Object);
+            var types = new MethodDefinition("Types", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, new ArrayType(typeRef));
+            var il = types.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldc_I4, list.Count);
+            il.Emit(OpCodes.Newarr, typeRef);
+            for (int i = 0; i < list.Count; i++)
+            {
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldc_I4, i);
+                il.Emit(OpCodes.Ldtoken, list[i].t);
+                il.Emit(OpCodes.Call, fromHandle);
+                il.Emit(OpCodes.Stelem_Ref);
+            }
+            il.Emit(OpCodes.Ret);
+            var namesM = new MethodDefinition("Names", MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig, new ArrayType(mod.TypeSystem.String));
+            il = namesM.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldc_I4, list.Count);
+            il.Emit(OpCodes.Newarr, mod.TypeSystem.String);
+            for (int i = 0; i < list.Count; i++)
+            {
+                il.Emit(OpCodes.Dup);
+                il.Emit(OpCodes.Ldc_I4, i);
+                il.Emit(OpCodes.Ldstr, list[i].names);
+                il.Emit(OpCodes.Stelem_Ref);
+            }
+            il.Emit(OpCodes.Ret);
+            reg.Methods.Add(types);
+            reg.Methods.Add(namesM);
+            mod.Types.Add(reg);
+            classes += list.Count;
+            files++;
+        }
+        Console.WriteLine($"redirect: message index of {classes} classes in {files} assemblies");
     }
 
     static bool HasGenerics(TypeDefinition t)

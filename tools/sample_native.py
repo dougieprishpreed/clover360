@@ -32,6 +32,9 @@ ap.add_argument('--after-count', type=int, default=1, help='wait for this many m
 ap.add_argument('--seconds', type=float, default=20)
 ap.add_argument('--hz', type=float, default=400)
 ap.add_argument('--pick', type=float, default=1.0, help='seconds of CPU time that choose the thread sampled (the busiest)')
+ap.add_argument('--leave-waiter', action='store_true',
+                help="when the thread sampled is waiting in srt_thread_join (host_native's main thread), move to the busiest other thread")
+ap.add_argument('--not-first', action='store_true', help="never sample the first thread listed (host_native main thread, which waits on the guest)")
 ap.add_argument('--focus', action='append', default=[])
 ap.add_argument('--callers', action='append', default=[], help='functions to list the callers of (the frame above each)')
 ap.add_argument('--out')
@@ -191,6 +194,7 @@ mods = (wt.HMODULE * 1)(); need = wt.DWORD()
 psapi.EnumProcessModules(hp, mods, ctypes.sizeof(mods), ctypes.byref(need))
 base = mods[0] or 0
 hts = [(tid, k32.OpenThread(0x1FFFFF, False, tid)) for tid in threads(proc.pid)]
+if a.not_first and len(hts) > 1: hts = hts[1:]
 c0 = {tid: cpu_time(h) for tid, h in hts}
 time.sleep(a.pick)
 tid, ht = max(hts, key=lambda th: cpu_time(th[1]) - c0[th[0]])
@@ -237,6 +241,15 @@ while time.time() < end and proc.poll() is None:
             pcs.append(pc)
     finally:
         k32.ResumeThread(ht)
+    if a.leave_waiter and pcs and any(name_at(pc) == 'srt_thread_join' for pc in pcs[:6]):
+        # the main thread waits for the guest: sample the busiest other thread from now on
+        others = [(t2, k32.OpenThread(0x1FFFFF, False, t2)) for t2 in threads(proc.pid) if t2 != tid]
+        if others:
+            c1 = {t2: cpu_time(h2) for t2, h2 in others}
+            time.sleep(0.02)
+            tid, ht = max(others, key=lambda th: cpu_time(th[1]) - c1[th[0]])
+            print('moved to thread %d' % tid, flush=True)
+        continue
     samples.append(pcs)
     time.sleep(period)
 proc.kill()

@@ -623,6 +623,15 @@ int main(int argc, char** argv) {
     /* meshes drawn from GPU copies, as the console draws them (U360_GPU3D=0: transformed here, the old path);
      * U360_CHECK3D=1 compares the two for every mesh draw */
     u360_gpu_meshes = !getenv("U360_GPU3D") || atoi(getenv("U360_GPU3D")) != 0;
+    /* U360_START_DELAY_MS: wait before the guest starts, so tools/sample_native.py (triggered by this line) has its
+     * symbols loaded when the boot begins (the PC's whole boot is shorter than the sampler's set-up). */
+    if (getenv("U360_START_DELAY_MS")) {
+        printf("[host] waiting %s ms before the guest starts\n", getenv("U360_START_DELAY_MS"));
+        fflush(stdout);
+#ifdef _WIN32
+        Sleep((unsigned long)atol(getenv("U360_START_DELAY_MS")));
+#endif
+    }
     code = u360_run(root, guestc, guest, memory_mb, getenv("U360_STACK_MB") ? (unsigned)atoi(getenv("U360_STACK_MB")) : 64, -1);
     u360_check3d_report();
     if (wav) { wav_header(wav, audio_frames); fclose(wav); }

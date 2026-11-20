@@ -111,6 +111,17 @@ namespace Unity360.Engine
         /// Unity does (SubsystemRegistration 4, AfterAssembliesLoaded 2, BeforeSplashScreen 3,
         /// BeforeSceneLoad 1 before the first scene; AfterSceneLoad 0 after it).
         /// </summary>
+        static Type ByExactName(string full)
+        {
+            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                Type t = null;
+                try { t = asm.GetType(full, false); } catch (Exception) { }
+                if (t != null) return t;
+            }
+            return null;
+        }
+
         public static void RuntimeInit(params int[] loadTypes)
         {
             foreach (int lt in loadTypes)
@@ -120,8 +131,10 @@ namespace Unity360.Engine
                     string full = (string.IsNullOrEmpty(e.Namespace) ? "" : e.Namespace + ".") + e.Class;
                     Type t = null;
                     try { t = System.Reflection.Assembly.Load(e.Assembly)?.GetType(full); } catch (Exception) { }
-                    // nested classes are listed with '/' or '+' in some versions
-                    t ??= Find.TypeByName(full);
+                    // nested classes are listed with '/' or '+' in some versions; another assembly by exact name.
+                    // Not Find.TypeByName: a name it misses (eight of the list: stripped job registrations,
+                    // navigation) sent it through every type of every assembly, eight times at each boot.
+                    t ??= ByExactName(full) ?? ByExactName(full.Replace('/', '+'));
                     var m = t?.GetMethod(e.Method, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
                     if (m == null) { Log.Line($"RUNTIMEINIT not found: {e.Assembly} {full}.{e.Method}"); continue; }
                     try { m.Invoke(null, null); }

@@ -12,19 +12,80 @@ namespace Unity360.Engine
     /// </summary>
     public static class Platform
     {
+        /// <summary>
+        /// Quick Outline's Outline.SmoothNormals (the patcher's body replacements): each vertex's normal averaged with
+        /// those of the vertices at the same position (Vector3.Equals, as LINQ's GroupBy compared them), summed in the
+        /// same order, without a box and an enumerator per vertex. A mesh without normals throws as the original did.
+        /// </summary>
+        public static List<UnityEngine.Vector3> SmoothNormals(UnityEngine.Mesh mesh)
+        {
+            var verts = mesh.vertices;
+            var list = new List<UnityEngine.Vector3>(mesh.normals);
+            int n = verts.Length;
+            var groupOf = new Dictionary<UnityEngine.Vector3, int>(n);
+            var first = new List<int>();
+            var last = new List<int>();
+            var count = new List<int>();
+            var next = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                next[i] = -1;
+                if (groupOf.TryGetValue(verts[i], out int g))
+                {
+                    next[last[g]] = i;
+                    last[g] = i;
+                    count[g]++;
+                }
+                else
+                {
+                    groupOf[verts[i]] = first.Count;
+                    first.Add(i); last.Add(i); count.Add(1);
+                }
+            }
+            for (int g = 0; g < first.Count; g++)
+            {
+                if (count[g] == 1) continue;
+                var sum = UnityEngine.Vector3.zero;
+                for (int i = first[g]; i >= 0; i = next[i]) sum += list[i];
+                sum.Normalize();
+                for (int i = first[g]; i >= 0; i = next[i]) list[i] = sum;
+            }
+            if (checkSmooth) CheckSmooth(mesh, verts, list);
+            return list;
+        }
+
+        /// <summary>U360_CHECK_SMOOTH=1: each SmoothNormals answer compared with the original's LINQ grouping.</summary>
+        static readonly bool checkSmooth = Environment.GetEnvironmentVariable("U360_CHECK_SMOOTH") == "1";
+
+        static void CheckSmooth(UnityEngine.Mesh mesh, UnityEngine.Vector3[] verts, List<UnityEngine.Vector3> got)
+        {
+            var groups = System.Linq.Enumerable.GroupBy(System.Linq.Enumerable.Select(verts, (v, i) => new KeyValuePair<UnityEngine.Vector3, int>(v, i)), p => p.Key);
+            var want = new List<UnityEngine.Vector3>(mesh.normals);
+            foreach (var item in groups)
+            {
+                if (System.Linq.Enumerable.Count(item) == 1) continue;
+                var zero = UnityEngine.Vector3.zero;
+                foreach (var p in item) zero += want[p.Value];
+                zero.Normalize();
+                foreach (var p in item) want[p.Value] = zero;
+            }
+            int bad = 0;
+            for (int i = 0; i < want.Count; i++) if (!want[i].Equals(got[i])) bad++;
+            Log.Line($"SMOOTH {mesh.name}: {verts.Length} vertices, {(bad == 0 && want.Count == got.Count ? "same" : bad + " differ")}");
+        }
+
         /// <summary>A value's ToString, worked out once a value (the patcher's CacheEnumNames: CloverPit's EnumEntryToString).</summary>
         public static string EnumName<T>(T value) => EnumNames<T>.Of(value);
 
         static class EnumNames<T>
         {
+            // No lock: game code runs on the game thread only, and a lock here (a thread-static lookup to take it in
+            // the console's translated code) was 5% of the room's frame in host_native samples.
             static readonly Dictionary<T, string> names = new Dictionary<T, string>();
             public static string Of(T value)
             {
-                lock (names)
-                {
-                    if (!names.TryGetValue(value, out var s)) names[value] = s = value?.ToString();
-                    return s;
-                }
+                if (!names.TryGetValue(value, out var s)) names[value] = s = value?.ToString();
+                return s;
             }
         }
 
@@ -95,7 +156,24 @@ namespace Unity360.Engine
             return gameAssemblies = list.ToArray();
         }
 
-        /// <summary>Assembly.GetTypes() in the same scan: worked out once an assembly.</summary>
+        static System.Reflection.Assembly[] postProcessAssemblies;
+
+        /// <summary>
+        /// AppDomain.GetAssemblies() in PPv2's RuntimeUtilities.GetAllAssemblyTypes (the patcher's scoped replacements),
+        /// which PostProcessManager scans for PostProcessEffectSettings classes when the first volume wakes: the
+        /// game's assemblies and PPv2's own, the only ones that name that class. Its scan of every type of every
+        /// assembly took 296 ms of the PC's boot (JIT).
+        /// </summary>
+        public static System.Reflection.Assembly[] PostProcessAssemblies(AppDomain domain)
+        {
+            if (postProcessAssemblies != null) return postProcessAssemblies;
+            var list = new System.Collections.Generic.List<System.Reflection.Assembly>(GameAssemblies(domain));
+            foreach (var a in domain.GetAssemblies())
+                if (a.GetName().Name == "Unity.Postprocessing.Runtime") list.Add(a);
+            return postProcessAssemblies = list.ToArray();
+        }
+
+        /// <summary>Assembly.GetTypes() in the same scans: worked out once an assembly.</summary>
         public static Type[] TypesOf(System.Reflection.Assembly a)
         {
             if (!assemblyTypes.TryGetValue(a, out var t)) assemblyTypes[a] = t = a.GetTypes();

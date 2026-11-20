@@ -65,84 +65,186 @@ namespace Unity360.Engine
 
         static void ReadFields(Bin b, object obj, Type t, int depth)
         {
-            foreach (var f in Serialization.Fields(t))
+            var plan = PlanOf(t);
+            var fields = plan.Fields ??= Serialization.Fields(t);
+            var fplans = plan.FieldPlans ??= Array.ConvertAll(fields, f => PlanOf(f.FieldType));
+            for (int i = 0; i < fields.Length; i++)
             {
-                if (!Serialization.DepthAllows(f.FieldType, depth)) continue;
+                var f = fields[i];
+                if (depth > 7 && !Serialization.DepthAllows(f.FieldType, depth)) continue;
                 int at = b.P;
-                object v = Read(b, f.FieldType, depth, true);
+                object v = Read(b, fplans[i], depth, true);
                 Trace?.Invoke(new string(' ', depth * 2) + at + " " + f.DeclaringType.Name + "." + f.Name + " : " + f.FieldType.Name + " = " + Show(v));
                 f.SetValue(obj, v);
             }
         }
 
-        static object Read(Bin b, Type t, int depth, bool aligned)
+        // What a type is to the decoder, worked out once: the decoder asked the type system for each value read
+        // (IsEnum, GetTypeCode, IsAssignableFrom, IsArray, Namespace, Name), and NativeAOT decodes its metadata at
+        // each such question: the loading scene's controller maps, fonts and languages took the console 5 s.
+        enum Kind : byte { Composite, Enum, Bool, U8, I8, I16, U16, Char, I32, U32, I64, U64, F32, F64, String, Object, Array, List, Unity }
+
+        sealed class Plan
         {
-            if (t.IsEnum)
-            {
-                var u = Enum.GetUnderlyingType(t);
-                return Enum.ToObject(t, Read(b, u, depth, aligned));
-            }
+            public Kind Kind;
+            public Type Type, Elem;
+            public Plan Under, ElemPlan;     // an enum's underlying type; an array's or list's elements
+            public string Unity;             // a UnityEngine struct or native class read by UnityStruct
+            public FieldInfo[] Fields;
+            public Plan[] FieldPlans;
+            public ConstructorInfo Ctor;     // a class's parameterless constructor (null: made uninitialised)
+            public bool CtorKnown;
+        }
+
+        static readonly Dictionary<Type, Plan> plans = new Dictionary<Type, Plan>();
+
+        static Plan PlanOf(Type t)
+        {
+            if (plans.TryGetValue(t, out var p)) return p;
+            p = new Plan { Type = t };
+            plans[t] = p;
+            if (t.IsEnum) { p.Kind = Kind.Enum; p.Under = PlanOf(Enum.GetUnderlyingType(t)); return p; }
             switch (Type.GetTypeCode(t))
             {
-                case TypeCode.Boolean: { var v = b.U8() != 0; if (aligned) b.Align(); return v; }
-                case TypeCode.Byte: { var v = b.U8(); if (aligned) b.Align(); return v; }
-                case TypeCode.SByte: { var v = (sbyte)b.U8(); if (aligned) b.Align(); return v; }
-                case TypeCode.Int16: { var v = b.I16(); if (aligned) b.Align(); return v; }
-                case TypeCode.UInt16: { var v = (ushort)b.I16(); if (aligned) b.Align(); return v; }
-                case TypeCode.Char: { var v = (char)b.I16(); if (aligned) b.Align(); return v; }
-                case TypeCode.Int32: return b.I32();
-                case TypeCode.UInt32: return (uint)b.I32();
-                case TypeCode.Int64: return b.I64();
-                case TypeCode.UInt64: return (ulong)b.I64();
-                case TypeCode.Single: return b.F32();
-                case TypeCode.Double: return b.F64();
-                case TypeCode.String:
+                case TypeCode.Boolean: p.Kind = Kind.Bool; return p;
+                case TypeCode.Byte: p.Kind = Kind.U8; return p;
+                case TypeCode.SByte: p.Kind = Kind.I8; return p;
+                case TypeCode.Int16: p.Kind = Kind.I16; return p;
+                case TypeCode.UInt16: p.Kind = Kind.U16; return p;
+                case TypeCode.Char: p.Kind = Kind.Char; return p;
+                case TypeCode.Int32: p.Kind = Kind.I32; return p;
+                case TypeCode.UInt32: p.Kind = Kind.U32; return p;
+                case TypeCode.Int64: p.Kind = Kind.I64; return p;
+                case TypeCode.UInt64: p.Kind = Kind.U64; return p;
+                case TypeCode.Single: p.Kind = Kind.F32; return p;
+                case TypeCode.Double: p.Kind = Kind.F64; return p;
+                case TypeCode.String: p.Kind = Kind.String; return p;
+            }
+            if (typeof(UObject).IsAssignableFrom(t)) { p.Kind = Kind.Object; return p; }
+            if (t.IsArray) { p.Kind = Kind.Array; p.Elem = t.GetElementType(); return p; }
+            if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>)) { p.Kind = Kind.List; p.Elem = t.GetGenericArguments()[0]; return p; }
+            if (t.Namespace == "UnityEngine" && UnityNames.Contains(t.Name)) { p.Kind = Kind.Unity; p.Unity = t.Name; return p; }
+            p.Kind = Kind.Composite;
+            return p;
+        }
+
+        static readonly HashSet<string> UnityNames = new HashSet<string>
+        {
+            "Vector2", "Vector3", "Vector4", "Quaternion", "Color", "Color32", "Rect", "Bounds", "LayerMask", "Vector2Int", "Vector3Int",
+            "Matrix4x4", "AnimationCurve", "Gradient", "RectOffset",
+        };
+
+        static object Read(Bin b, Type t, int depth, bool aligned) => Read(b, PlanOf(t), depth, aligned);
+
+        static object Read(Bin b, Plan p, int depth, bool aligned)
+        {
+            switch (p.Kind)
+            {
+                case Kind.Enum: return Enum.ToObject(p.Type, Read(b, p.Under, depth, aligned));
+                case Kind.Bool: { var v = b.U8() != 0; if (aligned) b.Align(); return v ? True : False; }
+                case Kind.U8: { var v = b.U8(); if (aligned) b.Align(); return v; }
+                case Kind.I8: { var v = (sbyte)b.U8(); if (aligned) b.Align(); return v; }
+                case Kind.I16: { var v = b.I16(); if (aligned) b.Align(); return v; }
+                case Kind.U16: { var v = (ushort)b.I16(); if (aligned) b.Align(); return v; }
+                case Kind.Char: { var v = (char)b.I16(); if (aligned) b.Align(); return v; }
+                case Kind.I32: { int v = b.I32(); return v >= -128 && v < 1024 ? SmallInts[v + 128] : v; }
+                case Kind.U32: return (uint)b.I32();
+                case Kind.I64: return b.I64();
+                case Kind.U64: return (ulong)b.I64();
+                case Kind.F32:
                     {
-                        int n = b.I32();
-                        b.Need(n);
-                        var s = System.Text.Encoding.UTF8.GetString(b.D, b.P, n);
-                        b.P += n; b.Align();
-                        return s;
+                        float v = b.F32();
+                        return BitConverter.SingleToInt32Bits(v) switch { 0 => FloatZero, 0x3F800000 => FloatOne, _ => v };
                     }
+                case Kind.F64: return b.F64();
+                case Kind.String: return Str(b);
+                case Kind.Object:
+                    {
+                        var ptr = new PPtr(b.I32(), b.I64());
+                        if (ptr.IsNull) return null;
+                        var o = AssetDb.Resolve(b.File, ptr, b.Scene);
+                        return o != null && p.Type.IsInstanceOfType(o) ? o : null;
+                    }
+                case Kind.Array:
+                    {
+                        int n = Count(b);
+                        var arr = Array.CreateInstance(p.Elem, n);
+                        if (!FillPrimitives(b, arr, n))
+                        {
+                            var ep = p.ElemPlan ??= PlanOf(p.Elem);
+                            for (int i = 0; i < n; i++) arr.SetValue(Read(b, ep, depth + 1, false), i);
+                        }
+                        b.Align();
+                        return arr;
+                    }
+                case Kind.List:
+                    {
+                        int n = Count(b);
+                        var list = (IList)Activator.CreateInstance(p.Type);
+                        var ep = p.ElemPlan ??= PlanOf(p.Elem);
+                        for (int i = 0; i < n; i++) list.Add(Read(b, ep, depth + 1, false));
+                        b.Align();
+                        return list;
+                    }
+                case Kind.Unity:
+                    UnityStruct(b, p.Unity, out var us);
+                    return us;
             }
-            if (typeof(UObject).IsAssignableFrom(t))
-            {
-                var p = new PPtr(b.I32(), b.I64());
-                if (p.IsNull) return null;
-                var o = AssetDb.Resolve(b.File, p, b.Scene);
-                return o != null && t.IsInstanceOfType(o) ? o : null;
-            }
-            if (t.IsArray)
-            {
-                var et = t.GetElementType();
-                int n = Count(b);
-                var arr = Array.CreateInstance(et, n);
-                for (int i = 0; i < n; i++) arr.SetValue(Read(b, et, depth + 1, false), i);
-                b.Align();
-                return arr;
-            }
-            if (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>))
-            {
-                var et = t.GetGenericArguments()[0];
-                int n = Count(b);
-                var list = (IList)Activator.CreateInstance(t);
-                for (int i = 0; i < n; i++) list.Add(Read(b, et, depth + 1, false));
-                b.Align();
-                return list;
-            }
-            if (UnityStruct(b, t, out var us)) return us;
             // [Serializable] class or struct, inline. Unity runs a parameterless
             // constructor when the class has one, else makes it uninitialised.
-            var inst = New(t);
-            ReadFields(b, inst, t, depth + 1);
+            var inst = New(p);
+            ReadFields(b, inst, p.Type, depth + 1);
             return inst;
         }
 
-        public static object New(Type t)
+        // Shared boxes for the values decoded most (boxes can't change; SetValue unboxes them): every field's value
+        // was boxed anew, 15 MB of the boot's and the room's garbage in ints, floats and flags.
+        static readonly object True = true, False = false, FloatZero = 0f, FloatOne = 1f;
+        static readonly object[] SmallInts = MakeSmallInts();
+        static object[] MakeSmallInts() { var a = new object[1152]; for (int i = 0; i < a.Length; i++) a[i] = i - 128; return a; }
+
+        static string Str(Bin b)
         {
+            int n = b.I32();
+            b.Need(n);
+            var s = System.Text.Encoding.UTF8.GetString(b.D, b.P, n);
+            b.P += n; b.Align();
+            return s;
+        }
+
+        /// <summary>An array of numbers, flags or strings read straight into its elements (no box per element).</summary>
+        static bool FillPrimitives(Bin b, Array arr, int n)
+        {
+            switch (arr)
+            {
+                case int[] a: for (int i = 0; i < n; i++) a[i] = b.I32(); return true;
+                case float[] a: for (int i = 0; i < n; i++) a[i] = b.F32(); return true;
+                case byte[] a: b.Need(n); Buffer.BlockCopy(b.D, b.P, a, 0, n); b.P += n; return true;
+                case bool[] a: for (int i = 0; i < n; i++) a[i] = b.U8() != 0; return true;
+                case uint[] a: for (int i = 0; i < n; i++) a[i] = (uint)b.I32(); return true;
+                case short[] a: for (int i = 0; i < n; i++) a[i] = b.I16(); return true;
+                case ushort[] a: for (int i = 0; i < n; i++) a[i] = (ushort)b.I16(); return true;
+                case long[] a: for (int i = 0; i < n; i++) a[i] = b.I64(); return true;
+                case string[] a: for (int i = 0; i < n; i++) a[i] = Str(b); return true;
+                case Vector2[] a: for (int i = 0; i < n; i++) a[i] = new Vector2(b.F32(), b.F32()); return true;
+                case Vector3[] a: for (int i = 0; i < n; i++) a[i] = new Vector3(b.F32(), b.F32(), b.F32()); return true;
+                case Color[] a: for (int i = 0; i < n; i++) a[i] = new Color(b.F32(), b.F32(), b.F32(), b.F32()); return true;
+            }
+            return false;
+        }
+
+        public static object New(Type t) => New(PlanOf(t));
+
+        static object New(Plan p)
+        {
+            var t = p.Type;
             if (t.IsValueType) return Activator.CreateInstance(t);
-            var ctor = t.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
-            return ctor != null ? ctor.Invoke(null) : System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(t);
+            if (!p.CtorKnown)
+            {
+                p.Ctor = t.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null);
+                p.CtorKnown = true;
+            }
+            return p.Ctor != null ? p.Ctor.Invoke(null) : System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(t);
         }
 
         /// <summary>When set, every decoded field is reported (offset, name, type, value).</summary>
@@ -155,11 +257,10 @@ namespace Unity360.Engine
             return n;
         }
 
-        static bool UnityStruct(Bin b, Type t, out object v)
+        static bool UnityStruct(Bin b, string name, out object v)
         {
             v = null;
-            if (t.Namespace != "UnityEngine") return false;
-            switch (t.Name)
+            switch (name)
             {
                 case "Vector2": v = new Vector2(b.F32(), b.F32()); return true;
                 case "Vector3": v = new Vector3(b.F32(), b.F32(), b.F32()); return true;
