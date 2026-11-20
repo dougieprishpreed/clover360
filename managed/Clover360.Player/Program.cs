@@ -238,6 +238,7 @@ namespace Clover360.Player
             }
             PlayerLoop.InstallSyncContext();
             CustomLoop.RuntimeInit(4, 2, 3, 1);
+            if (console) Icalls.MousePresent = false;   // no mouse on the console (UGUI's mouse events off)
             if (console) ConsoleHost.InputBeforeBoot();
             Unity360.Engine.SceneLoader.Load(0, false);
             // the game's first prompts follow the input kind Controls picked as it woke (a pad seen: the pad)
@@ -285,6 +286,7 @@ namespace Clover360.Player
                 if (Preview3D.Frames.Contains(f)) { Preview3D.Dir ??= System.IO.Path.GetFullPath("work/preview3d"); Preview3D.Write(f); }
                 if (dumpAt.Contains(f)) DumpState(f);
                 if (tracePhase) TracePhase(f);
+                if (gambleAt > 0) DebugGamble(f);
                 if (PlayerLoop.Profile && f % 600 == 0)
                 {
                     Console.WriteLine($"frame {f} " + PlayerLoop.ProfileReport(600));
@@ -327,6 +329,28 @@ namespace Clover360.Player
         // U360_TRACE_PHASE=1: the game's phase (GameplayMaster) as it changes, and the player's position each second.
         static readonly bool tracePhase = Environment.GetEnvironmentVariable("U360_TRACE_PHASE") == "1";
         static GameplayMaster.GamePhase lastPhase = GameplayMaster.GamePhase.Undefined;
+        // U360_DEBUG_GAMBLE=N (PC checks of the slot screen): at frame N the game's own _GotoGambling_Free (the
+        // "How many spins?" menu's choice), then SlotMachineScript.Spin every 600 frames while it is idle.
+        static readonly int gambleAt = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_GAMBLE"), out int ga) ? ga : 0;
+        static void DebugGamble(int f)
+        {
+            if (f == gambleAt && GameplayMaster.instance != null && Environment.GetEnvironmentVariable("U360_DEBUG_GAMBLE_MENU") == "1")
+            {
+                GameplayMaster.instance.FCall_SlotMachineTurnOnTry();   // the "How many spins?" menu, as the slot's button opens it
+                Console.WriteLine($"GAMBLE frame {f}: bet menu");
+                return;
+            }
+            if (f == gambleAt && GameplayMaster.instance != null)
+            {
+                typeof(GameplayMaster).GetMethod("_GotoGambling_Free", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(GameplayMaster.instance, null);
+                Console.WriteLine($"GAMBLE frame {f}: phase {GameplayMaster.GetGamePhase()}");
+            }
+            if (f > gambleAt && (f - gambleAt) % 600 == 120 && SlotMachineScript.instance != null)
+            {
+                SlotMachineScript.instance.Spin();
+                Console.WriteLine($"GAMBLE frame {f}: spin");
+            }
+        }
         static void TracePhase(int f)
         {
             var ph = GameplayMaster.GetGamePhase();
@@ -362,6 +386,107 @@ namespace Clover360.Player
                     if (raw != null)
                         Console.WriteLine($"  UI {want}: RawImage tex={raw.texture?.name} uvRect={raw.uvRect} texel={raw.texture?.texelSize} size={raw.texture?.width}x{raw.texture?.height}");
                 }
+            }
+            if (inspect == "ppv2")
+            {
+                // Every post-process volume's profile: its effects, whether they're on, and their parameters' values.
+                const BindingFlags all = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset) continue;
+                    foreach (var c in g.Components)
+                    {
+                        if (!(c is NBehaviour nb && nb.Managed is UnityEngine.Rendering.PostProcessing.PostProcessVolume vol)) continue;
+                        var prof = vol.sharedProfile;
+                        Console.WriteLine($"  VOLUME {g.Name} active={g.ActiveInHierarchy} enabled={nb.Enabled} global={vol.isGlobal} weight={vol.weight} profile={prof?.name}");
+                        if (prof == null) continue;
+                        foreach (var st in prof.settings)
+                        {
+                            var sb = new System.Text.StringBuilder();
+                            foreach (var fi in st.GetType().GetFields(all))
+                            {
+                                var v = fi.GetValue(st);
+                                if (v is UnityEngine.Rendering.PostProcessing.ParameterOverride po)
+                                {
+                                    var val = po.GetType().GetField("value", all)?.GetValue(po);
+                                    sb.Append($" {fi.Name}={(po.overrideState ? "" : "(default)")}{val}");
+                                }
+                            }
+                            Console.WriteLine($"    {st.GetType().Name} active={st.active}:{sb}");
+                        }
+                    }
+                }
+                return;
+            }
+            if (inspect != null && inspect.StartsWith("tmp:"))
+            {
+                // Every live TextMesh Pro text holding the given words: its path, text and sprite asset, and the
+                // canvas renderers under it (the sprite sub-meshes): mesh, material, texture, alpha.
+                string want = inspect.Substring(4);
+                string PathOf(NGameObject g) { string p = g.Name; for (var t = g.Transform.Parent; t != null; t = t.Parent) p = t.GameObject.Name + "/" + p; return p; }
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset) continue;
+                    foreach (var c in g.Components)
+                    {
+                        if (!(c is NBehaviour nb && nb.Managed is TMPro.TMP_Text tx) || tx.text == null || !tx.text.Contains(want)) continue;
+                        Console.WriteLine($"  TMP {PathOf(g)} {tx.GetType().Name} active={g.ActiveInHierarchy} text=\"{tx.text}\" font={tx.font?.name} spriteAsset={tx.spriteAsset?.name} size={tx.fontSize} color={tx.color}");
+                        void Walk(NTransform t, string ind)
+                        {
+                            foreach (var cc in t.GameObject.Components)
+                                if (cc is NCanvasRenderer cr)
+                                    Console.WriteLine($"{ind}{t.GameObject.Name} active={t.GameObject.ActiveInHierarchy} CR mesh={(cr.Mesh == null ? "none" : cr.Mesh.Vertices.Length + " verts")} materials={cr.Materials.Length} mat0={(cr.Materials.Length > 0 ? cr.Materials[0]?.name : "-")} tex={cr.Texture?.name} alpha={cr.InheritedAlpha} color={cr.Color} pos={t.Position} local={t.LocalPosition} scale={t.LocalScale}"
+                                        + (t is NRectTransform rt2 ? $" aMin={rt2.AnchorMin} aMax={rt2.AnchorMax} pivot={rt2.Pivot} size={rt2.SizeDelta} anch={rt2.AnchoredPosition} rect={rt2.Rect}" : " (Transform)"));
+                                else if (cc is NBehaviour b2 && b2.Managed != null && !(b2.Managed is TMPro.TMP_Text))
+                                    Console.WriteLine($"{ind}{t.GameObject.Name} {b2.Managed.GetType().Name}{(b2.Enabled ? "" : " (off)")}");
+                            foreach (var ch in t.Children) Walk(ch, ind + "  ");
+                        }
+                        Walk(g.Transform, "    ");
+                    }
+                }
+                return;
+            }
+            if (inspect != null && inspect.StartsWith("tex:"))
+            {
+                // Every live UI graphic and renderer that draws the named texture: its path, colour and material.
+                string want = inspect.Substring(4);
+                string PathOf(NGameObject g) { string p = g.Name; for (var t = g.Transform.Parent; t != null; t = t.Parent) p = t.GameObject.Name + "/" + p; return p; }
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset) continue;
+                    foreach (var c in g.Components)
+                    {
+                        if (c is NBehaviour nb && nb.Managed is UnityEngine.UI.Graphic gr && gr.mainTexture != null && gr.mainTexture.name == want)
+                            Console.WriteLine($"  GRAPHIC {PathOf(g)} {gr.GetType().Name} active={g.ActiveInHierarchy} enabled={nb.Enabled} color={gr.color} material={gr.material?.name} shader={gr.material?.shader?.name} canvas={gr.canvas?.renderMode} raycast={gr.raycastTarget}" + (gr is UnityEngine.UI.RawImage ri ? $" uv={ri.uvRect}" : ""));
+                        if (c.Managed is UnityEngine.Renderer r)
+                            foreach (var m in r.sharedMaterials)
+                                if (m != null && m.mainTexture != null && m.mainTexture.name == want)
+                                    Console.WriteLine($"  RENDERER {PathOf(g)} {r.GetType().Name} active={g.ActiveInHierarchy} material={m.name} shader={m.shader?.name} color={(m.HasProperty("_Color") ? m.color.ToString() : "-")} keywords={string.Join(" ", m.shaderKeywords)}");
+                    }
+                }
+                return;
+            }
+            if (inspect == "cameras" || inspect == "lights")
+            {
+                // Every live camera (depth order) and light: what Scene3D and RenderList see.
+                string PathOf(NGameObject g) { string p = g.Name; for (var t = g.Transform.Parent; t != null; t = t.Parent) p = t.GameObject.Name + "/" + p; return p; }
+                var cams = new List<NCamera>();
+                foreach (var o in Objects.Live()) if (o is NCamera c && c.GameObject != null && !c.GameObject.IsAsset) cams.Add(c);
+                cams.Sort((x, y) => x.Depth.CompareTo(y.Depth));
+                foreach (var c in cams)
+                {
+                    var rt = c.Target;
+                    Console.WriteLine($"  CAMERA {PathOf(c.GameObject)} active={c.GameObject.ActiveInHierarchy} enabled={c.Enabled} depth={c.Depth} clear={c.ClearFlags} bg={c.Background} rect={c.Rect} ortho={c.Ortho} size={c.OrthoSize} fov={c.Fov} near={c.Near} far={c.Far} mask=0x{c.CullingMask:x} aspect={c.AspectOverride} target={(rt == null ? "screen" : rt.name + " " + rt.width + "x" + rt.height)} pos={c.GameObject.Transform.Position} rot={c.GameObject.Transform.Rotation.eulerAngles}");
+                }
+                foreach (var o in Objects.Live())
+                {
+                    if (!(o is NLight l) || l.GameObject == null || l.GameObject.IsAsset) continue;
+                    var scripts = new List<string>();
+                    foreach (var c in l.GameObject.Components) if (c is NBehaviour nb && nb.Managed != null) scripts.Add(nb.Managed.GetType().Name);
+                    Console.WriteLine($"  LIGHT {PathOf(l.GameObject)} active={l.GameObject.ActiveInHierarchy} enabled={l.Enabled} type={l.Type} color={l.Color} intensity={l.Intensity} range={l.Range} spot={l.SpotAngle} mask=0x{l.CullingMask:x} pos={l.GameObject.Transform.Position} [{string.Join(",", scripts)}]");
+                }
+                Console.WriteLine($"  AMBIENT {Scene3D.Ambient} fog={Scene3D.FogOn} {Scene3D.FogMode} {Scene3D.FogStart}-{Scene3D.FogEnd} density={Scene3D.FogDensity} color={Scene3D.FogColor}");
+                return;
             }
             if (inspect == "HitFlash")
             {

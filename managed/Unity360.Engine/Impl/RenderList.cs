@@ -189,6 +189,8 @@ namespace Unity360.Engine
         /// </summary>
         public static bool RenderersIn3D;
         static readonly bool traceUi = Environment.GetEnvironmentVariable("U360_TRACE_UI") == "1";
+        // U360_TRACE_CR=name: why a screen-space canvas renderer (or one under an object of that name) is drawn or left out.
+        static readonly string traceCr = Environment.GetEnvironmentVariable("U360_TRACE_CR");
 
         /// <summary>
         /// A camera's view and projection, taken once a frame: WorldToViewport
@@ -837,6 +839,9 @@ namespace Unity360.Engine
             var cams = Icalls.LiveCameras();
             cams.Sort((a, b) => a.Depth.CompareTo(b.Depth));   // stable: creation order breaks ties
             bool interacts = false;
+            // With RenderersIn3D, Scene3D draws sprites and meshes: these lists went unused (1,200 sprite and 800
+            // mesh renderers checked a frame in CloverPit's room, 3% of host_native's frame in ActiveInHierarchy).
+            if (!RenderersIn3D)
             foreach (var sr in Typed.SpriteRenderers)
                 if (sr.Enabled && sr.Sprite != null && sr.GameObject != null && sr.GameObject.ActiveInHierarchy)
                 {
@@ -849,8 +854,9 @@ namespace Unity360.Engine
             if (interacts)
                 foreach (var m in Typed.SpriteMasks)
                     if (m.Enabled && m.Sprite != null && m.GameObject != null && m.GameObject.ActiveInHierarchy) masks.Add(m);
-            foreach (var mr in Typed.MeshRenderers)
-                if (mr.Enabled && mr.GameObject != null && mr.GameObject.ActiveInHierarchy) meshRenderers.Add(mr);
+            if (!RenderersIn3D)
+                foreach (var mr in Typed.MeshRenderers)
+                    if (mr.Enabled && mr.GameObject != null && mr.GameObject.ActiveInHierarchy) meshRenderers.Add(mr);
             foreach (var cv in Typed.Canvases)
                 if (cv.Enabled && cv.GameObject != null && cv.GameObject.ActiveInHierarchy && cv.IsRoot) canvases.Add(cv);
             if (traceUi)
@@ -1373,6 +1379,8 @@ namespace Unity360.Engine
                     if (comps[ci] is NCanvasRenderer cr && !cr.Destroyed)
                     {
                         cr.Depth = depth++;
+                        if (traceCr != null && Clock.FrameCount % 120 == 0 && (go.Name.Contains(traceCr) || (t.Parent != null && t.Parent.GameObject.Name.Contains(traceCr))))
+                            Log.Line($"TRACECR {t.Parent?.GameObject.Name}/{go.Name}: cull {cr.Cull} mesh {cr.Mesh?.Vertices.Length} alpha {alpha} color {cr.Color} stencil {WritesStencil(cr)} off {(cr.Mesh != null && cull && Off(xf, t.LocalToWorld, cr.MeshMin, cr.MeshMax, view))} min {cr.MeshMin} max {cr.MeshMax} materials {cr.Materials.Length}");
                         if (cr.Cull || cr.Mesh == null || cr.Mesh.Vertices.Length == 0) continue;
                         // Wholly transparent and writing no stencil: nothing to draw. The world
                         // map's hidden menus (CanvasGroups at 0) were 316 of its 323 UI items,

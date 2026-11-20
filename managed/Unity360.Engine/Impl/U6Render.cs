@@ -319,7 +319,16 @@ namespace Unity360.Engine
         public static IntPtr UnityEngine_Rendering_GraphicsSettings__get_INTERNAL_currentRenderPipeline_Injected() => IntPtr.Zero;
         public static IntPtr UnityEngine_Rendering_GraphicsSettings__get_INTERNAL_defaultRenderPipeline_Injected() => IntPtr.Zero;
         public static IntPtr UnityEngine_Rendering_GraphicsSettings__Internal_GetSettingsForRenderPipeline_Injected(ref ManagedSpanWrapper renderpipelineName) => IntPtr.Zero;
-        public static void UnityEngine_Canvas__get_renderingDisplaySize_Injected(IntPtr self, out Vector2 ret) => ret = new Vector2(ScreenWidth, ScreenHeight);
+        /// <summary>
+        /// Unity: the size of what the canvas draws into. A camera canvas whose camera renders into a texture gets
+        /// that texture's size (CanvasScaler scales the slot machine's reels for its 640x480 screen texture by it).
+        /// </summary>
+        public static void UnityEngine_Canvas__get_renderingDisplaySize_Injected(IntPtr self, out Vector2 ret)
+        {
+            var cv = Cv(Bind.Obj<Canvas>(self))?.Root;
+            var cam = cv != null && cv.Mode == RenderMode.ScreenSpaceCamera ? Objects.Of(cv.WorldCamera) as NCamera : null;
+            ret = cam?.Target != null ? new Vector2(RtWidth(cam.Target), RtHeight(cam.Target)) : new Vector2(ScreenWidth, ScreenHeight);
+        }
 
         // ------------------------------------------------------------ Resources
 

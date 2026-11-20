@@ -38,6 +38,8 @@ namespace Unity360.Engine
         public bool UnloadCandidate;
         /// <summary>The host's number for it (the console host's texture id): -1 not asked yet, -2 none.</summary>
         public int HostId = -1;
+        /// <summary>A texture's sampling (Icalls.PointFiltered): -1 not worked out yet, 0 bilinear, 1 nearest.</summary>
+        public sbyte Filter = -1;
     }
 
     public sealed class NGameObject : NObject

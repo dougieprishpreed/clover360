@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Unity360.Engine
@@ -11,6 +12,22 @@ namespace Unity360.Engine
     /// </summary>
     public static class Platform
     {
+        /// <summary>A value's ToString, worked out once a value (the patcher's CacheEnumNames: CloverPit's EnumEntryToString).</summary>
+        public static string EnumName<T>(T value) => EnumNames<T>.Of(value);
+
+        static class EnumNames<T>
+        {
+            static readonly Dictionary<T, string> names = new Dictionary<T, string>();
+            public static string Of(T value)
+            {
+                lock (names)
+                {
+                    if (!names.TryGetValue(value, out var s)) names[value] = s = value?.ToString();
+                    return s;
+                }
+            }
+        }
+
         /// <summary>Root of the port's saves and settings; set by the host before the game starts.</summary>
         public static string SaveRoot;
 

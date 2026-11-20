@@ -201,7 +201,7 @@ namespace Clover360.Player
         static Color Light(Scene3D.View v, Vector3 wp, Vector3 n, bool lit)
         {
             if (!lit) return Color.white;
-            var c = Scene3D.Ambient;
+            var c = Scene3D.AmbientLinear;   // linear sums, encoded at the end (as u360_mesh.vert)
             foreach (var l in v.Lights)
             {
                 var lt = l.GameObject.Transform;
@@ -216,10 +216,10 @@ namespace Clover360.Player
                     float att = 1f / (1f + 25f * dist2 / r2);
                     k = Math.Max(0f, Vector3.Dot(n, d.normalized)) * att;
                 }
-                c += l.Color * (l.Intensity * k);
+                c += Scene3D.LightLinear(l) * k;
             }
-            c.a = 1f;
-            return c;
+            float Enc(float x) => (float)Math.Pow(Math.Max(x, 1e-6f), 1.0 / 2.2);
+            return new Color(Enc(c.r), Enc(c.g), Enc(c.b), 1f);
         }
 
         static readonly int cutoffId = ShaderProps.Id("_Cutoff");

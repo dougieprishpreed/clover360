@@ -1033,7 +1033,7 @@ namespace Clover360.Player
         //  7 alpha scale  8/9 triangles  10/11 positions  12/13 uvs  14/15 colours (address, count)
         //  16-21 A00 A01 B0 A10 A11 B1  22-25 clip x0 y0 x1 y1
         //  26/27 mode 6's shadow and sky glow textures  28-30 its t, textureWidth, textureSpeed
-        //  31 sprite masks' stencil (RenderList.Item.SpriteStencil: 1 add, 2 remove for a mask, mode 7; 3 inside, 4 outside)
+        //  31 sprite masks' stencil (RenderList.Item.SpriteStencil: 1 add, 2 remove for a mask, mode 7; 3 inside, 4 outside), | 256 point-filtered
         //  32-43 an effect's values (modes 8-17, Effects.cs); 26 mode 17's overlay texture
         //  44 the item's key (RenderList.Item.Key: the frame drawn in between matches items by it)
         const int ItemSlots = 45;
@@ -1088,7 +1088,7 @@ namespace Clover360.Player
             a[9] = it.Triangles.Length; a[11] = pos.Length; a[13] = it.Uv?.Length ?? 0; a[15] = it.Colors?.Length ?? 0;
             f[16] = it.A00; f[17] = it.A01; f[18] = it.B0; f[19] = it.A10; f[20] = it.A11; f[21] = it.B1;
             f[22] = clip.x; f[23] = clip.y; f[24] = clip.z; f[25] = clip.w;
-            a[31] = it.SpriteStencil;
+            a[31] = it.SpriteStencil | (Icalls.PointFiltered(it.Texture) ? 256 : 0);   // bit 8: sampled nearest (u360_item.filter)
             a[44] = it.Key;
             fixed (int* tri = it.Triangles)
             fixed (Vector2* p = pos)

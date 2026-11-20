@@ -94,6 +94,9 @@ namespace Clover360.Player
         /// A skinned draw posed on the host (Scene3D.SkinOnHost): the bind-pose mesh uploaded with its bone weights once,
         /// its bones' matrices each frame, posed into the renderer's own mesh slot; that slot's id.
         /// </summary>
+        sealed class LastPose { public float[] Mats = Array.Empty<float>(); public int Count = -1, Mesh = -1, MeshVersion = -1; }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<MeshData, LastPose> lastPose = new System.Runtime.CompilerServices.ConditionalWeakTable<MeshData, LastPose>();
+
         static int PoseOnHost(Scene3D.Draw d, Uploaded u)
         {
             var md = d.Mesh;
@@ -118,7 +121,19 @@ namespace Clover360.Player
             {
                 slot.Version = Clock.FrameCount;
                 int nb = d.Skin.SkinMatrices(md, ref skinMats);
-                fixed (float* sm = skinMats) MeshSkin(slot.Id, md.Id, nb, sm);
+                // The same bones as the pose the slot holds (the reels' idle symbols, still charms): its vertices stay
+                // (mesh_skin was 4% of host_native's room frame). A new source mesh version poses again.
+                var last = lastPose.GetValue(slot, _ => new LastPose());
+                int nf = nb * 12;
+                bool same = last.Mesh == md.Id && last.MeshVersion == md.Version && last.Count == nf;
+                if (same) for (int i = 0; i < nf; i++) if (last.Mats[i] != skinMats[i]) { same = false; break; }
+                if (!same)
+                {
+                    fixed (float* sm = skinMats) MeshSkin(slot.Id, md.Id, nb, sm);
+                    if (last.Mats.Length < nf) last.Mats = new float[nf];
+                    Array.Copy(skinMats, last.Mats, nf);
+                    last.Count = nf; last.Mesh = md.Id; last.MeshVersion = md.Version;
+                }
             }
             return slot.Id;
         }
@@ -144,7 +159,7 @@ namespace Clover360.Player
 
         static void Env(Scene3D.View v, float* e)
         {
-            var amb = Scene3D.Ambient;
+            var amb = Scene3D.AmbientLinear;   // linear, as the lights (u360_draw3d.inc)
             e[0] = amb.r; e[1] = amb.g; e[2] = amb.b;
             ((uint*)e)[3] = !Scene3D.FogOn ? 0u : Scene3D.FogMode == FogMode.Linear ? 1u : Scene3D.FogMode == FogMode.Exponential ? 2u : 3u;
             e[4] = Scene3D.FogStart; e[5] = Scene3D.FogEnd; e[6] = Scene3D.FogDensity;
@@ -166,7 +181,8 @@ namespace Clover360.Player
                     var p = t.Position;
                     o[0] = l.Type == LightType.Spot ? 0 : 2; o[1] = p.x; o[2] = p.y; o[3] = p.z;
                 }
-                o[4] = l.Color.r * l.Intensity; o[5] = l.Color.g * l.Intensity; o[6] = l.Color.b * l.Intensity;
+                var lc = Scene3D.LightLinear(l);
+                o[4] = lc.r; o[5] = lc.g; o[6] = lc.b;
                 o[7] = l.Range;
             }
             DrawEnv(e);
@@ -178,10 +194,18 @@ namespace Clover360.Player
             int tex = -1;
             if (d.Texture != null && (tex = TextureId(d.Texture)) < 0) tex = -1;
             var ms = d.Mat;
-            int flags = ShaderFlags(ms?.Shader);
-            if (ms != null && (ms.Keywords.Contains("CUTOUT") || ms.Keywords.Contains("_ALPHATEST_ON"))) flags |= 2;
+            int flags;
+            if (ms == null) flags = ShaderFlags(null);
+            else if (ms.HostFlagsVersion == ms.Version && ReferenceEquals(ms.HostFlagsShader, ms.Shader)) flags = ms.HostFlags;
+            else
+            {
+                flags = ShaderFlags(ms.Shader);
+                if (ms.Keywords.Contains("CUTOUT") || ms.Keywords.Contains("_ALPHATEST_ON")) flags |= 2;
+                ms.HostFlags = flags; ms.HostFlagsVersion = ms.Version; ms.HostFlagsShader = ms.Shader;
+            }
             if (d.Queue >= 2500) flags |= 4;
             if (d.Kind == 1 || d.Kind == 2) flags = (flags & ~1) | 4;   // sprites and canvas meshes: unlit, blended
+            if (d.Texture != null && Icalls.PointFiltered(d.Texture)) flags |= 64;   // sampled nearest (u360_item.filter)
             var mvp = vp * d.World;
             a[0] = 0; a[1] = 0; a[2] = 0; a[3] = tex;
             f[5] = ms != null && ms.Floats.TryGetValue(cutoffId3, out var co) ? co : 0.5f;

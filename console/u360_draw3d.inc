@@ -17,13 +17,14 @@
  *   f32 ambient r g b, u32 fog (0 off, 1 linear, 2 exp, 3 exp2), f32 start end density, f32 fog r g b,
  *   u32 lights, then per light 12 f32: type (0 spot, 1 directional, 2 point), x y z (position, or
  *   for a directional light the direction toward it), r g b (colour x intensity), range, 4 unused.
+ *   The ambient and light colours are linear (CloverPit renders in linear space); lit vertices go back by 1/2.2.
  * draw_mesh(args): u32 mesh, first index, index count, texture (-1 none), flags (1 lit, 2 cutout,
  *   4 transparent, 8 additive, 16 its own vertices: n, pos, uv, col and a u32 triangle list
  *   follow at 46..), f32 cutoff, 16 f32 model-view-projection (Unity's m00 m10 m20 m30 m01 ...),
  *   12 f32 the world matrix's rows 0-2 (m00 m01 m02 m03 m10 ...), f32 colour r g b a, f32 snap grid
  *   (0 off), u32 cull (0 off, 1 back, 2 front).
  *   46 u32 n, 47 pos (f32 x y z), 48 uv (f32 u v), 49 col (u8 rgba), 50 tri count, 51 tris (u32).
- * flags 32: TextMesh Pro SDF text (mode 44).
+ * flags 32: TextMesh Pro SDF text (mode 44). flags 64: the texture sampled nearest (FilterMode.Point).
  * The items: mode 40 opaque, 41 alpha blended, 42 cut out (blend alpha = cutoff), 43 additive, 44 SDF text.
  *
  * U360_CHECK3D=1 (PC): every GPU mesh draw is also made on the CPU, and its vertices compared with
@@ -281,7 +282,8 @@ static void vertex3d(u360_vertex3d* o, const float* mvp, const float* w, const f
     float cz = mvp[2] * x + mvp[6] * y + mvp[10] * z + mvp[14];
     float cw = mvp[3] * x + mvp[7] * y + mvp[11] * z + mvp[15];
     float r = tint[0], g = tint[1], b = tint[2], a = tint[3];
-    if (col) { r *= col[0] * (1.0f / 255.0f); g *= col[1] * (1.0f / 255.0f); b *= col[2] * (1.0f / 255.0f); a *= col[3] * (1.0f / 255.0f); }
+    float vr = 1.0f, vg = 1.0f, vb = 1.0f;
+    if (col) { vr = col[0] * (1.0f / 255.0f); vg = col[1] * (1.0f / 255.0f); vb = col[2] * (1.0f / 255.0f); a *= col[3] * (1.0f / 255.0f); }
     if (flags & 1) {
         float wx = w[0] * x + w[1] * y + w[2] * z + w[3];
         float wy = w[4] * x + w[5] * y + w[6] * z + w[7];
@@ -312,14 +314,19 @@ static void vertex3d(u360_vertex3d* o, const float* mvp, const float* w, const f
             if (k <= 0.0f) continue;
             lr += l->r * k; lg += l->g * k; lb += l->b * k;
         }
-        r *= lr; g *= lg; b *= lb;
+        /* linear light (draw_env's colours are linear): the vertex colour x light encoded by 1/2.2 */
+        vr = (float)exp2(log2(vr * lr > 1e-6f ? vr * lr : 1e-6f) * 0.45454545f);
+        vg = (float)exp2(log2(vg * lg > 1e-6f ? vg * lg : 1e-6f) * 0.45454545f);
+        vb = (float)exp2(log2(vb * lb > 1e-6f ? vb * lb : 1e-6f) * 0.45454545f);
     }
+    r *= vr; g *= vg; b *= vb;
     if (env3d.fog && cw > 0.0f) {
         float f;
         if (env3d.fog == 1) f = env3d.fe > env3d.fs ? (env3d.fe - cw) / (env3d.fe - env3d.fs) : 1.0f;
         else if (env3d.fog == 2) f = (float)exp(-env3d.fd * cw);
         else f = (float)exp(-(env3d.fd * cw) * (env3d.fd * cw));
         f = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
+        f = (float)exp2(log2(f > 1e-6f ? f : 1e-6f) * 0.45454545f);   /* the linear fade, encoded */
         if (flags & 8) { r *= f; g *= f; b *= f; }   /* additive fades to nothing */
         else { r = env3d.fr + (r - env3d.fr) * f; g = env3d.fg + (g - env3d.fg) * f; b = env3d.fb + (b - env3d.fb) * f; }
     }
@@ -369,11 +376,17 @@ static void gpu_vs_ref(const float* D, const float* E, const float* pos, const f
         k = k > 0.0f ? k : 0.0f;
         lr += lc[0] * k; lg += lc[1] * k; lb += lc[2] * k;
     }
-    lr = 1.0f + (lr - 1.0f) * D[32]; lg = 1.0f + (lg - 1.0f) * D[32]; lb = 1.0f + (lb - 1.0f) * D[32];
-    c[0] = D[28] * (col ? col[0] / 255.0f : 1.0f) * lr;
-    c[1] = D[29] * (col ? col[1] / 255.0f : 1.0f) * lg;
-    c[2] = D[30] * (col ? col[2] / 255.0f : 1.0f) * lb;
-    c[3] = D[31] * (col ? col[3] / 255.0f : 1.0f);
+    {
+        /* linear light, its product with the vertex colour encoded by 1/2.2; unlit draws keep their colours */
+        float a0 = col ? col[0] / 255.0f : 1.0f, a1 = col ? col[1] / 255.0f : 1.0f, a2 = col ? col[2] / 255.0f : 1.0f;
+        float e0 = (float)exp2(log2(a0 * lr > 1e-6f ? a0 * lr : 1e-6f) * 0.45454545f);
+        float e1 = (float)exp2(log2(a1 * lg > 1e-6f ? a1 * lg : 1e-6f) * 0.45454545f);
+        float e2 = (float)exp2(log2(a2 * lb > 1e-6f ? a2 * lb : 1e-6f) * 0.45454545f);
+        c[0] = D[28] * (a0 + (e0 - a0) * D[32]);
+        c[1] = D[29] * (a1 + (e1 - a1) * D[32]);
+        c[2] = D[30] * (a2 + (e2 - a2) * D[32]);
+        c[3] = D[31] * (col ? col[3] / 255.0f : 1.0f);
+    }
     {
         float wf = cw > 0.0f ? cw : 0.0f;
         fl = E[4] * wf + E[5];
@@ -386,6 +399,7 @@ static void gpu_vs_ref(const float* D, const float* E, const float* pos, const f
     f = f + (fe2 - f) * (m >= 2.5f ? 1.0f : 0.0f);
     f = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
     f = 1.0f + (f - 1.0f) * (cw >= 1e-20f ? 1.0f : 0.0f);
+    f = (float)exp2(log2(f > 1e-6f ? f : 1e-6f) * 0.45454545f);
     for (i = 0; i < 3; i++) {
         float fogged = E[8 + i] + (c[i] - E[8 + i]) * f, faded = c[i] * f;
         c[i] = fogged + (faded - fogged) * D[33];
@@ -487,6 +501,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
         it = &draw_items[draw_item_count++];
         memset(it, 0, sizeof(*it));
         it->texture = tex >= 0 ? draw_texture(tex) : -1;
+        it->filter = (flags & 64) ? 1u : 0u;
         it->mode = mode;
         it->first = first;
         it->count = count;
@@ -537,6 +552,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     it = &draw_items[draw_item_count++];
     memset(it, 0, sizeof(*it));
     it->texture = tex >= 0 ? draw_texture(tex) : -1;
+    it->filter = (flags & 64) ? 1u : 0u;
     it->mode = mode;
     it->first = draw_vert3d_count;
     it->x0 = 1.0f; it->x1 = 0.0f;   /* no box: drawn wherever it lands */

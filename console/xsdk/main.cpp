@@ -587,6 +587,7 @@ struct Tex {
     VkDeviceMemory mem;
     VkImageView view;
     VkDescriptorSet set;
+    VkDescriptorSet set_point;   // the same image through the nearest sampler (made on first use: u360_item.filter)
     int w, h;
     VkFormat format;
     size_t bytes;
@@ -608,7 +609,7 @@ struct Tex {
     unsigned waited_frame;   // the last frame that waited for it (each wait counted once: WaitCauses)
     bool first_wanted;       // one of the scene's first seconds' pages (Renderer::first), not drawn yet
     bool without_logged;     // drawn without its texture: logged once (Renderer::draw_without)
-    Tex() : image(VK_NULL_HANDLE), mem(VK_NULL_HANDLE), view(VK_NULL_HANDLE), set(VK_NULL_HANDLE), w(0), h(0),
+    Tex() : image(VK_NULL_HANDLE), mem(VK_NULL_HANDLE), view(VK_NULL_HANDLE), set(VK_NULL_HANDLE), set_point(VK_NULL_HANDLE), w(0), h(0),
             format(VK_FORMAT_UNDEFINED), bytes(0), last_used(0), retry_at(0), failed(false), pinned(false), loading(false), prefetching(false),
             pre_wanted(false), unused_pre(false), soft_wanted(false), evicted(false), reloads(0), stored(NULL), stored_n(0), stored_used(0),
             scene_kept(false), waited_frame(0), first_wanted(false), without_logged(false) {}
@@ -620,6 +621,7 @@ struct Garbage {
     VkImageView view;
     VkDescriptorSet set;
     VkFramebuffer fb;   // a render texture's
+    VkDescriptorSet set_point;
 };
 
 // GPU time stamps: slot 0 as the frame's work starts, then one as each run of
@@ -767,6 +769,7 @@ private:
     };
     Target* target(unsigned id, int w, int h);
     Tex* sampled(int id);
+    VkDescriptorSet point_set(Tex* t);
     VkImageView depth_for(int w, int h);
     void destroy_target(Target& t);
     void free_targets();
@@ -855,6 +858,7 @@ private:
     VkDeviceMemory depth_mem_;
     VkImageView depth_view_;
     VkSampler sampler_;
+    VkSampler sampler_point_;   // FilterMode.Point textures (most of CloverPit's: its PS1 look)
     VkBuffer vbuf_;
     VkDeviceMemory vmem_;
     unsigned char* vmap_;
@@ -1263,6 +1267,8 @@ bool Renderer::init() {
     smi.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
     smi.addressModeU = smi.addressModeV = smi.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
     if (!vk(vkCreateSampler(dev_, &smi, NULL, &sampler_), "vkCreateSampler")) return false;
+    smi.magFilter = smi.minFilter = VK_FILTER_NEAREST;
+    if (!vk(vkCreateSampler(dev_, &smi, NULL, &sampler_point_), "vkCreateSampler (nearest)")) return false;
 
     VkShaderModule vert = module(u360_vert_spirv, U360_VERT_SPIRV_BYTES);
     frags_[MODE_SPRITE] = module(sprite_frag_spirv, SPRITE_FRAG_SPIRV_BYTES);
@@ -2077,9 +2083,10 @@ bool Renderer::upload(Tex& t, VkFormat format, int w, int h, const unsigned char
 
 void Renderer::destroy(Tex& t, bool now) {
     if (!t.image) return;
-    Garbage g = { t.image, t.mem, t.view, t.set, VK_NULL_HANDLE };
+    Garbage g = { t.image, t.mem, t.view, t.set, VK_NULL_HANDLE, t.set_point };
     if (now) {
         vkFreeDescriptorSets(dev_, desc_pool_, 1, &g.set);
+        if (g.set_point) vkFreeDescriptorSets(dev_, desc_pool_, 1, &g.set_point);
         vkDestroyImageView(dev_, g.view, NULL);
         vkDestroyImage(dev_, g.image, NULL);
         vkFreeMemory(dev_, g.mem, NULL);
@@ -2091,6 +2098,7 @@ void Renderer::destroy(Tex& t, bool now) {
     t.mem = VK_NULL_HANDLE;
     t.view = VK_NULL_HANDLE;
     t.set = VK_NULL_HANDLE;
+    t.set_point = VK_NULL_HANDLE;
     t.bytes = 0;
 }
 
@@ -2120,6 +2128,36 @@ void Renderer::load_for(int id) {
         // flicker: the logo, transitions, the onion's new pages); also when the in-flight cap kept it back.
         if (g_loader && (t->loading || (!t->image && !t->failed && !t->key.empty() && frame_no_ >= t->retry_at))) waiting_.push_back(id);
     }
+}
+
+// A texture through the nearest sampler (an item with filter 1: FilterMode.Point), its
+// descriptor set made on first use and let go with the texture.
+VkDescriptorSet Renderer::point_set(Tex* t) {
+    if (t->set_point) return t->set_point;
+    if (!t->view) return t->set;
+    VkDescriptorSetAllocateInfo sai;
+    memset(&sai, 0, sizeof(sai));
+    sai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    sai.descriptorPool = desc_pool_;
+    sai.descriptorSetCount = 1;
+    sai.pSetLayouts = &set_layout_;
+    if (vkAllocateDescriptorSets(dev_, &sai, &t->set_point) != VK_SUCCESS) {
+        t->set_point = VK_NULL_HANDLE;
+        return t->set;
+    }
+    VkDescriptorImageInfo ii;
+    ii.sampler = sampler_point_;
+    ii.imageView = t->view;
+    ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkWriteDescriptorSet wd;
+    memset(&wd, 0, sizeof(wd));
+    wd.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wd.dstSet = t->set_point;
+    wd.descriptorCount = 1;
+    wd.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    wd.pImageInfo = &ii;
+    vkUpdateDescriptorSets(dev_, 1, &wd, 0, NULL);
+    return t->set_point;
 }
 
 // The texture an item samples: a converted or run-time one, or a render
@@ -2224,7 +2262,7 @@ Renderer::Target* Renderer::target(unsigned id, int w, int h) {
 
 void Renderer::destroy_target(Target& t) {
     if (t.fb) {
-        Garbage g = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, t.fb };
+        Garbage g = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, t.fb, VK_NULL_HANDLE };
         frames_[frame_].dead.push_back(g);
         t.fb = VK_NULL_HANDLE;
     }
@@ -3085,6 +3123,7 @@ void Renderer::frame(const u360_frame* f) {
     for (size_t i = 0; i < fr.dead.size(); ++i) {
         if (fr.dead[i].fb) vkDestroyFramebuffer(dev_, fr.dead[i].fb, NULL);
         if (fr.dead[i].set) vkFreeDescriptorSets(dev_, desc_pool_, 1, &fr.dead[i].set);
+        if (fr.dead[i].set_point) vkFreeDescriptorSets(dev_, desc_pool_, 1, &fr.dead[i].set_point);
         if (fr.dead[i].view) vkDestroyImageView(dev_, fr.dead[i].view, NULL);
         if (fr.dead[i].image) vkDestroyImage(dev_, fr.dead[i].image, NULL);
         if (fr.dead[i].mem) vkFreeMemory(dev_, fr.dead[i].mem, NULL);
@@ -3327,6 +3366,7 @@ void Renderer::frame(const u360_frame* f) {
                 if (it.texture >= 0 && it.texture < U360_RT_BASE) draw_without(it.texture, t);
                 continue;
             }
+            VkDescriptorSet tset = it.filter && it.texture >= 0 ? point_set(t) : t->set;
             unsigned mode = it.mode;
             if (mode >= 40 && mode <= 44 && it.mesh) {
                 // a resident mesh: its constants into the frame's uniform ring, its copy bound, drawn by index
@@ -3358,7 +3398,7 @@ void Renderer::frame(const u360_frame* f) {
                 use_layout(mesh_layout_);
                 if (mesh_test_ == 2)
                     vkCmdPushConstants(cmd, mesh_layout_, VK_SHADER_STAGE_VERTEX_BIT, 16, 64, f->blocks3d + (size_t)it.block * U360_BLOCK3D);
-                VkDescriptorSet sets[3] = { t->set, ubo_draw_set_, ubo_env_set_ };
+                VkDescriptorSet sets[3] = { tset, ubo_draw_set_, ubo_env_set_ };
                 uint32_t dyn[2] = { (uint32_t)(ubo_base + doff), (uint32_t)(ubo_base + (VkDeviceSize)env_at_[it.env]) };
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, mesh_layout_, 0, 3, sets, 2, dyn);
                 bound_set = VK_NULL_HANDLE;   // the other paths bind their texture again, with their layout
@@ -3384,9 +3424,9 @@ void Renderer::frame(const u360_frame* f) {
                 VkPipeline p3 = pipes3d_[mode - 40];
                 if (p3 != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p3); bound = p3; }
                 use_layout(pipe_layout_);
-                if (t->set != bound_set) {
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &t->set, 0, NULL);
-                    bound_set = t->set;
+                if (tset != bound_set) {
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &tset, 0, NULL);
+                    bound_set = tset;
                 }
                 g_memcpy(&ring3d[used3d], &f->vertices3d[it.first], it.count * sizeof(u360_vertex3d));
                 vkCmdDraw(cmd, it.count, 1, (uint32_t)used3d, 0);
@@ -3408,7 +3448,7 @@ void Renderer::frame(const u360_frame* f) {
                 if (used + it.count > cap) break;
                 flush();
                 Tex* g = it.textures[0] >= 0 ? sampled(it.textures[0]) : NULL;   // a grab, the grab shaders'
-                VkDescriptorSet sets[2] = { t->set, g && g->image ? g->set : white_.set };
+                VkDescriptorSet sets[2] = { tset, g && g->image ? g->set : white_.set };
                 g_memcpy(&ring[used], &f->vertices[it.first], it.count * sizeof(u360_vertex));
                 for (int k = 0; k < ps.n; ++k) {
                     VkPipeline pp = pass_pipeline(ps.p[k]);
@@ -3466,7 +3506,7 @@ void Renderer::frame(const u360_frame* f) {
                     e[k] = it.textures[k] >= 0 ? sampled(it.textures[k]) : NULL;
                     if (!e[k] || !e[k]->image) e[k] = &white_;
                 }
-                VkDescriptorSet sets[3] = { t->set, e[0]->set, e[1]->set };
+                VkDescriptorSet sets[3] = { tset, e[0]->set, e[1]->set };
                 vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, ray ? 3 : 2, sets, 0, NULL);
                 pushed = VK_NULL_HANDLE;
@@ -3481,14 +3521,14 @@ void Renderer::frame(const u360_frame* f) {
                 bound_set = VK_NULL_HANDLE;
                 continue;
             }
-            if (pipe != bound || t->set != bound_set) {
+            if (pipe != bound || tset != bound_set) {
                 flush();
                 if (pipe != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                 use_layout(pipe_layout_);
-                if (t->set != bound_set)
-                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &t->set, 0, NULL);
+                if (tset != bound_set)
+                    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe_layout_, 0, 1, &tset, 0, NULL);
                 bound = pipe;
-                bound_set = t->set;
+                bound_set = tset;
             }
             g_memcpy(&ring[used], &f->vertices[it.first], it.count * sizeof(u360_vertex));
             used += it.count;

@@ -102,6 +102,10 @@ namespace Unity360.Engine
             go.Components[go.Components.IndexOf(old)] = rec;
             go.Transform = rec;
             Objects.Release(old);
+            // A new RectTransform starts at anchoredPosition 0 (its local position follows its anchors), as
+            // Unity's does: TextMesh Pro makes its sprite sub-meshes as plain GameObjects, parents them, then
+            // adds the RectTransform. Kept local positions put the HUD's coin and clover icons 100 x 50 px off.
+            if (rec is NRectTransform nrt) nrt.AnchoredPosition = Vector2.zero;
             rec.Invalidate();
             return rec;
         }

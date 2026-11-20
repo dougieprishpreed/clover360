@@ -1,7 +1,7 @@
 #version 450
 // Meshes kept on the GPU: the glue's vertex3d (u360_draw3d.inc) as a vertex shader, with the same arithmetic.
 // Model space in; the draw's model-view-projection (Unity's clip space, the camera's rect folded in), its world
-// rows for the lights; vertex lighting (ambient plus up to 8 lights, Unity's built-in attenuation approximated),
+// rows for the lights; vertex lighting (ambient plus up to 8 lights, Unity's built-in attenuation approximated, in linear space),
 // fog on the clip w, the PS1 snap of positions to a coarse screen grid; then Vulkan's clip space as u360_3d.vert.
 // xost (xsdk docs/xsc.md): no branches (selects), a constant 8-light loop it unrolls, the block's matrix used where
 // it is (a copied mat4 is multiplied as its transpose), no second length(), and nothing a select drops may be NaN.
@@ -54,9 +54,11 @@ void main() {
         float k = max(mix(kp, kd, lp.w), 0.0);
         light += lc.rgb * k;
     }
-    light = mix(vec3(1.0), light, D.params.x);
-    vec4 c = D.tint * a_color;
-    c.rgb = c.rgb * light;
+    // CloverPit renders in linear colour space: the ambient and the lights come linear (the glue's draw_env), a
+    // lit vertex's colour x light goes back to the sRGB-like frame buffer by 1/2.2 (the texture's own value then
+    // multiplies it exactly as Unity's linear product would, encoded). Unlit draws keep their colours.
+    vec3 lc = exp2(log2(max(a_color.rgb * light, vec3(1e-6))) * 0.45454545);
+    vec4 c = D.tint * vec4(mix(a_color.rgb, lc, D.params.x), a_color.a);
 
     float w = clip.w;
     float wf = max(w, 0.0);   // behind the eye exp2 would overflow, and a select passes on the side it drops
@@ -70,6 +72,7 @@ void main() {
     f = mix(f, fe2, step(2.5, mode));
     f = clamp(f, 0.0, 1.0);
     f = mix(1.0, f, step(1e-20, w));
+    f = exp2(log2(max(f, 1e-6)) * 0.45454545);   // the linear fade, encoded (exact for black fog: the room's)
     vec3 fogged = E.fogColor.rgb + (c.rgb - E.fogColor.rgb) * f;
     c.rgb = mix(fogged, c.rgb * f, D.params.y);   // additive fades to nothing
 

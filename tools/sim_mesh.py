@@ -87,8 +87,9 @@ def ref(D, E, pos, nrm, col, flip):
         kd = nx * lp[0] + ny * lp[1] + nz * lp[2]
         k = max(kp + (kd - kp) * lp[3], 0.0)
         lr += lc[0] * k; lg += lc[1] * k; lb += lc[2] * k
-    lr = 1 + (lr - 1) * D[32]; lg = 1 + (lg - 1) * D[32]; lb = 1 + (lb - 1) * D[32]
-    c = [D[28] * col[0] * lr, D[29] * col[1] * lg, D[30] * col[2] * lb, D[31] * col[3]]
+    # linear light: the vertex colour x light encoded by 1/2.2 for a lit draw, the colour as it is unlit
+    enc = lambda v: 2.0 ** (math.log2(max(v, 1e-6)) * 0.45454545)
+    c = [D[28 + i] * (col[i] + (enc(col[i] * l) - col[i]) * D[32]) for i, l in enumerate((lr, lg, lb))] + [D[31] * col[3]]
     wf = max(cw, 0.0)
     fl = E[4] * wf + E[5]
     fe = 2.0 ** (-E[6] * wf * 1.4426950)
@@ -99,6 +100,7 @@ def ref(D, E, pos, nrm, col, flip):
     f = f + (fe2 - f) * (1.0 if m >= 2.5 else 0.0)
     f = min(max(f, 0.0), 1.0)
     f = 1 + (f - 1) * (1.0 if cw >= 1e-20 else 0.0)
+    f = 2.0 ** (math.log2(max(f, 1e-6)) * 0.45454545)
     for i in range(3):
         fogged = E[8 + i] + (c[i] - E[8 + i]) * f
         faded = c[i] * f

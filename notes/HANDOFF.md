@@ -185,12 +185,75 @@ XEX title ID 'CL60' (0x434C3630); log game:\clover360.txt.
   host_native counts the same at exit: 321 in a 1400-frame room run).
 - Depth is still cleared at each pass start (shared by size): a clear=Nothing camera resuming would lose it.
 
+## Fifth console run (rp05, 2026-11-19; logs and shots in work/rp05)
+
+The room drew (rp04's render texture fix held). Shots: the room pulsing dark/light, the HUD, the bet menu, a spin.
+Compared with the Steam store's screenshots (the real game): HUD boxes are black in the original too, with a coin /
+clover icon after the numbers; the slot screen is dark with a 5 x 3 grid; the 3D is point-sampled pixel art, brighter.
+
+- Room pulsing: the scene's RenderSettings never loaded (SceneIcalls.Load, the synchronous path the game uses, never
+  called Scene3D.LoadRenderSettings): ambient stayed the engine's 0.2 grey, fog off. The room's: flat ambient (0.565,
+  0.565, 0.502), black linear fog 15-30. Its one directional light ("Room/Light", LightFlickerScript) is set to 0.2 +
+  0.4 sin every frame and flickers to 0.1: below 0 it took light away. Unity keeps intensity at 0 or more (the setter
+  clamps now). RENDERSETTINGS log line at each single load.
+- Linear colour space (PlayerSettings m_ActiveColorSpace 1, lightsUseLinearIntensity off): draw_env's ambient and
+  light colours are linear ((colour x intensity)^2.2, Scene3D.LightLinear/AmbientLinear), u360_mesh.vert sums them and
+  encodes the lit vertex colour x light by 1/2.2 (the texture's gamma value then multiplies it as Unity's linear product
+  would, encoded), the fog factor too (exact for black fog). Same in gpu_vs_ref, the CPU path and Preview3D.
+- Point sampling: 562 of the game's 613 textures are FilterMode.Point. Icalls.PointFiltered (a script's filterMode,
+  else the asset's m_TextureSettings; cached on NObject.Filter); 2D items carry it in the stencil word's bit 8, 3D
+  draws as flags 64; u360_item.filter; main.cpp binds Tex.set_point (sampler_point_, made on first use).
+- Slot screen 3 x 2 and white: (1) Canvas.renderingDisplaySize returned the screen: the reels' ScreenSpaceCamera
+  canvas (CanvasScaler) under the slot camera (640x480 render texture) was scaled for 1280x720. It returns the camera
+  target's size now. (2) "SlotMask" (Mask, showMaskGraphic off, a white Image) was drawn: Scene3D's world-canvas walk
+  now leaves out stencil-only mask graphics (_ColorMask 0) and clips what tests the stencil (and RectMask2D clip rects)
+  to the mask's rectangle on the CPU (Scene3D.ClipCanvasMesh; cached per renderer).
+- HUD icons missing (shot 1-4 "13" / "2" without the coin / clover): TextMesh Pro makes its sprite sub-meshes as plain
+  GameObjects, parents them, then adds a RectTransform. Lifecycle.SwapTransform kept the local position, so the new
+  RectTransform's anchoredPosition was (100, 50) under the text's (1, 1) pivot: the icon off the view (RenderList's cull
+  left it out). Unity starts it at anchoredPosition 0. Also the bet menu's icons (raised/overlapping in shot 3).
+- PC checks: U360_DEBUG_GAMBLE=N (JIT player): _GotoGambling_Free at frame N, then Spin every 600 frames;
+  U360_DEBUG_GAMBLE_MENU=1: the bet menu instead (the "not enough coins" dialogue intercepts it on a fresh save).
+  --inspect cameras|lights|ppv2|tex:NAME|tmp:WORDS. U360_TRACE_CR=name (why a screen-space canvas renderer is left out).
+- PPv2 profile on Camera Game: ColorGrading neutral, Bloom/ChromaticAberration 0 (CameraGame raises them on wins),
+  AmbientOcclusion MSVO 0.5 always on: not drawn (Effects.Bypass). PSXEffects: colour depth 5 bits, dither 0.04: not drawn.
+- Loads (console): boot ~14 s (5 s before the first scene, loading scene built 5.1 s + activated 2.3 s: unchanged since
+  rp03, so the TextAnimator scan was not the boot's cost there); room 27 s (build 17.3 s of which ~9 s USB reads of
+  108 MB and GC 6.4 s over 370 MB allocated; the first fixed step's RunStarts 3.7 s; the first submit 3.8 s); the new
+  game's reload 6.2 s.
+- Frame (room, console): 42-50 ms; update 11.8 (GameplayMaster re-sorts its symbol/pattern lists with BigInteger values
+  every frame, 57 KB/frame on PC JIT), submit 17.5, list 4.2, ui 3.8, animators 2.4; a 12 ms gen0 GC every ~29 frames.
+- Stale world-canvas meshes on the console: MeshData.CopyInto (CanvasRenderer.SetMesh) reused the renderer's mesh
+  without bumping its Version, so ConsoleHost3D.Upload kept the first copy: the slot's top screen showed "7 7" for good
+  (shots 3-4). CopyInto bumps it now (CRT texts change every frame: their small meshes go through the dynamic ring).
+- Frame costs (host_native sampled in the room, tools/sample_native.py; PC ~2.4 ms a frame): DrawFrame3D 39% (Scene3D
+  Build 25%, Draw3D 14% of which skinning 9%), scripts 26% (GameplayMaster 6%, DiegeticMenuElement 4%, the
+  EventSystem's mouse raycasts 4%, TextAnimator 3%), RenderList 12%, TMP rebuilds 9% (CrtTextEffect sets text.alpha
+  every frame: a full GenerateTextMesh each, kept), animators 7.5%, Enum.ToString 3.5%, ActiveInHierarchy 4.5%.
+  Changes: the patcher's CacheEnumNames (PlatformDataMaster.EnumEntryToString -> Platform.EnumName: GameplayMaster's
+  57 KB/frame of strings gone), RenderList.Build skips the sprite/mesh renderer lists under RenderersIn3D,
+  NRenderer.FilterCache/StateOf + NMeshFilter.Data (Gather's lookups), MaterialState.QueueCached/HostFlags,
+  NCamera.ViewportToWorld without inversions, NAnimator.TargetsOf (each clip's targets in an array), mesh_skin skipped
+  when the bones match the slot's last pose (its GPU copy stays), Input.mousePresent false on the console (UGUI's
+  mouse events off, as on Unity's Xbox players), Icalls.PointFiltered cached on NObject.Filter.
+- GC: gen0 budget 1 MB stays: 4 and 16 MB made the room load's GCs gen2s (16-21 against 3) and paused longer
+  (host_native U360_GUEST_ENV). The room load allocates 370 MB (ChobObject trees: Dictionary per object, boxed values).
+- Loads not changed this round: the block cache is fixed at 8 MB by ConsoleHost (env ignored); the room reads 3,115
+  32 KB blocks of a 44 MB file plus 4,587 trees parsed again. A bigger cache while a scene builds would cut the USB
+  requests, but its 32 KB arrays survive into gen2 (copied): needs a measured design. Boot (14 s console, <1 s PC) did
+  not resolve in PC samples.
+- Result on host_native (PC, the room after these changes): 1.4 ms a frame (update 0.4, ui 0.2, list 0.1, submit 0.6)
+  against ~2.4 ms; 567 fps against 418 over a 4,800-frame run; linear memory 142 MB against 159. CHECK3D: 414M vertices,
+  clip 8e-5 of w, colour 0.002; tools/sim_mesh.py (reference updated for the linear light) 1500 cases, 0 bad.
+
 ## Next (after the user's first console run)
 
-1. Console frame cost: the CPU vertex path will be several times slower on Xenon. Plan: meshes resident on the
-   GPU (uploaded once by mesh_data), the MVP/world/lights per draw as push constants, transform + Lambert + fog
-   in u360_3d.vert (xost: bare sin/cos, no float !=, few branches); CPU culling stays. Batch static meshes.
-2. Read the console log (game:\clover360.txt) for load times, memory, texture set, frame parts.
-3. Gaps: post effects (PSX dither, VHS, PPv2), particles, LineRenderer, video frames, CardsInspector's
-   ReflectionTypeLoadException (TextCore FontAsset), Twitch/Steam stand-ins, PSXEffects update check.
-4. Phase G (PLAN.md): the user's three mods, once the base game plays well.
+1. Console checks of rp06: the room's light (no dark pulse; a gentle flicker), point-sampled textures, the slot screen
+   (dark, 5 x 3, its top screen's text changing), HUD coin/clover icons, the bet menu's icons, frame rate and GC hitches.
+2. Loads: the room's 370 MB of allocations (ChobObject trees) and USB block re-reads (8 MB cache, 32 KB blocks); boot
+   (14 s on the console, <1 s on PC: sample on the console or with a slowed PC run).
+3. Frame: TMP rebuilds from CrtTextEffect's alpha (full GenerateTextMesh a text a frame), the remaining Scene3D/Draw3D
+   cost, a render thread for the Vulkan record/submit/present (~6.6 ms of the console's game thread).
+4. Gaps: PSXEffects colour depth + dither, PPv2 ambient occlusion/bloom/chromatic aberration, particles, LineRenderer,
+   the Outline effect (yellow outline on hovered objects), shadows, video frames.
+5. Phase G (PLAN.md): the user's three mods, once the base game plays well.

@@ -110,22 +110,21 @@ namespace Unity360.Engine
 
         public Vector3 ViewportToWorld(Vector3 vp)
         {
-            var proj = Projection;
-            MathX.Invert(proj * WorldToCamera, out var inv);
-            // Unity: z is the distance from the camera along its forward axis.
-            var cam = WorldToCamera;
+            // Unity: z is the distance from the camera along its forward axis. Camera to world is the transform
+            // WorldToCamera inverts (no inversions here: CloverPit's menu elements ask for the aim ray each frame,
+            // three 4x4 inversions a call were 3% of host_native's frame).
+            var t = GameObject.Transform;
+            var c2w = MathX.TRS(t.Position, t.Rotation, new Vector3(1, 1, -1));
             float nx = vp.x * 2f - 1f, ny = vp.y * 2f - 1f;
             if (Ortho)
             {
-                MathX.Invert(proj, out var pinv);
+                MathX.Invert(Projection, out var pinv);
                 var vs = pinv.MultiplyPoint(new Vector3(nx, ny, 0f));
-                MathX.Invert(cam, out var c2w);
                 return c2w.MultiplyPoint3x4(new Vector3(vs.x, vs.y, -vp.z));
             }
             float tan = Mathf.Tan(Fov * 0.5f * Mathf.Deg2Rad);
             var view = new Vector3(nx * tan * Aspect * vp.z, ny * tan * vp.z, -vp.z);
-            MathX.Invert(cam, out var c2w2);
-            return c2w2.MultiplyPoint3x4(view);
+            return c2w.MultiplyPoint3x4(view);
         }
     }
 
@@ -135,6 +134,20 @@ namespace Unity360.Engine
         public int SortingLayerID, SortingOrder;
         /// <summary>Materials made by Renderer.material (instances owned by this renderer).</summary>
         public bool[] Instanced = new bool[0];
+        // Scene3D's per-frame lookups, kept: the MeshFilter beside it (while its GameObject's components stay) and each
+        // material's state (while that slot holds the same material). 600 renderers a frame in CloverPit's room.
+        internal NMeshFilter FilterCache;
+        internal int FilterAt = -1;
+        internal Material[] StateKeys = new Material[0];
+        internal MaterialState[] States = new MaterialState[0];
+        int statesAt = -1;
+        public MaterialState StateOf(int slot, Material m)
+        {
+            if (statesAt != MaterialState.Replaced) { Array.Clear(States); statesAt = MaterialState.Replaced; }
+            if (slot >= States.Length) { Array.Resize(ref States, slot + 1); Array.Resize(ref StateKeys, slot + 1); }
+            if (!ReferenceEquals(StateKeys[slot], m) || States[slot] == null) { States[slot] = MaterialState.Of(m); StateKeys[slot] = m; }
+            return States[slot];
+        }
 
         public override void Load(ChobObject co, SceneBuild b)
         {
@@ -244,6 +257,18 @@ namespace Unity360.Engine
         public override void Load(ChobObject co, SceneBuild b) => Mesh = b.Resolve(Tree.Ptr(co.Tree, "m_Mesh")) as Mesh;
 
         public override void CopyFrom(NComponent src, Dictionary<NObject, NObject> map) { Mesh = ((NMeshFilter)src).Mesh; Owned = false; }
+
+        Mesh dataOf;
+        MeshData data;
+        /// <summary>MeshData.Of(Mesh), kept while Mesh is the same object (a weak table lookup a renderer a frame).</summary>
+        public MeshData Data
+        {
+            get
+            {
+                if (!ReferenceEquals(dataOf, Mesh) || data == null) { data = MeshData.Of(Mesh); dataOf = Mesh; }
+                return data;
+            }
+        }
     }
 
     /// <summary>Geometry and texture binding of Sprite assets.</summary>
@@ -852,6 +877,12 @@ namespace Unity360.Engine
         public int RenderQueue = -1;
         /// <summary>Bumped by keyword and matrix changes (render caches key on it).</summary>
         public int Version;
+        /// <summary>Scene3D's render queue for it, kept while Version and Shader stay (string tests per draw a frame).</summary>
+        public int QueueCached, QueueKeyVersion = -1;
+        public Shader QueueKeyShader;
+        /// <summary>The console host's draw flags for it (ConsoleHost3D), kept the same way.</summary>
+        public int HostFlags, HostFlagsVersion = -1;
+        public Shader HostFlagsShader;
 
         static readonly ConditionalWeakTable<Material, MaterialState> states = new ConditionalWeakTable<Material, MaterialState>();
 
@@ -866,7 +897,9 @@ namespace Unity360.Engine
             return s;
         }
 
-        public static void Set(Material m, MaterialState s) { states.Remove(m); states.Add(m, s); }
+        /// <summary>Bumped when a material's state is replaced (caches of MaterialState.Of results check it).</summary>
+        public static int Replaced;
+        public static void Set(Material m, MaterialState s) { states.Remove(m); states.Add(m, s); Replaced++; }
 
         void LoadFrom(ChobObject co)
         {
@@ -1055,6 +1088,27 @@ namespace Unity360.Engine
             s = new[] { (int)Tree.Int(tree, "m_Width"), (int)Tree.Int(tree, "m_Height") };
             if (tree != null) fileSizes.AddOrUpdate(t, s);
             return s;
+        }
+
+        /// <summary>
+        /// Whether a texture samples its nearest texel (FilterMode.Point): a script's filterMode (RenderingMaster's
+        /// render texture), else the asset's import setting (562 of CloverPit's 613 textures), else bilinear.
+        /// </summary>
+        public static bool PointFiltered(Texture t)
+        {
+            var no = Objects.Of(t);
+            if (no == null) return false;
+            if (no.Filter < 0)
+            {
+                // worked out once (the set_filterMode icall resets it): ~300 draws ask every frame
+                if (Props.TryGet<FilterMode>(t, "filterMode", out var fm)) no.Filter = (sbyte)(fm == FilterMode.Point ? 1 : 0);
+                else
+                {
+                    var tree = (no as NAsset)?.Source?.Tree;
+                    no.Filter = (sbyte)(tree != null && Tree.Int(Tree.Get(tree, "m_TextureSettings"), "m_FilterMode", 1) == 0 ? 1 : 0);
+                }
+            }
+            return no.Filter == 1;
         }
 
         public static int TextureWidth(Texture t)

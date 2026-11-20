@@ -64,7 +64,12 @@ namespace Unity360.Engine
             return t is UnityEngine.RenderTexture rt ? RtHeight(rt) : TextureHeight(t);
         }
         public static void UnityEngine_Texture__set_filterMode_Injected(System.IntPtr self, UnityEngine.FilterMode value)
-            => Props.Set(Bind.Obj<UnityEngine.Texture>(self), "filterMode", value, "engine Texture.filterMode");
+        {
+            var t = Bind.Obj<UnityEngine.Texture>(self);
+            Props.Set(t, "filterMode", value, "engine Texture.filterMode");
+            var no = Objects.Of(t);
+            if (no != null) no.Filter = -1;   // PointFiltered works it out again
+        }
         public static void UnityEngine_Texture__set_wrapMode_Injected(System.IntPtr self, UnityEngine.TextureWrapMode value)
             => Props.Set(Bind.Obj<UnityEngine.Texture>(self), "wrapMode", value, "engine Texture.wrapMode");
         public static void UnityEngine_Texture__set_anisoLevel_Injected(System.IntPtr self, int value) { }

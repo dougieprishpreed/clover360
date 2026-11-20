@@ -790,6 +790,7 @@ namespace Unity360.Engine
         {
             if (TraceName != null && GameObject != null && GameObject.Name.Contains(TraceName)) Log.Line($"TRACE animator {GameObject.Name} Rebind(keep={keepState}) frame {Clock.FrameCount} {Environment.StackTrace}");
             targets.Clear();
+            clipTargets.Clear();
             controlled.Clear();
             Data = ControllerData.Of(Controller);
             Initialized = Data != null;
@@ -1442,6 +1443,19 @@ namespace Unity360.Engine
             return found;
         }
 
+        // Each clip's bindings' targets in the clip's order, kept until Rebind (as targets is): Accumulate looked each
+        // up by its five-part key every frame (3% of host_native's room frame, the hash of a Type included).
+        readonly Dictionary<ClipData, Target[]> clipTargets = new Dictionary<ClipData, Target[]>(ReferenceEqualityComparer.Instance as IEqualityComparer<ClipData>);
+
+        Target[] TargetsOf(ClipData clip)
+        {
+            if (clipTargets.TryGetValue(clip, out var a)) return a;
+            a = new Target[clip.Bindings.Length];
+            for (int i = 0; i < a.Length; i++) a[i] = Bind(clip.Bindings[i]);
+            clipTargets[clip] = a;
+            return a;
+        }
+
         Target Bind(ClipData.Binding b)
         {
             var key = (b.Path, b.Attribute, b.TypeId, b.CustomType, b.Script);
@@ -1576,9 +1590,11 @@ namespace Unity360.Engine
                 else if (t < 0f) t = Math.Max(0f, len + t);   // played backwards from its start: from the clip's end
                 else t = Math.Min(len, t);
             }
-            foreach (var b in clip.Bindings)
+            var tgs = TargetsOf(clip);
+            for (int bi = 0; bi < tgs.Length; bi++)
             {
-                var tg = Bind(b);
+                var b = clip.Bindings[bi];
+                var tg = tgs[bi];
                 if (tg.Unbound != null) continue;
                 if (b.IsPPtr)
                 {

@@ -276,11 +276,7 @@ namespace Unity360.Engine
                 if (!Additive) { Scenes.ActiveHandle = scene.Handle; Clock.TimeSinceLevelLoadBase = Clock.Time; }
                 Loads++;
                 Log.Line($"SCENE loaded {name} (build {Index}): {build.GameObjects.Count} GameObjects, {build.Components.Count} components");
-                if (!Additive)
-                {
-                    var sf = AssetDb.File("level" + Index);
-                    if (sf != null) foreach (var o in sf.Ordered) if (o.Type == "RenderSettings") { Scene3D.LoadRenderSettings(o); break; }
-                }
+                if (!Additive) RenderSettingsOf(Index);
                 long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                 long calls0 = Clone.Calls, copied0 = Clone.Copied, tree0 = Clone.TreeTicks, fields0 = Clone.FieldTicks;
                 long bind0 = Behaviours.BindTicks, objs0 = Behaviours.BoundObjects, thunks0 = Behaviours.BoundThunks;
@@ -409,6 +405,7 @@ namespace Unity360.Engine
             scene.Path = path;
             if (!additive) { Scenes.ActiveHandle = scene.Handle; Clock.TimeSinceLevelLoadBase = Clock.Time; }
             var build = SceneBuild.Scene(file, scene.Handle);
+            if (!additive) RenderSettingsOf(index);
             if (!ControllerData.WarmScene(name)) ControllerData.ForgetBuilt();
             else while (ControllerData.WarmNext()) { }   // as the sliced loads do (SceneLoad's stage 4)
             Audio.PreloadFresh(restNow: true);   // the scene before is gone already (UnloadAll above)
@@ -428,6 +425,13 @@ namespace Unity360.Engine
                 MemoryLine();
             }
             AfterLoad(scene, index, additive);
+        }
+
+        /// <summary>A single load's scene lighting and fog (its level file's RenderSettings), as Unity applies them.</summary>
+        static void RenderSettingsOf(int index)
+        {
+            var sf = AssetDb.File("level" + index);
+            if (sf != null) foreach (var o in sf.Ordered) if (o.Type == "RenderSettings") { Scene3D.LoadRenderSettings(o); break; }
         }
 
         /// <summary>The managed callbacks the native player makes after a load.</summary>

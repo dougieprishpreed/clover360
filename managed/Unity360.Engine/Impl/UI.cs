@@ -491,6 +491,9 @@ namespace Unity360.Engine
             if (dst.SubMeshes.Count > SubMeshes.Count) dst.SubMeshes.RemoveRange(SubMeshes.Count, dst.SubMeshes.Count - SubMeshes.Count);
             dst.Topologies.Clear();
             dst.Topologies.AddRange(Topologies);
+            // New contents: the caches keyed on the version see them (the console's GPU copy of a world canvas's
+            // mesh was never sent again: the slot machine's top screen showed its first text, "7 7", for good).
+            dst.Version++;
             return dst;
         }
 

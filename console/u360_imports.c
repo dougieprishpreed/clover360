@@ -984,7 +984,8 @@ void i4_u3609_drawX5Fitem(wasmModuleInstance* inst, U32 args) {
     it->textures[0] = draw_texture((int)le32(a + 104));
     it->textures[1] = draw_texture((int)le32(a + 108));
     for (k = 0; k < 12; k++) it->params[k] = mode == 6 ? (k < 3 ? lef(a + 112 + 4 * k) : 0.0f) : lef(a + 128 + 4 * k);
-    it->stencil = le32(a + 124);
+    it->stencil = le32(a + 124) & 0xFFu;
+    it->filter = (le32(a + 124) >> 8) & 1u;   /* the stencil word's bit 8: FilterMode.Point */
     if (u360_cover_path != NULL) cover_mesh(it, tri, ntri, uv, nuv < npos ? nuv : npos);
     if (!clipped) {
         draw_item_unclipped(it, tri, ntri, pos, npos, uv, nuv, col, ncol, affine ? m : NULL, blend);
@@ -1586,6 +1587,7 @@ void i4_u3606_submit(wasmModuleInstance* inst, U32 data, U32 len) {
             it->textures[0] = it->textures[1] = -1;
             memset(it->params, 0, sizeof(it->params));
             it->stencil = 0;
+            it->filter = 0;
             for (k = 0; k < n; k++) {
                 const U8* s = d + p + 28 + k * 20;
                 u360_vertex* out = &draw_verts[draw_vert_count++];

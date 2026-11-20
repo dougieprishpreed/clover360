@@ -204,6 +204,19 @@ namespace Unity360.Engine
 
         public static bool FogOn;
         public static Color FogColor = Color.gray, Ambient = new Color(0.2f, 0.2f, 0.2f, 1f);
+
+        /// <summary>
+        /// CloverPit renders in linear colour space (PlayerSettings m_ActiveColorSpace 1) with lightsUseLinearIntensity
+        /// off: a light reaches the shaders as its colour x intensity taken to linear, the ambient as its linear value,
+        /// and the lit result is encoded for the sRGB frame buffer. 2.2 both ways (the shaders' encode is 1/2.2).
+        /// </summary>
+        public static float Lin(float c) => c > 0f ? (float)Math.Pow(c, 2.2) : 0f;
+        public static Color LightLinear(NLight l)
+        {
+            float i = Math.Max(0f, l.Intensity);
+            return new Color(Lin(l.Color.r * i), Lin(l.Color.g * i), Lin(l.Color.b * i), 1f);
+        }
+        public static Color AmbientLinear => new Color(Lin(Ambient.r), Lin(Ambient.g), Lin(Ambient.b), 1f);
         public static float FogStart, FogEnd = 300f, FogDensity = 0.01f;
         public static FogMode FogMode = FogMode.Linear;
 
@@ -219,6 +232,7 @@ namespace Unity360.Engine
             FogEnd = Tree.Float(t, "m_LinearFogEnd", 300f);
             FogDensity = Tree.Float(t, "m_FogDensity", 0.01f);
             Ambient = Tree.Color(t, "m_AmbientSkyColor");
+            Log.Line($"RENDERSETTINGS {rs.File?.Path}: fog {(FogOn ? FogMode.ToString() + " " + FogStart + "-" + FogEnd + " density " + FogDensity + " colour " + FogColor : "off")}; ambient mode {Tree.Int(t, "m_AmbientMode", 0)} {Ambient}");
         }
 
         static readonly List<View> views = new List<View>();
@@ -228,11 +242,13 @@ namespace Unity360.Engine
         {
             if (ms == null) return 2000;
             if (ms.RenderQueue >= 0) return ms.RenderQueue;
+            if (ms.QueueKeyVersion == ms.Version && ReferenceEquals(ms.QueueKeyShader, ms.Shader)) return ms.QueueCached;
             var shader = ms.Shader != null ? Objects.Of(ms.Shader)?.Name ?? "" : "";
-            if (ms.Keywords.Contains("TRANSPARENT") || shader.StartsWith("Particles", StringComparison.Ordinal) || shader.StartsWith("Sprites", StringComparison.Ordinal)
-                || shader.StartsWith("UI/", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro", StringComparison.Ordinal) || shader.Contains("Transparent"))
-                return 3000;
-            return 2000;
+            int q = ms.Keywords.Contains("TRANSPARENT") || shader.StartsWith("Particles", StringComparison.Ordinal) || shader.StartsWith("Sprites", StringComparison.Ordinal)
+                || shader.StartsWith("UI/", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro", StringComparison.Ordinal) || shader.Contains("Transparent")
+                ? 3000 : 2000;
+            ms.QueueCached = q; ms.QueueKeyVersion = ms.Version; ms.QueueKeyShader = ms.Shader;
+            return q;
         }
 
         static void Add(View v, Draw d)
@@ -340,10 +356,16 @@ namespace Unity360.Engine
             }
             else
             {
-                NMeshFilter mf = null;
-                foreach (var c in r.GameObject.Components) if (c is NMeshFilter f) { mf = f; break; }
+                var go = r.GameObject;
+                NMeshFilter mf = r.FilterCache;
+                if (r.FilterAt != go.ComponentsVersion || (mf != null && mf.Destroyed))
+                {
+                    mf = null;
+                    foreach (var c in go.Components) if (c is NMeshFilter f) { mf = f; break; }
+                    r.FilterCache = mf; r.FilterAt = go.ComponentsVersion;
+                }
                 if (mf == null) return;
-                md = MeshData.Of(mf.Mesh);
+                md = mf.Data;
             }
             if (md == null || md.Vertices.Length == 0) return;
             var world = r.GameObject.Transform.LocalToWorld;
@@ -353,7 +375,7 @@ namespace Unity360.Engine
                 if (md.Topologies[s] != MeshTopology.Triangles || md.SubMeshes[s].Length == 0) continue;
                 var mat = s < r.Materials.Length ? r.Materials[s] : r.Materials.Length > 0 ? r.Materials[r.Materials.Length - 1] : null;
                 if (mat == null) continue;
-                var ms = MaterialState.Of(mat);
+                var ms = r.StateOf(s, mat);
                 var d = NewDraw();
                 d.Mesh = md; d.SubMesh = s; d.World = world; d.Material = mat; d.Mat = ms; d.Kind = kind; d.Renderer = (Renderer)r.Managed; d.Skin = skin;
                 d.Texture = ms != null && ms.Textures.TryGetValue(mainTexId, out var tx) ? tx : null;
@@ -379,7 +401,8 @@ namespace Unity360.Engine
         {
             var root = cv.GameObject.Transform;
             float dist = (root.Position - v.Eye).sqrMagnitude;
-            WalkCanvas(v, root, dist);
+            clipDepth = 0;
+            WalkCanvas(v, root, root, dist);
         }
 
         // A canvas mesh's uv0 as Vector2s, kept while its mesh data and version stay (they were copied every frame).
@@ -397,37 +420,168 @@ namespace Unity360.Engine
             return uv;
         }
 
-        static void WalkCanvas(View v, NTransform t, float dist)
+        // UGUI masks in world canvases. The 3D path has no stencil: a Mask's graphic (its material replaces the
+        // stencil) is left out when it writes no colour (showMaskGraphic off: the slot machine's white "SlotMask"),
+        // and the graphics under it that test the stencil, or carry a RectMask2D clip rect, have their triangles
+        // clipped on the CPU to the mask's rectangle (its mesh's bounds in its own plane).
+        struct Clip3D { public Matrix4x4 ToLocal; public Rect R; }
+        static readonly Clip3D[] clips = new Clip3D[8];
+        static int clipDepth;
+        static readonly int stencilOpId3 = ShaderProps.Id("_StencilOp"), stencilCompId3 = ShaderProps.Id("_StencilComp"), colorMaskId3 = ShaderProps.Id("_ColorMask");
+
+        sealed class Clipped
+        {
+            public MeshData Source; public int SourceVersion = -1; public readonly MeshData Out = new MeshData();
+            public Matrix4x4 Key0, Key1; public Rect R0, R1; public int Count = -1;
+            public Vector2[] Uv = Array.Empty<Vector2>();
+        }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NCanvasRenderer, Clipped> clippedOf = new System.Runtime.CompilerServices.ConditionalWeakTable<NCanvasRenderer, Clipped>();
+        static readonly List<Vector3> cpPos = new List<Vector3>();
+        static readonly List<Vector4> cpUv = new List<Vector4>();
+        static readonly List<Color32> cpCol = new List<Color32>();
+        static readonly List<int> cpTri = new List<int>();
+        static readonly Vector3[] polyL = new Vector3[16], polyC = new Vector3[16], tmpL = new Vector3[16], tmpC = new Vector3[16];
+        static readonly Vector4[] polyU = new Vector4[16], tmpU = new Vector4[16];
+        static readonly Color[] polyK = new Color[16], tmpK = new Color[16];
+
+        /// <summary>The mesh under the first n clips, or md itself when none of it falls outside them (cached per renderer).</summary>
+        static MeshData ClipCanvasMesh(NCanvasRenderer cr, MeshData md, Matrix4x4 world, int n)
+        {
+            var tris = md.SubMeshes[0];
+            bool inside = true;
+            for (int k = 0; k < n && inside; k++)
+            {
+                var m = clips[k].ToLocal * world; var r = clips[k].R;
+                foreach (var p in md.Vertices)
+                {
+                    var q = m.MultiplyPoint3x4(p);
+                    if (q.x < r.xMin - 1e-5f || q.x > r.xMax + 1e-5f || q.y < r.yMin - 1e-5f || q.y > r.yMax + 1e-5f) { inside = false; break; }
+                }
+            }
+            if (inside) return md;
+            var c = clippedOf.GetOrCreateValue(cr);
+            var m0 = clips[0].ToLocal * world; var m1 = n > 1 ? clips[1].ToLocal * world : default;
+            if (ReferenceEquals(c.Source, md) && c.SourceVersion == md.Version && c.Count == n && c.Key0 == m0 && c.R0 == clips[0].R
+                && (n < 2 || (c.Key1 == m1 && c.R1 == clips[1].R)))
+                return c.Out;
+            c.Source = md; c.SourceVersion = md.Version; c.Count = n; c.Key0 = m0; c.R0 = clips[0].R;
+            if (n > 1) { c.Key1 = m1; c.R1 = clips[1].R; }
+            cpPos.Clear(); cpUv.Clear(); cpCol.Clear(); cpTri.Clear();
+            var uv0 = md.Uv[0]; var cols = md.Colors;
+            for (int t = 0; t + 2 < tris.Length; t += 3)
+            {
+                int cnt = 3;
+                for (int j = 0; j < 3; j++)
+                {
+                    int vi = tris[t + j];
+                    polyL[j] = md.Vertices[vi];
+                    polyU[j] = uv0 != null && vi < uv0.Length ? uv0[vi] : default;
+                    polyK[j] = cols != null && vi < cols.Length ? (Color)cols[vi] : Color.white;
+                }
+                for (int k = 0; k < n && cnt > 0; k++)
+                {
+                    var m = clips[k].ToLocal * world; var r = clips[k].R;
+                    for (int j = 0; j < cnt; j++) polyC[j] = m.MultiplyPoint3x4(polyL[j]);
+                    for (int side = 0; side < 4 && cnt > 0; side++)
+                    {
+                        int outN = 0;
+                        for (int j = 0; j < cnt; j++)
+                        {
+                            int j2 = (j + 1) % cnt;
+                            float da = Dist(polyC[j], r, side), db = Dist(polyC[j2], r, side);
+                            if (da >= 0 && outN < 15) { tmpL[outN] = polyL[j]; tmpC[outN] = polyC[j]; tmpU[outN] = polyU[j]; tmpK[outN] = polyK[j]; outN++; }
+                            if ((da >= 0) != (db >= 0) && outN < 15)
+                            {
+                                float f = da / (da - db);
+                                tmpL[outN] = Vector3.LerpUnclamped(polyL[j], polyL[j2], f); tmpC[outN] = Vector3.LerpUnclamped(polyC[j], polyC[j2], f);
+                                tmpU[outN] = Vector4.LerpUnclamped(polyU[j], polyU[j2], f); tmpK[outN] = Color.LerpUnclamped(polyK[j], polyK[j2], f);
+                                outN++;
+                            }
+                        }
+                        cnt = outN;
+                        for (int j = 0; j < cnt; j++) { polyL[j] = tmpL[j]; polyC[j] = tmpC[j]; polyU[j] = tmpU[j]; polyK[j] = tmpK[j]; }
+                    }
+                }
+                if (cnt < 3) continue;
+                int b = cpPos.Count;
+                for (int j = 0; j < cnt; j++) { cpPos.Add(polyL[j]); cpUv.Add(polyU[j]); cpCol.Add(polyK[j]); }
+                for (int j = 1; j + 1 < cnt; j++) { cpTri.Add(b); cpTri.Add(b + j); cpTri.Add(b + j + 1); }
+            }
+            var o = c.Out;
+            o.Vertices = cpPos.ToArray(); o.Uv[0] = cpUv.ToArray(); o.Colors = cpCol.ToArray();
+            o.SubMeshes[0] = cpTri.ToArray();
+            o.Version++;
+            if (c.Uv.Length != o.Vertices.Length) c.Uv = new Vector2[o.Vertices.Length];
+            for (int i = 0; i < c.Uv.Length; i++) c.Uv[i] = new Vector2(o.Uv[0][i].x, o.Uv[0][i].y);
+            return o;
+        }
+
+        /// <summary>How far inside one side of the rectangle a point lies (negative outside).</summary>
+        static float Dist(Vector3 q, Rect r, int side) => side switch { 0 => q.x - r.xMin, 1 => r.xMax - q.x, 2 => q.y - r.yMin, _ => r.yMax - q.y };
+
+        static void WalkCanvas(View v, NTransform root, NTransform t, float dist)
         {
             if (!t.GameObject.ActiveSelf) return;
+            int depthHere = clipDepth;
             foreach (var comp in t.GameObject.Components)
             {
                 if (!(comp is NCanvasRenderer cr)) continue;
                 if (traceCanvas != null && cr.Name.Contains(traceCanvas))
                     Log.Line($"CANVAS3D {cr.Name}: mesh {(cr.Mesh == null ? "none" : cr.Mesh.Vertices.Length + " verts")} alpha {cr.InheritedAlpha} color {cr.Color} tex {cr.Texture?.name} cull {cr.Cull} materials {cr.Materials.Length}");
                 if (cr.Mesh == null || cr.Mesh.Vertices.Length == 0) continue;
-                float alpha = cr.InheritedAlpha;
-                if (alpha <= 0.003f || cr.Color.a <= 0.003f) continue;
                 var md = cr.Mesh;
                 var tris = md.SubMeshes.Count > 0 ? md.SubMeshes[0] : null;
                 if (tris == null || tris.Length == 0) continue;
-                var uv = UvOf(cr, md);
                 var mat = cr.Materials.Length > 0 ? cr.Materials[0] : null;
-                if (mat == null && cr.Texture == null) continue;   // no material and no texture: Unity draws nothing
-                var col = cr.Color; col.a *= alpha;
                 var ms0 = MaterialState.Of(mat);
+                int op = 0, comp3 = 8, colorMask = 15;
+                if (ms0 != null)
+                {
+                    if (ms0.Floats.TryGetValue(stencilOpId3, out float fo)) op = (int)fo;
+                    if (ms0.Floats.TryGetValue(stencilCompId3, out float fc)) comp3 = (int)fc;
+                    if (ms0.Floats.TryGetValue(colorMaskId3, out float fm)) colorMask = (int)fm;
+                }
+                var world = t.LocalToWorld;
+                int n = comp3 == 3 ? depthHere : 0;   // tested against the masks above (Equal)
+                if (op == 2 && clipDepth < clips.Length)
+                {
+                    // a mask graphic: its mesh's rectangle clips what is under it
+                    var b0 = md.Vertices[0]; float x0 = b0.x, x1 = b0.x, y0 = b0.y, y1 = b0.y;
+                    foreach (var p in md.Vertices) { x0 = Math.Min(x0, p.x); x1 = Math.Max(x1, p.x); y0 = Math.Min(y0, p.y); y1 = Math.Max(y1, p.y); }
+                    MathX.Invert(world, out var inv);
+                    clips[clipDepth++] = new Clip3D { ToLocal = inv, R = Rect.MinMaxRect(x0, y0, x1, y1) };
+                }
+                if (colorMask == 0) continue;   // stencil only
+                float alpha = cr.InheritedAlpha;
+                if (alpha <= 0.003f || cr.Color.a <= 0.003f) continue;
+                if (mat == null && cr.Texture == null) continue;   // no material and no texture: Unity draws nothing
+                if (cr.Clip is Rect rc && n < clips.Length)
+                {
+                    // RectMask2D: the rect is in the root canvas's space
+                    MathX.Invert(root.LocalToWorld, out var rinv);
+                    var keep = clips[n];
+                    clips[n] = new Clip3D { ToLocal = rinv, R = rc };
+                    md = ClipCanvasMesh(cr, md, world, n + 1);
+                    clips[n] = keep;
+                }
+                else if (n > 0) md = ClipCanvasMesh(cr, md, world, n);
+                tris = md.SubMeshes[0];
+                if (tris.Length == 0) continue;
+                var uv = ReferenceEquals(md, cr.Mesh) ? UvOf(cr, md) : clippedOf.GetOrCreateValue(cr).Uv;
+                var col = cr.Color; col.a *= alpha;
                 var tex = cr.Texture;
                 // TextMesh Pro hands its canvas renderers no texture: the font atlas is the material's
                 if (tex == null && ms0 != null && ms0.Textures.TryGetValue(mainTexId, out var mt)) tex = mt;
                 var d = NewDraw();
                 if (SpritesAsMeshes) { d.Mesh = md; d.SubMesh = 0; }
-                d.Kind = 2; d.World = t.LocalToWorld; d.Material = mat; d.Mat = ms0; d.Texture = tex;
+                d.Kind = 2; d.World = world; d.Material = mat; d.Mat = ms0; d.Texture = tex;
                 d.Color = col; d.Queue = 3000; d.Vertices = md.Vertices; d.Uv = uv; d.Colors = md.Colors; d.Triangles = tris; d.Name = cr.Name;
                 d.Distance = dist;
                 d.Sequence = canvasSeq++;
                 v.Transparent.Add(d);
             }
-            foreach (var ch in t.Children) WalkCanvas(v, ch, dist);
+            foreach (var ch in t.Children) WalkCanvas(v, root, ch, dist);
+            clipDepth = depthHere;
         }
 
         /// <summary>
@@ -533,7 +687,9 @@ namespace Unity360.Engine
     {
         static NLight L6(IntPtr p) => Objects.At(p) as NLight;
         public static float UnityEngine_Light__get_intensity_Injected(IntPtr self) => L6(self)?.Intensity ?? 0f;
-        public static void UnityEngine_Light__set_intensity_Injected(IntPtr self, float value) { var l = L6(self); if (l != null) l.Intensity = value; }
+        // Unity keeps a light's intensity at 0 or more: LightFlickerScript sets 0.2 + 0.4 sin, and the room's one
+        // directional light took light away below 0 (the room pulsing dark every 2 s, rp05).
+        public static void UnityEngine_Light__set_intensity_Injected(IntPtr self, float value) { var l = L6(self); if (l != null) l.Intensity = Math.Max(0f, value); }
         public static void UnityEngine_Light__get_color_Injected(IntPtr self, out Color ret) => ret = L6(self)?.Color ?? Color.white;
         public static void UnityEngine_Light__set_color_Injected(IntPtr self, ref Color value) { var l = L6(self); if (l != null) l.Color = value; }
         public static float UnityEngine_Light__get_range_Injected(IntPtr self) => L6(self)?.Range ?? 10f;

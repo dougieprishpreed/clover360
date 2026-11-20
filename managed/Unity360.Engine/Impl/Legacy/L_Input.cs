@@ -25,7 +25,10 @@ namespace Unity360.Engine
 
         public static float L_UnityEngine_Input__GetAxisRaw(string axisName) => Inputs.AxisRaw(axisName, false);
 
-        public static bool L_UnityEngine_Input__get_mousePresent() => true;
+        /// <summary>Whether a mouse is there: false on the console (Unity's Xbox players report none), so UGUI's
+        /// StandaloneInputModule skips its mouse events (a GraphicRaycaster pass over every canvas each frame).</summary>
+        public static bool MousePresent = true;
+        public static bool L_UnityEngine_Input__get_mousePresent() => MousePresent;
 
         public static void L_UnityEngine_Input__INTERNAL_get_mousePosition(out Vector3 value) => value = new Vector3(Inputs.Current.Mouse.x, Inputs.Current.Mouse.y, 0);
 

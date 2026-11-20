@@ -468,6 +468,7 @@ internal static class Program
         }
         int replaced = ReplaceCalls(keep, engine);
         ReplaceHashes(keep, engine);
+        CacheEnumNames(keep, engine);
         var publicized = File.Exists(Path.Combine(inDir, "publicized_fields.txt"))
             ? new HashSet<string>(File.ReadAllLines(Path.Combine(inDir, "publicized_fields.txt")), StringComparer.Ordinal) : new HashSet<string>();
         GenerateCopies(keep, engine, publicized);
@@ -578,6 +579,37 @@ internal static class Program
                     }
                 }
         Console.WriteLine($"redirect: {n} hash computations now call Unity360.Engine.Hashes");
+        return n;
+    }
+
+    // CloverPit's PlatformDataMaster.EnumEntryToString<T>(T) is enumEntry.ToString(): under NativeAOT each one reads the
+    // enum's metadata (3.5% of host_native's room frame: GameplayData's _Ensure*Array check 40 names a frame). Its body
+    // becomes Platform.EnumName<T> (each value's ToString kept: the same strings).
+    static readonly (string type, string method)[] EnumNameMethods = { ("Panik.PlatformDataMaster", "EnumEntryToString") };
+
+    static int CacheEnumNames(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)
+    {
+        var platform = engine.MainModule.GetType(EngineNamespace + ".Platform")
+            ?? throw new InvalidOperationException("no Platform type in the engine");
+        var name = platform.Methods.First(x => x.Name == "EnumName" && x.HasGenericParameters);
+        int n = 0;
+        foreach (var asm in assemblies)
+            foreach (var t in AllTypes(asm.MainModule))
+                foreach (var m in t.Methods)
+                {
+                    if (!m.HasBody || !m.HasGenericParameters || m.GenericParameters.Count != 1 || m.Parameters.Count != 1 || m.HasThis) continue;
+                    if (!EnumNameMethods.Any(e => e.type == t.FullName && e.method == m.Name)) continue;
+                    if (m.ReturnType.FullName != "System.String" || m.Parameters[0].ParameterType != m.GenericParameters[0]) continue;
+                    var call = new GenericInstanceMethod(m.Module.ImportReference(name));
+                    call.GenericArguments.Add(m.GenericParameters[0]);
+                    m.Body = new MethodBody(m);
+                    var il = m.Body.GetILProcessor();
+                    il.Append(il.Create(OpCodes.Ldarg_0));
+                    il.Append(il.Create(OpCodes.Call, call));
+                    il.Append(il.Create(OpCodes.Ret));
+                    n++;
+                }
+        Console.WriteLine($"enum names: {n} methods take their names from Platform.EnumName");
         return n;
     }
 
