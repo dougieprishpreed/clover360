@@ -24,6 +24,16 @@ namespace Clover360.Player
         static readonly Dictionary<RenderTexture, Tex> rtCache = new Dictionary<RenderTexture, Tex>(ReferenceEqualityComparer.Instance as IEqualityComparer<RenderTexture>);
         static string texDir;
 
+        /// <summary>A runtime texture's pixels (a video's frame: top row first) as the preview's texture (bottom row first).</summary>
+        static Tex VideoTex(Texture t)
+        {
+            var rp = RuntimePixels.Get(t);
+            if (rp == null || rp.Channels != 4) return null;
+            var tx = new Tex { W = rp.W, H = rp.H, Rgba = new byte[rp.W * rp.H * 4] };
+            for (int y = 0; y < rp.H; y++) Buffer.BlockCopy(rp.Data, y * rp.W * 4, tx.Rgba, (rp.H - 1 - y) * rp.W * 4, rp.W * 4);
+            return tx;
+        }
+
         static Tex TexOf(Texture t)
         {
             if (t == null) return null;
@@ -215,6 +225,8 @@ namespace Clover360.Player
             col = target; cw = w; ch = h;
             if (dep.Length < w * h) dep = new float[w * h];
             Array.Fill(dep, float.MaxValue, 0, w * h);
+            if (sten.Length < w * h) sten = new byte[w * h];
+            Array.Clear(sten, 0, w * h);
             if (v.Clear == CameraClearFlags.SolidColor || v.Clear == CameraClearFlags.Skybox)
             {
                 var c = v.Clear == CameraClearFlags.Skybox ? (Scene3D.FogOn ? Scene3D.FogColor : new Color(0.1f, 0.1f, 0.12f)) : v.Background;
@@ -267,11 +279,14 @@ namespace Clover360.Player
             string shader = d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name ?? "" : "";
             bool lit = d.Kind != 5 && (shader.StartsWith("PSXEffects", StringComparison.Ordinal) || shader == "Standard" || shader.StartsWith("Legacy Shaders/Diffuse", StringComparison.Ordinal));
             bool cutout = d.Mat != null && (d.Mat.Keywords.Contains("CUTOUT") || d.Mat.Keywords.Contains("_ALPHATEST_ON"));
-            noDepth = canvasNoDepth && d.Kind == 2;
+            noDepth = canvasNoDepth && d.Kind == 2 || d.Pass != 0;   // Quick Outline's passes ignore depth
+            outlinePass = d.Pass;
             sdf3d = shader.StartsWith("TextMeshPro/Distance", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro/Mobile/Distance", StringComparison.Ordinal);
             float cutoff = d.Mat != null && d.Mat.Floats.TryGetValue(cutoffId, out var co) ? co : 0.5f;
             // as the console draws them: an outline hull without its front faces, a blended material with _ZWrite 1 writing depth
-            cullSign = d.Kind == 4 ? CullFrontSign : 0;
+            cullSign = d.Kind == 4 && d.Pass == 0 ? CullFrontSign : 0;
+            if ((d.Kind == 0 || d.Kind == 3) && d.Pass == 0 && d.Mat != null && d.Mat.Keywords.Contains("BFC") && d.Mat.Floats.TryGetValue(culId, out var cul))
+                cullSign = cul >= 1.5f ? -CullFrontSign : cul >= 0.5f ? CullFrontSign : 0;   // the material's Cull [_Cul] (2 back)
             blendDepth = blend && d.Kind != 1 && d.Kind != 2 && d.Mat != null && d.Mat.Floats.TryGetValue(zWriteId, out var zw) && zw >= 0.5f;
             premulTex = blend && d.Kind == 2 && d.Texture is RenderTexture && !sdf3d;   // the console's mode 46
             var mvp = v.Proj * v.ViewM * d.World;
@@ -342,11 +357,12 @@ namespace Clover360.Player
         /// <summary>SDF text's edge and sharpness for the triangles being drawn (TmpSdf).</summary>
         static float sdfEdge = 0.5f, sdfSharp = 5f;
 
-        static readonly int zWriteId = ShaderProps.Id("_ZWrite");
+        static readonly int zWriteId = ShaderProps.Id("_ZWrite"), culId = ShaderProps.Id("_Cul");
         /// <summary>U360_PREVIEW_CULL_SIGN (1 or -1): which screen winding an outline hull drops (the front faces).</summary>
         static readonly int CullFrontSign = int.TryParse(Environment.GetEnvironmentVariable("U360_PREVIEW_CULL_SIGN"), out int cs) ? cs : -1;
-        static int cullSign;
+        static int cullSign, outlinePass;
         static bool blendDepth, premulTex;
+        static byte[] sten = Array.Empty<byte>();
 
         static void Tri(V a, V b, V c, Tex tex, bool blend, bool cutout, float cutoff, bool sprite)
         {
@@ -384,6 +400,8 @@ namespace Clover360.Player
                         else { r *= tex.Rgba[ti] / 255f; g *= tex.Rgba[ti + 1] / 255f; bl *= tex.Rgba[ti + 2] / 255f; al *= tex.Rgba[ti + 3] / 255f; }
                     }
                     if (cutout && al < cutoff) continue;
+                    if (outlinePass == 1) { sten[i] = 1; continue; }   // the mask: the stencil only
+                    if (outlinePass == 2 && sten[i] == 1) continue;   // the fill: where the mask is not
                     int o = i * 4;
                     if (blend || sprite)
                     {
@@ -405,12 +423,13 @@ namespace Clover360.Player
         static void RasterItem(RenderList.Item it, float fullW, float fullH)
         {
             if (it.Screen == null || it.Triangles == null) return;
-            var tex = TexOf(it.Texture);
+            var tex = it.Texture is RenderTexture vrt && NVideoPlayer.FrameFor(vrt) is Texture vf ? VideoTex(vf) : TexOf(it.Texture);
             if (it.Texture is RenderTexture && tex == null) return;   // never drawn into: transparent (Effects.WasDrawn)
+            bool video = tex != null && it.Texture is RenderTexture && NVideoPlayer.FrameFor((RenderTexture)it.Texture) != null;
             string shader = it.Material != null && MaterialState.Of(it.Material)?.Shader is Shader sh ? Objects.Of(sh)?.Name ?? "" : "";
             bool sdf = shader.StartsWith("TextMeshPro/Distance", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro/Mobile", StringComparison.Ordinal);
             // a camera's render texture through a plain UI material: its texels premultiplied already (the console's mode 39)
-            bool premul = !sdf && it.Texture is RenderTexture && it.Effect < 0 && Effects.ModeOf(MaterialState.Of(it.Material)?.Shader) == 0;
+            bool premul = !video && !sdf && it.Texture is RenderTexture && it.Effect < 0 && Effects.ModeOf(MaterialState.Of(it.Material)?.Shader) == 0;
             float sx = cw / fullW, sy = ch / fullH;
             var saveDep = dep;
             // TextMesh Pro's face and underlay, as the console draws them (TmpSdf, sdf.frag): the underlay first

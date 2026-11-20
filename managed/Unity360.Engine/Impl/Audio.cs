@@ -453,6 +453,13 @@ namespace Unity360.Engine
             voices.Add(v);
         }
 
+        /// <summary>A voice of a clip the engine made (a video's soundtrack: Clip.Key names its converted .ogg) on source s.</summary>
+        public static void PlayVoice(NAudioSource s, Clip c)
+        {
+            if (s == null || c == null) return;
+            voices.Add(new Voice { Src = s, Clip = c, OneShot = true });
+        }
+
         public static void PlayOneShot(NAudioSource s, AudioClip clip, float volumeScale)
         {
             var c = ClipOf(clip);

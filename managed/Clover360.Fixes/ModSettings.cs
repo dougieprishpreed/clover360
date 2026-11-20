@@ -18,6 +18,14 @@ namespace Clover360.Fixes
 
         public static AutoMode Auto = AutoMode.On;
 
+        /// <summary>
+        /// Brightness steps 0-5 for a TV (the console's picture on a TV looked far darker than the PC game on a monitor:
+        /// CloverPit's dark room near black): the game's final image drawn to the screen through a gamma of 1 - step / 10.
+        /// Settings > Video and Audio's fullscreen line (a console has no window).
+        /// </summary>
+        public static int Brightness = 2;
+        public static float Gamma => 1f - Math.Clamp(Brightness, 0, 5) * 0.1f;
+
         static string path;
 
         public static void Load(string file)
@@ -33,6 +41,7 @@ namespace Clover360.Fixes
                     if (line.Length == 0 || line[0] == '#' || line[0] == ';' || eq <= 0) continue;
                     string key = line.Substring(0, eq).Trim().ToLowerInvariant(), value = line.Substring(eq + 1).Trim().ToLowerInvariant();
                     if (key == "auto_mode") Auto = value == "off" ? AutoMode.Off : value == "kept" ? AutoMode.Kept : AutoMode.On;
+                    else if (key == "brightness" && int.TryParse(value, out int b)) Brightness = Math.Clamp(b, 0, 5);
                 }
             }
             catch (Exception e) { Console.WriteLine("MODS settings not read: " + e.Message); }
@@ -46,10 +55,14 @@ namespace Clover360.Fixes
                 File.WriteAllText(path,
                     "# Clover360's optional features (also in Settings > Others)\n" +
                     "# auto_mode: off | on (the View button toggles the slot machine's auto mode) | kept (it stays on between rounds)\n" +
-                    "auto_mode=" + Auto.ToString().ToLowerInvariant() + "\n");
+                    "auto_mode=" + Auto.ToString().ToLowerInvariant() + "\n" +
+                    "# brightness: 0 (the game's own) to 5 (Settings > Video and Audio)\n" +
+                    "brightness=" + Brightness + "\n");
             }
             catch (Exception e) { Console.WriteLine("MODS settings not written: " + e.Message); }
         }
+
+        public static string BrightnessLabel() => "Brightness: " + Math.Clamp(Brightness, 0, 5);
 
         /// <summary>The settings line: the game's own "Auto Mode" (localized) and the value.</summary>
         public static string AutoLabel()
@@ -73,9 +86,20 @@ namespace Clover360.Fixes
             optionsText ??= typeof(MainMenuScript).GetMethod("OptionsUpdateText_Desktop", any);
             menuIndex ??= typeof(MainMenuScript).GetField("menuIndex", any);
             optionsText.Invoke(self, null);
-            if (menuIndex != null && (MainMenuScript.MenuIndex)menuIndex.GetValue(self) == MainMenuScript.MenuIndex.settingsOthers
-                && self.optionTexts != null && self.optionTexts.Length > 5)
+            var page = menuIndex != null ? (MainMenuScript.MenuIndex)menuIndex.GetValue(self) : MainMenuScript.MenuIndex.undefined;
+            if (page == MainMenuScript.MenuIndex.settingsOthers && self.optionTexts != null && self.optionTexts.Length > 5)
                 self.optionTexts[5].text = ModSettings.AutoLabel();
+            if (page == MainMenuScript.MenuIndex.settingsVideoAndAudio && self.optionTexts != null && self.optionTexts.Length > 0)
+                self.optionTexts[0].text = ModSettings.BrightnessLabel();
+        }
+
+        /// <summary>MainMenuScript.MFunc_FullscreenToggle (Settings > Video and Audio, first line): the brightness, 0-5 round.</summary>
+        [Replaces("MainMenuScript", "MFunc_FullscreenToggle")]
+        public static void MFunc_FullscreenToggle(MainMenuScript self, bool saveSettingsWhenClosing)
+        {
+            Sound.Play("SoundMenuSelect");
+            ModSettings.Brightness = (ModSettings.Brightness + 1) % 6;
+            ModSettings.Save();
         }
 
         /// <summary>MainMenuScript.MFunc_KeyboardLayout (Settings > Others, sixth line): the auto mode, Off - On - Kept.</summary>

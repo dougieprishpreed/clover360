@@ -2,7 +2,8 @@
 // Meshes kept on the GPU: the glue's vertex3d (u360_draw3d.inc) as a vertex shader, with the same arithmetic.
 // Model space in; the draw's model-view-projection (Unity's clip space, the camera's rect folded in), its world
 // rows for the lights; vertex lighting (ambient plus up to 8 lights, Unity's built-in attenuation approximated, in linear space),
-// fog on the clip w, the PS1 snap of positions to a coarse screen grid; then Vulkan's clip space as u360_3d.vert.
+// fog on the clip w, the PS1 snap of world positions to a grid (PSXEffects' WORLD_SPACE_SNAPPING: the clip position
+// moved by the view-projection of the step); then Vulkan's clip space as u360_3d.vert.
 // xost (xsdk docs/xsc.md): no branches (selects), a constant 8-light loop it unrolls, the block's matrix used where
 // it is (a copied mat4 is multiplied as its transpose), no second length(), and nothing a select drops may be NaN.
 layout(location = 0) in vec3 a_pos;
@@ -28,6 +29,7 @@ layout(set = 2, binding = 0) uniform Env {
     vec4 snap;               // grid, 1 / grid (0 off)
     vec4 lightPos[8];        // xyz, w 1 for a directional light (xyz towards it), else a point light at xyz
     vec4 lightColor[8];      // rgb (colour x intensity), w range
+    mat4 vp;                 // the view-projection (the world snap)
 } E;
 
 layout(location = 0) out vec4 v_color;
@@ -76,10 +78,9 @@ void main() {
     vec3 fogged = E.fogColor.rgb + (c.rgb - E.fogColor.rgb) * f;
     c.rgb = mix(fogged, c.rgb * f, D.params.y);   // additive fades to nothing
 
-    float on = step(0.5, E.snap.x) * step(1e-6, w);
-    float invw = 1.0 / max(w, 1e-6);
-    vec2 snapped = floor(clip.xy * invw * E.snap.x + 0.5) * E.snap.y * w;
-    clip.xy = mix(clip.xy, snapped, on);
+    float on = step(0.5, E.snap.x);
+    vec3 step3 = floor(wp * E.snap.x + 0.5) * E.snap.y - wp;
+    clip = clip + (E.vp * vec4(step3, 0.0)) * on;
 
     float flip = T.viewport.y < 0.0 ? -1.0 : 1.0;
     gl_Position = vec4(clip.x, clip.y * flip, (clip.z + clip.w) * 0.5, clip.w);

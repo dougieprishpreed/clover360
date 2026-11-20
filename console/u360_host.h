@@ -141,7 +141,7 @@ extern int u360_gpu_meshes;
 /* A view's lights and fog for those draws (the Env block): ambient rgb + fog mode (0 off, 1 linear, 2 exp,
  * 3 exp2); fog a, b (linear: f = a w + b), density, 0; fog colour rgb, 0; snap grid, 1 / grid, 0, 0; 8 light
  * positions (xyz, w 1 directional: xyz towards it); 8 light colours (rgb, w range). */
-#define U360_ENV3D 80
+#define U360_ENV3D 96
 
 typedef struct u360_frame {
     const u360_view* views;

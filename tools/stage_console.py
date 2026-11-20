@@ -306,6 +306,8 @@ def main():
     audio = entries_of(os.path.join(a.data, "audio"), ".ogg", False)
     packs = write_packs("CTEX", ctex, a.workers) + write_packs("AUDIO", audio, 1)
     plans = {"objects": plan(os.path.join(a.data, "objects"), (".chob", ".bin")),
+             # the intro videos' frames (tools/convert_video.py), streamed by the engine's VideoPlayer
+             "video": plan(os.path.join(a.data, "video"), (".v360",)) if os.path.isdir(os.path.join(a.data, "video")) else [],
              "": [(os.path.join(PACKS, f), f) for f in packs + [write_audio_info(audio)]]}
     # Each scene's sprite pages in first-draw order (the console's learned read-ahead starts from these; it writes its
     # own beside the XEX): the player's console plays' (console/learned, tools/import_learned.py) where there are any,

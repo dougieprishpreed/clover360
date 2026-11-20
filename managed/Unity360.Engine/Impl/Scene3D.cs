@@ -108,8 +108,13 @@ namespace Unity360.Engine
             return nb;
         }
 
-        /// <summary>The posed mesh's slot for a host that poses it (SkinOnHost): an id of its own, kept.</summary>
-        public MeshData PosedSlot => posed ??= new MeshData();
+        /// <summary>
+        /// The posed mesh's slot for a host that poses it (SkinOnHost): an id of its own, kept, apart from Posed()'s mesh.
+        /// They were one object: Posed() (an outline's hull) bumping its Version onto the frame number told the host the
+        /// frame's pose was made, and a hovered skinned object (the ringing phone) stopped moving on the console (rp07).
+        /// </summary>
+        public MeshData PosedSlot => hostSlot ??= new MeshData();
+        MeshData hostSlot;
 
         public MeshData Posed()
         {
@@ -292,10 +297,13 @@ namespace Unity360.Engine
             /// <summary>The world centre of its bounds when known: transparent draws sort by it, as Unity's do (not by the pivot).</summary>
             public bool Centered;
             public Vector3 Center;
+            /// <summary>Quick Outline's passes: 0 a plain draw; 1 its mask (the stencil marked over the object, nothing drawn,
+            /// depth ignored); 2 its fill (drawn on top where the mask is not, depth ignored, both faces).</summary>
+            public int Pass;
 
             internal void Reset()
             {
-                Centered = false;
+                Centered = false; Pass = 0;
                 Mesh = null; SubMesh = 0; World = default; Material = null; Mat = null; Texture = null; Color = Color.white;
                 Queue = 0; Distance = 0f; Kind = 0; Vertices = null; Uv = null; Colors = null; Triangles = null; Renderer = null;
                 Skin = null; Name = null; Sequence = 0;
@@ -516,7 +524,16 @@ namespace Unity360.Engine
                 if (mat == null) continue;
                 var ms = r.StateOf(s, mat);
                 int special = Special(ms);
-                if (special == SpecialStencilOnly) continue;
+                if (special == SpecialStencilOnly)
+                {
+                    // Quick Outline's mask: the object's own triangles marking the stencil the fill keeps off
+                    var dm = NewDraw();
+                    dm.Mesh = md; dm.SubMesh = sub; dm.World = world; dm.Material = mat; dm.Mat = ms; dm.Kind = kind; dm.Renderer = (Renderer)r.Managed; dm.Skin = skin;
+                    dm.Queue = Math.Max(QueueOf(ms, mat), 3100); dm.Name = r.Name; dm.Pass = 1;   // Quick Outline's Transparent+100
+                    dm.Centered = centered; dm.Center = center;
+                    Add(v, dm);
+                    continue;
+                }
                 if (special == SpecialOutlineFill)
                 {
                     // posed on the host, md is the bind pose: the hull is made from the managed pose (a hovered object's only)
@@ -550,7 +567,7 @@ namespace Unity360.Engine
             return k;
         }
 
-        static readonly int outlineColorId = ShaderProps.Id("_OutlineColor"), outlineWidthId = ShaderProps.Id("_OutlineWidth");
+        static readonly int outlineColorId = ShaderProps.Id("_OutlineColor"), outlineWidthId = ShaderProps.Id("_OutlineWidth"), zTestId = ShaderProps.Id("_ZTest");
         sealed class Hull { public Vector3[] Verts = Array.Empty<Vector3>(); public Color32[] Colors = Array.Empty<Color32>(); public Vector2[] Uv = Array.Empty<Vector2>(); }
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NRenderer, Hull[]> hulls = new System.Runtime.CompilerServices.ConditionalWeakTable<NRenderer, Hull[]>();
 
@@ -591,8 +608,10 @@ namespace Unity360.Engine
             }
             var d = NewDraw();
             d.Kind = 4; d.World = Matrix4x4.identity; d.Material = mat; d.Mat = ms; d.Texture = null; d.Color = Color.white;
+            // ZTest Always (Quick Outline's OutlineAll: CloverPit's): the fill on top outside the mask; else the old hull
+            d.Pass = ms.Floats.TryGetValue(zTestId, out var zt) && zt >= 7.5f ? 2 : 0;
             d.Vertices = h.Verts; d.Colors = h.Colors; d.Uv = h.Uv; d.Triangles = md.SubMeshes[sub];
-            d.Queue = QueueOf(ms, mat); d.Renderer = (Renderer)r.Managed; d.Name = r.Name;
+            d.Queue = d.Pass == 2 ? Math.Max(QueueOf(ms, mat), 3110) : QueueOf(ms, mat); d.Renderer = (Renderer)r.Managed; d.Name = r.Name;   // its Transparent+110
             d.Centered = true; d.Center = world.MultiplyPoint3x4(md.Bounds.center);
             Add(v, d);
         }

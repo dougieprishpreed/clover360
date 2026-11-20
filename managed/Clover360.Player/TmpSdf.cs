@@ -95,6 +95,31 @@ namespace Clover360.Player
             return Sharpness((b - a).magnitude, texels, p.Gradient);
         }
 
+        /// <summary>
+        /// A mesh's sharpness (TextMesh Pro's 3D text, a MeshRenderer): as Sharpness3D from its vertices and first uvs. It
+        /// was the gradient scale (a pixel a texel): far too sharp for small signs, whose thin strokes then dropped out
+        /// (the toy phone's "VOCE MI", rp07).
+        /// </summary>
+        public static float Sharpness3D(MeshData md, Texture tex, Matrix4x4 mvp, float w, float h, P p)
+        {
+            var u4 = md?.Uv[0];
+            if (md == null || u4 == null || tex == null) return p.Gradient;
+            int tw = Icalls.TextureWidth(tex), th = Icalls.TextureHeight(tex), at = -1, n = Math.Min(md.Vertices.Length, u4.Length);
+            float texels = 0f;
+            for (int q = 0; q + 3 < n && q < 32; q += 4)
+            {
+                float dx = (u4[q + 2].x - u4[q].x) * tw, dy = (u4[q + 2].y - u4[q].y) * th;
+                float t = (float)Math.Sqrt(dx * dx + dy * dy);
+                if (t > texels) { texels = t; at = q; }
+            }
+            if (at < 0 || texels < 1e-3f) return p.Gradient;
+            var pa = md.Vertices[at]; var pb = md.Vertices[at + 2];
+            Vector4 ca = mvp * new Vector4(pa.x, pa.y, pa.z, 1f), cb = mvp * new Vector4(pb.x, pb.y, pb.z, 1f);
+            if (ca.w <= 1e-6f || cb.w <= 1e-6f) return p.Gradient;
+            float ex = (cb.x / cb.w - ca.x / ca.w) * 0.5f * w, ey = (cb.y / cb.w - ca.y / ca.w) * 0.5f * h;
+            return Sharpness((float)Math.Sqrt(ex * ex + ey * ey), texels, p.Gradient);
+        }
+
         /// <summary>A 3D draw's sharpness: its quad's diagonal projected (mvp) into a target of w x h pixels.</summary>
         public static float Sharpness3D(Vector3[] pos, Vector2[] uv, Texture tex, Matrix4x4 mvp, float w, float h, P p)
         {

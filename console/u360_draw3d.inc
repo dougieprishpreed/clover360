@@ -16,7 +16,11 @@
  * draw_env(args): the lights and fog for the draws after it (until the next draw_env):
  *   f32 ambient r g b, u32 fog (0 off, 1 linear, 2 exp, 3 exp2), f32 start end density, f32 fog r g b,
  *   u32 lights, then per light 12 f32: type (0 spot, 1 directional, 2 point), x y z (position, or
- *   for a directional light the direction toward it), r g b (colour x intensity), range, 4 unused.
+ *   for a directional light the direction toward it), r g b (colour x intensity), range, 4 unused; at byte 428
+ *   (after 8 lights' room) 16 f32 the view's view-projection (column-major), for the PS1 snap.
+ * The PS1 snap (a draw's snap grid > 0: PSXEffects' WORLD_SPACE_SNAPPING, _VertexSnappingDetail cells a unit): the
+ *   vertex's world position to the grid, its clip position moved by the view-projection of the difference. Fixed in
+ *   the world, it no longer moved posters and photos against the walls and desk they lie on as the camera turned.
  *   The ambient and light colours are linear (CloverPit renders in linear space); lit vertices go back by 1/2.2.
  * draw_mesh(args): u32 mesh, first index, index count, texture (-1 none), flags (1 lit, 2 cutout,
  *   4 transparent, 8 additive, 16 its own vertices: n, pos, uv, col and a u32 triangle list
@@ -29,7 +33,9 @@
  * flags 32: TextMesh Pro SDF text (mode 44). flags 64: the texture sampled nearest (FilterMode.Point). flags 128 and
  * 256: its U and V repeat (else clamp). flags 512: blended and writing depth (mode 45). flags 1024: blended, its texture a
  * camera's render texture, premultiplied already (mode 46: the slot screen). flags 2048 (with 32): an SDF text's underlay,
- * its colour the draw's alone (the vertex colours' alpha only).
+ * its colour the draw's alone (the vertex colours' alpha only). flags 4096: Quick Outline's mask (mode 47: the stencil set to
+ * 1 over the object, depth ignored, no colour); flags 8192: its fill (mode 48: blended where the stencil is not 1, depth
+ * ignored, both faces).
  * The items: mode 40 opaque, 41 alpha blended, 42 cut out (blend alpha = cutoff), 43 additive, 44 SDF text,
  * 45 alpha blended writing depth.
  *
@@ -65,6 +71,7 @@ static struct {
     float fs, fe, fd, fr, fg, fb;
     unsigned lights;
     light3d light[8];
+    float vp[16];   /* the view's view-projection, the camera's rect folded in (the world snap) */
 } env3d;
 
 const u360_mesh3d* u360_mesh3d_at(unsigned id) {
@@ -230,6 +237,25 @@ void i4_u3609_meshX5Fskin(wasmModuleInstance* inst, U32 dst, U32 src, U32 nbones
     d->m.version = ++mesh_versions;
 }
 
+/* A camera over part of its target (Camera.rect): its clip space folded into the target's (Unity's pixel rect, y from
+ * the bottom, as the views' scissors take it). */
+static void fold_view_rect(float* m) {
+    const u360_view* cv;
+    float tw, th;
+    unsigned k;
+    if (draw_view_count == 0) return;
+    cv = &draw_views[draw_view_count - 1];
+    tw = cv->tw ? (float)cv->tw : 1.0f; th = cv->th ? (float)cv->th : 1.0f;
+    if (cv->w > 0.0f && cv->h > 0.0f && (cv->x != 0.0f || cv->y != 0.0f || cv->w < tw || cv->h < th)) {
+        float sx = cv->w / tw, ox = (2.0f * cv->x + cv->w) / tw - 1.0f;
+        float sy = cv->h / th, oy = (2.0f * cv->y + cv->h) / th - 1.0f;
+        for (k = 0; k < 4; k++) {
+            m[k * 4] = sx * m[k * 4] + ox * m[k * 4 + 3];
+            m[k * 4 + 1] = sy * m[k * 4 + 1] + oy * m[k * 4 + 3];
+        }
+    }
+}
+
 /* This frame's env block for the GPU's draws, with the snap grid a draw asks for. */
 static int env_block(float snap) {
     float* e;
@@ -244,6 +270,7 @@ static int env_block(float snap) {
     e[6] = env3d.fd;
     e[8] = env3d.fr; e[9] = env3d.fg; e[10] = env3d.fb;
     e[12] = snap; e[13] = snap > 0.0f ? 1.0f / snap : 0.0f;
+    memcpy(e + 80, env3d.vp, 16 * sizeof(float));
     for (i = 0; i < env3d.lights; i++) {
         const light3d* l = &env3d.light[i];
         float* lp = e + 16 + i * 4;
@@ -275,6 +302,11 @@ void i4_u3608_drawX5Fenv(wasmModuleInstance* inst, U32 args) {
         env3d.light[i].x = lef(l + 4); env3d.light[i].y = lef(l + 8); env3d.light[i].z = lef(l + 12);
         env3d.light[i].r = lef(l + 16); env3d.light[i].g = lef(l + 20); env3d.light[i].b = lef(l + 24);
         env3d.light[i].range = lef(l + 28);
+    }
+    memset(env3d.vp, 0, sizeof(env3d.vp));
+    if (srt_mem_ok(args, 428 + 64)) {
+        for (i = 0; i < 16; i++) env3d.vp[i] = lef(p + 428 + 4 * i);
+        if (draw_view_count > 0) fold_view_rect(env3d.vp);
     }
     draw_env_cur = -1;   /* the next GPU draw makes this env's block */
 }
@@ -336,11 +368,18 @@ static void vertex3d(u360_vertex3d* o, const float* mvp, const float* w, const f
         if (flags & 8) { r *= f; g *= f; b *= f; }   /* additive fades to nothing */
         else { r = env3d.fr + (r - env3d.fr) * f; g = env3d.fg + (g - env3d.fg) * f; b = env3d.fb + (b - env3d.fb) * f; }
     }
-    if (snap > 0.0f && cw > 1e-6f) {
-        /* the PS1 vertex jitter: positions snapped to a coarse grid on the screen */
-        float inv = 1.0f / cw;
-        cx = (float)floor(cx * inv * snap + 0.5f) / snap * cw;
-        cy = (float)floor(cy * inv * snap + 0.5f) / snap * cw;
+    if (snap > 0.0f) {
+        /* the PS1 snap: the world position to the grid, the clip position moved by the view-projection of the step */
+        const float* V = env3d.vp;
+        float wx = w[0] * x + w[1] * y + w[2] * z + w[3];
+        float wy = w[4] * x + w[5] * y + w[6] * z + w[7];
+        float wz = w[8] * x + w[9] * y + w[10] * z + w[11];
+        float inv = 1.0f / snap;
+        float dx = (float)floor(wx * snap + 0.5f) * inv - wx, dy = (float)floor(wy * snap + 0.5f) * inv - wy, dz = (float)floor(wz * snap + 0.5f) * inv - wz;
+        cx += V[0] * dx + V[4] * dy + V[8] * dz;
+        cy += V[1] * dx + V[5] * dy + V[9] * dz;
+        cz += V[2] * dx + V[6] * dy + V[10] * dz;
+        cw += V[3] * dx + V[7] * dy + V[11] * dz;
     }
     o->x = cx; o->y = cy; o->z = cz; o->w = cw;
     o->u = uv ? uv[0] : 0.0f;
@@ -410,12 +449,22 @@ static void gpu_vs_ref(const float* D, const float* E, const float* pos, const f
         float fogged = E[8 + i] + (c[i] - E[8 + i]) * f, faded = c[i] * f;
         c[i] = fogged + (faded - fogged) * D[33];
     }
-    s = (E[12] >= 0.5f ? 1.0f : 0.0f) * (cw >= 1e-6f ? 1.0f : 0.0f);
-    t = 1.0f / (cw > 1e-6f ? cw : 1e-6f);
+    s = E[12] >= 0.5f ? 1.0f : 0.0f;
+    t = 0.0f;
     {
-        float sx = (float)floor(cx * t * E[12] + 0.5f) * E[13] * cw, sy = (float)floor(cy * t * E[12] + 0.5f) * E[13] * cw;
-        cx = cx + (sx - cx) * s;
-        cy = cy + (sy - cy) * s;
+        /* the world snap: the world position to the grid, the clip position moved by the view-projection (E 80-95) */
+        const float* W = D + 16;
+        const float* V = E + 80;
+        float wx = W[0] * px + W[1] * py + W[2] * pz + W[3];
+        float wy = W[4] * px + W[5] * py + W[6] * pz + W[7];
+        float wz = W[8] * px + W[9] * py + W[10] * pz + W[11];
+        float dx = (float)floor(wx * E[12] + 0.5f) * E[13] - wx, dy = (float)floor(wy * E[12] + 0.5f) * E[13] - wy;
+        float dz = (float)floor(wz * E[12] + 0.5f) * E[13] - wz;
+        cx += (V[0] * dx + V[4] * dy + V[8] * dz) * s;
+        cy += (V[1] * dx + V[5] * dy + V[9] * dz) * s;
+        cz += (V[2] * dx + V[6] * dy + V[10] * dz) * s;
+        cw += (V[3] * dx + V[7] * dy + V[11] * dz) * s;
+        (void)t;
     }
     out[0] = cx; out[1] = cy; out[2] = cz; out[3] = cw;
     for (i = 0; i < 4; i++) out[4 + i] = c[i] < 0.0f ? 0.0f : c[i] > 1.0f ? 1.0f : c[i];
@@ -454,20 +503,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     snap = lef(p + 152);
     cull = le32(p + 156);
     if (flags & 32) { sdf_scale = lef(p + 160); sdf_du = lef(p + 164); sdf_dv = lef(p + 168); }
-    {
-        /* A camera over part of its target (Camera.rect): its clip space folded into the target's (Unity's
-         * pixel rect, y from the bottom, as the views' scissors take it). */
-        const u360_view* cv = &draw_views[draw_view_count - 1];
-        float tw = cv->tw ? (float)cv->tw : 1.0f, th = cv->th ? (float)cv->th : 1.0f;
-        if (cv->w > 0.0f && cv->h > 0.0f && (cv->x != 0.0f || cv->y != 0.0f || cv->w < tw || cv->h < th)) {
-            float sx = cv->w / tw, ox = (2.0f * cv->x + cv->w) / tw - 1.0f;
-            float sy = cv->h / th, oy = (2.0f * cv->y + cv->h) / th - 1.0f;
-            for (k = 0; k < 4; k++) {
-                mvp[k * 4] = sx * mvp[k * 4] + ox * mvp[k * 4 + 3];
-                mvp[k * 4 + 1] = sy * mvp[k * 4 + 1] + oy * mvp[k * 4 + 3];
-            }
-        }
-    }
+    fold_view_rect(mvp);
     if (flags & 16) {
         if (!srt_mem_ok(args, 52 * 4)) return;
         own_n = le32(p + 184); own_tris = le32(p + 200);
@@ -489,7 +525,8 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     if (count == 0) return;
     if (!draw_grow((void**)&draw_items, &draw_item_cap, draw_item_count + 1, sizeof(u360_item))) return;
     /* 45: blended and writing depth (flags 512: a material's _ZWrite 1 with alpha blending) */
-    mode = (flags & 32) ? 44u : (flags & 8) ? 43u : (flags & 4) ? ((flags & 1024) ? 46u : (flags & 512) ? 45u : 41u) : (flags & 2) ? 42u : 40u;
+    mode = (flags & 4096) ? 47u : (flags & 8192) ? 48u : (flags & 32) ? 44u : (flags & 8) ? 43u
+         : (flags & 4) ? ((flags & 1024) ? 46u : (flags & 512) ? 45u : 41u) : (flags & 2) ? 42u : 40u;
 #ifdef U360_HOST_NATIVE
     if (check3d < 0) check3d = getenv("U360_CHECK3D") && *getenv("U360_CHECK3D") == '1';
 #endif

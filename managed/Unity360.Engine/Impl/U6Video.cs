@@ -7,7 +7,11 @@ namespace Unity360.Engine
 {
     /// <summary>
     /// VideoPlayer: clip, play state and time (in the player's time update mode), so scripts that
-    /// wait for a clip's end see it end. Frames are not decoded yet (the target stays as it was).
+    /// wait for a clip's end see it end. Frames come from the clip's converted frames (tools/convert_video.py:
+    /// GameData/video/key.v360, LZ4 RGBA frames read as they are shown, the file kept open while it plays) into a
+    /// runtime texture of the player's own, which hosts draw wherever its target render texture is drawn
+    /// (FrameFor); its sound (GameData/audio/key.ogg) plays from the start as a 2D voice at SetDirectAudioVolume's
+    /// volume. CloverPit's logo intros were black screens (rp07).
     /// </summary>
     public sealed class NVideoPlayer : NComponent
     {
@@ -45,15 +49,133 @@ namespace Unity360.Engine
         public override void Activated(bool on)
         {
             if (on && PlayOnAwake && !Playing) Play();
-            if (!on) { Playing = false; Paused = false; Time = 0; }
+            if (!on) { Playing = false; Paused = false; Time = 0; StopFrames(); }
         }
 
         public void Play()
         {
             if (Clip == null) return;
             Prepared = true;
+            bool was = Playing;
             Playing = true;
             Paused = false;
+            if (!was) StartFrames();
+        }
+
+        // ---- frames and sound ----
+        sealed class Frames
+        {
+            public System.IO.FileStream F;
+            public int W, H, N;
+            public double Fps;
+            public uint[] Off, Len;
+            public byte[] Packed = Array.Empty<byte>(), Pixels;
+            public Texture2D Tex;
+            public int Shown = -1, Version;
+        }
+        Frames frames;
+        public float AudioVolume = 1f;
+        NAudioSource soundSource;
+
+        static string KeyOf(VideoClip c)
+        {
+            var src = (Objects.Of(c) as NAsset)?.Source;
+            if (src == null) return null;
+            string k = src.File.Path.Replace('/', '_');
+            if (k.EndsWith(".chob")) k = k.Substring(0, k.Length - 5);
+            return k + "_" + IdText.Of(src.PathId);
+        }
+
+        void StartFrames()
+        {
+            StopFrames();
+            string key = KeyOf(Clip);
+            if (key == null || AssetDb.Root == null) return;
+            string fn = System.IO.Path.Combine(AssetDb.Root, "video", key + ".v360");
+            try
+            {
+                if (!System.IO.File.Exists(fn)) return;
+                var f = new System.IO.FileStream(fn, System.IO.FileMode.Open, System.IO.FileAccess.Read, System.IO.FileShare.Read, 65536);
+                var head = new byte[20];
+                f.ReadExactly(head, 0, 20);
+                if (head[0] != (byte)'V' || head[1] != (byte)'3') { f.Dispose(); return; }
+                var fr = new Frames { F = f, W = BitConverter.ToInt32(head, 4), H = BitConverter.ToInt32(head, 8), N = BitConverter.ToInt32(head, 12) };
+                fr.Fps = BitConverter.ToInt32(head, 16) / 1000.0;
+                var table = new byte[fr.N * 8];
+                f.ReadExactly(table, 0, table.Length);
+                fr.Off = new uint[fr.N]; fr.Len = new uint[fr.N];
+                for (int i = 0; i < fr.N; i++) { fr.Off[i] = BitConverter.ToUInt32(table, i * 8); fr.Len[i] = BitConverter.ToUInt32(table, i * 8 + 4); }
+                fr.Pixels = new byte[fr.W * fr.H * 4];
+                fr.Tex = Lifecycle.NewManaged<Texture2D>();   // as the fonts' atlases (no Texture2D creation icall here)
+                Objects.Register(fr.Tex, new NAsset(), "Video Frame " + Clip.name);
+                Icalls.RuntimeTexture(fr.Tex, fr.W, fr.H, (int)TextureFormat.RGBA32);
+                frames = fr;
+                ShowFrame(0);
+            }
+            catch (Exception e) { Log.Line("VIDEO " + fn + " not played: " + e.Message); frames = null; }
+            // the soundtrack, 2D, from the start
+            var clip = new Audio.Clip { Key = key, Name = Clip.name, Channels = 2, Frequency = 48000, Stream = true };
+            clip.Frames = (long)(Length(Clip) * 48000);
+            soundSource ??= new NAudioSource();
+            soundSource.Volume = AudioVolume;
+            Audio.PlayVoice(soundSource, clip);
+        }
+
+        public void StopFramesPublic() => StopFrames();
+        public void SetVolume(float v) { AudioVolume = v; if (soundSource != null) soundSource.Volume = v; }
+
+        void StopFrames()
+        {
+            if (frames != null) { try { frames.F.Dispose(); } catch { } frames = null; }
+            if (soundSource != null) Audio.StopAll(soundSource);
+        }
+
+        void ShowFrame(int i)
+        {
+            var fr = frames;
+            if (fr == null || fr.N == 0) return;
+            i = Math.Clamp(i, 0, fr.N - 1);
+            if (i == fr.Shown) return;
+            int len = (int)fr.Len[i];
+            if (fr.Packed.Length < len) fr.Packed = new byte[len];
+            fr.F.Position = fr.Off[i];
+            fr.F.ReadExactly(fr.Packed, 0, len);
+            Lz4Block(fr.Packed, len, fr.Pixels);
+            fr.Shown = i;
+            RuntimePixels.Set(fr.Tex, fr.Pixels, fr.W, fr.H, 4, ++fr.Version);
+        }
+
+        /// <summary>An LZ4 block (no frame header) into dst, which holds exactly its output.</summary>
+        static void Lz4Block(byte[] src, int n, byte[] dst)
+        {
+            int s = 0, d = 0;
+            while (s < n)
+            {
+                int token = src[s++];
+                int lit = token >> 4;
+                if (lit == 15) { int b; do { b = src[s++]; lit += b; } while (b == 255); }
+                Buffer.BlockCopy(src, s, dst, d, lit); s += lit; d += lit;
+                if (s >= n) break;
+                int off = src[s] | (src[s + 1] << 8); s += 2;
+                int m = token & 15;
+                if (m == 15) { int b; do { b = src[s++]; m += b; } while (b == 255); }
+                m += 4;
+                int from = d - off;
+                if (off >= m) { Buffer.BlockCopy(dst, from, dst, d, m); d += m; }
+                else for (int k = 0; k < m; k++) dst[d++] = dst[from + k];
+            }
+        }
+
+        /// <summary>The frame texture a playing video shows in rt, its target (hosts draw it in rt's place), or null.</summary>
+        public static Texture FrameFor(RenderTexture rt)
+        {
+            if (rt == null) return null;
+            for (int i = 0; i < All.Count; i++)
+            {
+                var p = All[i];
+                if (!p.Destroyed && p.frames != null && ReferenceEquals(p.Target, rt)) return p.frames.Tex;
+            }
+            return null;
         }
 
         public static double Length(VideoClip c)
@@ -76,6 +198,11 @@ namespace Unity360.Engine
                 {
                     if (p.Looping) p.Time = len > 0 ? p.Time % len : 0;
                     else { p.Time = len; p.Playing = false; }
+                }
+                if (p.frames != null)
+                {
+                    try { p.ShowFrame((int)(p.Time * p.frames.Fps)); }
+                    catch (Exception e) { Log.Line("VIDEO frame not read: " + e.Message); p.StopFrames(); }
                 }
             }
         }
@@ -112,7 +239,7 @@ namespace Unity360.Engine
         public static void UnityEngine_Video_VideoPlayer__set_playOnAwake_Injected(IntPtr self, bool value) { var p = VP(self); if (p != null) p.PlayOnAwake = value; }
         public static void UnityEngine_Video_VideoPlayer__Play_Injected(IntPtr self) => VP(self)?.Play();
         public static void UnityEngine_Video_VideoPlayer__Pause_Injected(IntPtr self) { var p = VP(self); if (p != null) p.Paused = true; }
-        public static void UnityEngine_Video_VideoPlayer__Stop_Injected(IntPtr self) { var p = VP(self); if (p != null) { p.Playing = false; p.Paused = false; p.Time = 0; } }
+        public static void UnityEngine_Video_VideoPlayer__Stop_Injected(IntPtr self) { var p = VP(self); if (p != null) { p.Playing = false; p.Paused = false; p.Time = 0; p.StopFramesPublic(); } }
         public static bool UnityEngine_Video_VideoPlayer__get_isPlaying_Injected(IntPtr self) => VP(self) is NVideoPlayer p && p.Playing && !p.Paused;
         public static bool UnityEngine_Video_VideoPlayer__get_isPaused_Injected(IntPtr self) => VP(self)?.Paused ?? false;
         public static bool UnityEngine_Video_VideoPlayer__get_canSetTime_Injected(IntPtr self) => true;
@@ -139,7 +266,7 @@ namespace Unity360.Engine
         public static ulong UnityEngine_Video_VideoPlayer__get_frameCount_Injected(IntPtr self) => VP(self)?.Clip is VideoClip c ? UnityEngine_Video_VideoClip__get_frameCount_Injected(c.m_CachedPtr) : 0;
         public static float UnityEngine_Video_VideoPlayer__get_frameRate_Injected(IntPtr self) => VP(self)?.Clip is VideoClip c ? (float)UnityEngine_Video_VideoClip__get_frameRate_Injected(c.m_CachedPtr) : 0;
         public static double UnityEngine_Video_VideoPlayer__get_length_Injected(IntPtr self) => VP(self)?.Clip is VideoClip c ? NVideoPlayer.Length(c) : 0;
-        public static void UnityEngine_Video_VideoPlayer__SetDirectAudioVolume_Injected(IntPtr self, ushort trackIndex, float volume) { }
+        public static void UnityEngine_Video_VideoPlayer__SetDirectAudioVolume_Injected(IntPtr self, ushort trackIndex, float volume) { var p = VP(self); if (p != null) p.SetVolume(volume); }
         public static void UnityEngine_Video_VideoPlayer__SetDirectAudioMute_Injected(IntPtr self, ushort trackIndex, bool mute) { }
     }
 }

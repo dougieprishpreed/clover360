@@ -554,6 +554,30 @@ namespace Clover360.Player
                 if (root == null) Console.WriteLine("  TREE no " + want); else Node(root.Transform, "  ");
                 return;
             }
+            if (inspect != null && inspect.StartsWith("comp:"))
+            {
+                // comp:TypeName: every live component of that script type and its fields (public and private)
+                string want = inspect.Substring(5);
+                const System.Reflection.BindingFlags anyf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset) continue;
+                    foreach (var c in g.Components)
+                    {
+                        if (c.Managed == null || c.Managed.GetType().Name != want) continue;
+                        var sb = new System.Text.StringBuilder($"  COMP {g.Name} active={g.ActiveInHierarchy}:");
+                        foreach (var fi in c.Managed.GetType().GetFields(anyf))
+                        {
+                            object v; try { v = fi.GetValue(c.Managed); } catch { v = "?"; }
+                            string vs = v is System.Collections.IList l && !(v is string) ? $"[{l.Count}]" : v?.ToString() ?? "null";
+                            if (vs.Length > 80) vs = vs.Substring(0, 80);
+                            sb.Append(' ').Append(fi.Name).Append('=').Append(vs);
+                        }
+                        Console.WriteLine(sb.ToString());
+                    }
+                }
+                return;
+            }
             if (inspect == "slottext" && SlotMachineScript.instance != null)
             {
                 // the slot machine's texts (the LED top line, the spin total, the score pop-ups): font, material and its SDF settings
@@ -608,6 +632,7 @@ namespace Clover360.Player
                             foreach (var kv in ms.Textures) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value?.name}");
                             foreach (var kv in ms.Vectors) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value}");
                             foreach (var kv in ms.Floats) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value}");
+                            foreach (var kv in ms.TexST) if (kv.Value != new UnityEngine.Vector4(1, 1, 0, 0)) sb.Append($" ST{ShaderProps.Name(kv.Key)}={kv.Value}");
                             Console.WriteLine(sb.ToString());
                         }
                     }

@@ -1041,14 +1041,19 @@ namespace Clover360.Player
         static readonly int shadowTex = ShaderProps.Id("_ShadowTex"), skyGlowTex = ShaderProps.Id("_SkyGlowTex");
         static readonly int rayT = ShaderProps.Id("t"), rayWidth = ShaderProps.Id("textureWidth"), raySpeed = ShaderProps.Id("textureSpeed");
 
+        /// <summary>The items being drawn go to the screen itself (an overlay view of the screen).</summary>
+        internal static bool ScreenOverlay;
+
         static void HostItem(RenderList.Item it, int* a)
         {
             if (it.Triangles.Length == 0) return;
-            if (it.Effect < 0 && it.Texture is RenderTexture irt && !Effects.WasDrawn(irt)) return;   // never drawn into: transparent
+            // a playing video's target: its frame instead (NVideoPlayer.FrameFor)
+            var itTex = it.Texture is RenderTexture vrt && NVideoPlayer.FrameFor(vrt) is Texture vf ? vf : it.Texture;
+            if (it.Effect < 0 && itTex is RenderTexture irt && !Effects.WasDrawn(irt)) return;   // never drawn into: transparent
             bool clipped = MaskClip(it, out var clip, out bool stencilOnly);
             if (stencilOnly) return;
             int tex = -1;
-            if (it.Texture != null && (tex = TextureId(it.Texture)) < 0) return;   // not drawable
+            if (itTex != null && (tex = TextureId(itTex)) < 0) return;   // not drawable
             if (Clock.FrameCount <= NAnimator.WindowUntil && it.Name.StartsWith("Cuphead ["))
                 Console.WriteLine($"EXTRACE frame {Clock.FrameCount} draws {it.Name} texture {tex}, layer {it.Layer} order {it.Order}, {it.Triangles.Length} corners, tint a {it.Tint.a:0.##}");
             if (it.Material == null || !ReferenceEquals(it.Material, lastMaterial))
@@ -1063,7 +1068,10 @@ namespace Clover360.Player
             uint mode = it.Effect >= 0 ? (uint)it.Effect : it.Kind == "mask" ? 7u : lastMode;
             // a camera's render texture through a plain UI material (the slot screen's): mode 39 takes its texels as
             // premultiplied, as Unity's linear-space render texture comes out of UI/Default (premultex.frag)
-            if (mode == 0 && it.Kind == "ui" && it.Texture is RenderTexture) mode = 39;
+            if (mode == 0 && it.Kind == "ui" && itTex is RenderTexture) mode = 39;
+            // the game's final image onto the screen: the brightness setting's gamma (mode 49, premulgamma.frag)
+            float gamma = Clover360.Fixes.ModSettings.Gamma;
+            if (mode == 39 && ScreenOverlay && gamma < 0.999f) mode = 49;
             var tint = it.Tint;
             bool blend = mode >= 1 && mode <= 3;
             var f = (float*)a;
@@ -1088,6 +1096,7 @@ namespace Clover360.Player
             var pos = it.Screen ?? it.Local;
             a[0] = tex; a[1] = (int)mode;
             f[2] = tint.r; f[3] = tint.g; f[4] = tint.b; f[5] = tint.a;
+            if (mode == 49) { f[2] = gamma * 0.5f; f[3] = f[4] = 1f; }   // the gamma rides on the blend colour's red
             a[6] = (blend ? 1 : 0) | (it.Screen == null ? 2 : 0) | (clipped ? 4 : 0);
             f[7] = blend && it.Kind == "ui" ? Mathf.Clamp01(tint.a) : 1f;
             a[9] = it.Triangles.Length; a[11] = pos.Length; a[13] = it.Uv?.Length ?? 0; a[15] = it.Colors?.Length ?? 0;
@@ -1261,6 +1270,8 @@ namespace Clover360.Player
             return id;
         }
 
+        static byte[] pixelScratch = Array.Empty<byte>();
+
         static int TextureId(Texture t)
         {
             if (t is RenderTexture rt) return RtBase | Effects.TargetId(rt);
@@ -1280,7 +1291,8 @@ namespace Clover360.Player
             {
                 versions[id] = rp.Version;
                 // Runtime pixels are stored top row first; the console's first row is Unity's v = 0 (the bottom).
-                var bgra = new byte[rp.W * rp.H * 4];
+                if (pixelScratch.Length != rp.W * rp.H * 4) pixelScratch = new byte[rp.W * rp.H * 4];   // a video's every frame
+                var bgra = pixelScratch;
                 for (int y = 0; y < rp.H; y++)
                 {
                     int src = y * rp.W * rp.Channels, dst = (rp.H - 1 - y) * rp.W * 4;

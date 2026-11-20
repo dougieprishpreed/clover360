@@ -364,7 +364,43 @@ Debug switches added: U360_PREVIEW_DUMP_RT=1, U360_PREVIEW_ITEMS=1, U360_TRACE_L
 screen n frames after the gamble), U360_DEBUG_DEPOSIT=frame (10 coins every 60 frames), --inspect tree:@slot/@slotroot
 lists every component; rp06/run_from_base.sh restores a save before each JIT run.
 
-## Next (after rp06)
+## Seventh console run (rp07, 2026-11-20; logs and shots in work/rp07)
+
+User report: loads better; black screen where the logo videos play; low FPS, lower in slot spins (log: room ~40 ms,
+slot ~57 ms a frame: update 11, animators 6, ui 4.5, list 5, submit 25 incl. the present's wait; GPU 8.7 ms);
+everything dark on the TV though the captures look bright; polaroid (01) and patterns board (03) flicker as the view
+moves; the computer solid black from some angles/distances (04), normal when outlined (05); outlines imperfect (05,
+07, 09: the voicemail phone over its outline, the sign's letters missing); "Start round" prompt kept through the end
+of a round, coins leaving the plate abruptly (06); the wall phone's ring not animating while its outline does (07);
+alarm solid orange, the deposit warning icon wrong (08); lever pulled, then the charms, then again (10); one cyan
+square of three (11). Cloverclocked: "All, each switchable", after these.
+
+Done:
+- PS1 snap in world space as CloverPit's PSXEffects does (WORLD_SPACE_SNAPPING, _VertexSnappingDetail 32 cells a
+  unit), PSXEffects materials only: the clip position moved by VP x (snapped world - world). VP rides in the env block
+  (U360_ENV3D 96, floats 80-95; draw_env args at byte 428), Camera.rect folded (fold_view_rect). The old screen-space
+  grid snapped every vertex anew as the view moved (posters/photo against walls/desk). tools/sim_mesh.py updated:
+  300 cases, 0 bad on xost.
+- Quick Outline as Unity draws it: mask pass (mode 47: stencil 1 over the object, depth ignored, no colour) and fill
+  pass (mode 48: blended where stencil != 1, ZTest Always, both faces), queues Transparent+100/+110 (Draw.Pass 1/2);
+  the hull of old only for a non-Always _ZTest. Preview has a stencil.
+- Skinned objects freezing while outlined (the ringing phone): PosedSlot shared Posed()'s MeshData, whose Version++
+  hit the frame number; the host slot is its own MeshData now.
+- 3D TMP text (MeshRenderer, kind 0) sharpness from its mesh (was the gradient scale: thin strokes dropped).
+- Material back-face culling for PS1Shader BFC materials (_Cul) on the console's CPU path (the alarm siren).
+- Brightness 0-5 (Settings > Video and Audio's fullscreen line; default 2, gamma 1 - step/10): the final image drawn
+  to the screen through it (UI mode 49, premulgamma.frag). The framebuffer matched the PC (title compared with retail).
+- Logo intro videos: tools/convert_video.py (ffmpeg: 320x180 at 20 fps, LZ4 RGBA frames in GameData/video/key.v360,
+  soundtrack to audio/key.ogg); NVideoPlayer streams frames into a runtime texture drawn in place of its target RT
+  (FrameFor) and plays the soundtrack (Audio.PlayVoice). Staged by stage_console (video/).
+- inspect comp:TypeName (fields of every live component of a type); mat: prints non-default texture tiling.
+
+Not reproduced on PC (console evidence wanted): the black computer (cpu3d.txt run to tell the GPU-mesh path apart),
+the double lever pull with charm triggers, one cyan square of three, the Start round prompt, coins, alarm look
+(retail close-up wanted; its dome UVs sit on an opaque orange block of Texture_AlarmSiren), the deposit icon.
+Texture tiling (_MainTex_ST) is still ignored (only the cables use it, x64).
+
+## Next (after rp07)
 
 1. Console checks of rp07: the slot screen (orange frame, dividers, red glows, cyan squares, "+N" pop-ups, TOTAL's
    yellow/red text, the LED line readable), the ticket sign at every distance, the alarm's dome, the hover outline,

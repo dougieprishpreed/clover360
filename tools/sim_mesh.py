@@ -17,7 +17,7 @@ spv_path = "probe.spv"
 subprocess.run(["/opt/ctr360-xsdk/glslang/build-host/StandAlone/glslang", "-V", src, "-o", spv_path], check=True,
                stdout=subprocess.DEVNULL)
 spv = open(spv_path, "rb").read()
-ENV_FLOATS = 84 if "lightCount" in open(src).read() else 80
+ENV_FLOATS = 84 if "lightCount" in open(src).read() else 96 if "mat4 vp" in open(src).read() else 80
 rng = random.Random(7)
 
 
@@ -105,12 +105,24 @@ def ref(D, E, pos, nrm, col, flip):
         fogged = E[8 + i] + (c[i] - E[8 + i]) * f
         faded = c[i] * f
         c[i] = fogged + (faded - fogged) * D[33]
-    on = (1.0 if E[12] >= 0.5 else 0.0) * (1.0 if cw >= 1e-6 else 0.0)
-    t = 1 / max(cw, 1e-6)
-    sx = math.floor(cx * t * E[12] + 0.5) * E[13] * cw
-    sy = math.floor(cy * t * E[12] + 0.5) * E[13] * cw
-    cx = cx + (sx - cx) * on
-    cy = cy + (sy - cy) * on
+    if ENV_FLOATS == 96:
+        # the world snap: the world position to the grid, the clip position moved by the view-projection (E 80-95)
+        on = 1.0 if E[12] >= 0.5 else 0.0
+        V = E[80:96]
+        dx = math.floor(wx * E[12] + 0.5) * E[13] - wx
+        dy = math.floor(wy * E[12] + 0.5) * E[13] - wy
+        dz = math.floor(wz * E[12] + 0.5) * E[13] - wz
+        cx += (V[0] * dx + V[4] * dy + V[8] * dz) * on
+        cy += (V[1] * dx + V[5] * dy + V[9] * dz) * on
+        cz += (V[2] * dx + V[6] * dy + V[10] * dz) * on
+        cw += (V[3] * dx + V[7] * dy + V[11] * dz) * on
+    else:
+        on = (1.0 if E[12] >= 0.5 else 0.0) * (1.0 if cw >= 1e-6 else 0.0)
+        t = 1 / max(cw, 1e-6)
+        sx = math.floor(cx * t * E[12] + 0.5) * E[13] * cw
+        sy = math.floor(cy * t * E[12] + 0.5) * E[13] * cw
+        cx = cx + (sx - cx) * on
+        cy = cy + (sy - cy) * on
     pos_out = [cx, cy * flip, (cz + cw) * 0.5, cw]
     return pos_out, [min(max(v, 0.0), 1.0) for v in c], D[34]
 
@@ -140,8 +152,13 @@ def random_case():
     E[4], E[5] = (-1 / (fe - fs), fe / (fe - fs)) if fe > fs else (0.0, 1.0)
     E[6] = rng.uniform(0, 0.2)
     E[8:11] = [rng.uniform(0, 1) for _ in range(3)]
-    snap = rng.choice([0.0, 160.0, 160.0])
+    snap = rng.choice([0.0, 32.0, 32.0]) if ENV_FLOATS == 96 else rng.choice([0.0, 160.0, 160.0])
     E[12], E[13] = snap, (1 / snap if snap else 0.0)
+    if ENV_FLOATS == 96:
+        vp = mul(proj, view)
+        for col_ in range(4):
+            for row in range(4):
+                E[80 + col_ * 4 + row] = vp[row][col_]
     n = rng.randint(0, 8)
     lp0, lc0 = (20, 52) if ENV_FLOATS == 84 else (16, 48)
     if ENV_FLOATS == 84:
@@ -209,7 +226,7 @@ for case in range(count):
     gp = got.get(62, [0] * 4)
     scale = max(1e-6, abs(want_pos[3]))
     dp = max(abs(a - b) for a, b in zip(gp, want_pos)) / scale
-    snap_step = 1.5 / E[12] if E[12] else 0
+    snap_step = (1.5 / E[12] if E[12] else 0) if ENV_FLOATS != 96 else 0
     if snap_step and dp <= snap_step * 2:
         dp = min(dp, max(abs(gp[2] - want_pos[2]), abs(gp[3] - want_pos[3])) / scale)
     gc = got.get(0, [0] * 4)

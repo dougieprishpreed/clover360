@@ -375,7 +375,7 @@ const size_t STORED_ARENA = 0;
 const size_t LOAD_ARENA = 12u << 20;
 
 
-enum { MODE_SPRITE, MODE_SCREEN, MODE_MULTIPLY, MODE_OVERLAY, MODE_SDF, MODE_COLOROVERLAY, MODE_PREMULTEX, MODE_LIGHTRAY,
+enum { MODE_SPRITE, MODE_SCREEN, MODE_MULTIPLY, MODE_OVERLAY, MODE_SDF, MODE_COLOROVERLAY, MODE_PREMULTEX, MODE_PREMULGAMMA, MODE_LIGHTRAY,
        MODE_KNIGHT, MODE_DARK, MODE_BLURSPRITE, MODE_COPY, MODE_DOWN4, MODE_BLUR7, MODE_BLUR7G, MODE_TWOSTRIP, MODE_BW,
        MODE_GRAIN, MODE_BLUR7A, MODES };
 // The effects (items' modes 8-17, Unity360.Engine's Effects): a second
@@ -806,7 +806,7 @@ private:
     // (0 opaque, 1 alpha blended, 2 cut out, 3 additive) and the frames' 3D vertex rings.
     VkShaderModule vert3d_ = VK_NULL_HANDLE, mesh_frag_ = VK_NULL_HANDLE, meshcut_frag_ = VK_NULL_HANDLE, meshsdf_frag_ = VK_NULL_HANDLE,
                    meshpremul_frag_ = VK_NULL_HANDLE;
-    VkPipeline pipes3d_[7];   // 4: TextMesh Pro's SDF text, blended; 5: blended writing depth; 6: blended, texture premultiplied
+    VkPipeline pipes3d_[9];   // 4: TextMesh Pro's SDF text, blended; 5: blended writing depth; 6: blended, texture premultiplied
     VkBuffer vbuf3d_ = VK_NULL_HANDLE;
     VkDeviceMemory vmem3d_ = VK_NULL_HANDLE;
     unsigned char* vmap3d_ = NULL;
@@ -836,9 +836,9 @@ private:
     VkDescriptorSet ubo_draw_set_ = VK_NULL_HANDLE, ubo_env_set_ = VK_NULL_HANDLE;
     VkPipelineLayout mesh_layout_ = VK_NULL_HANDLE;
     VkShaderModule mesh_vert_ = VK_NULL_HANDLE;
-    VkPipeline pipes_mesh_[7];
+    VkPipeline pipes_mesh_[9];
     VkShaderModule mesh_flat_vert_ = VK_NULL_HANDLE, mesh_push_vert_ = VK_NULL_HANDLE;
-    VkPipeline pipes_mesh_flat_[7], pipes_mesh_push_[7];   // Back + LB's test modes 1 and 2
+    VkPipeline pipes_mesh_flat_[9], pipes_mesh_push_[9];   // Back + LB's test modes 1 and 2
     int mesh_test_ = 0;   // the mode this frame draws with
     // Back + RB's screenshot: the screen's pass drawn into shot_ (made at the first ask), read back into shot_buf_
     Tex shot_;
@@ -1285,6 +1285,7 @@ bool Renderer::init() {
     VkShaderModule vert = module(u360_vert_spirv, U360_VERT_SPIRV_BYTES);
     frags_[MODE_SPRITE] = module(sprite_frag_spirv, SPRITE_FRAG_SPIRV_BYTES);
     frags_[MODE_PREMULTEX] = module(premultex_frag_spirv, PREMULTEX_FRAG_SPIRV_BYTES);
+    frags_[MODE_PREMULGAMMA] = module(premulgamma_frag_spirv, PREMULGAMMA_FRAG_SPIRV_BYTES);
     frags_[MODE_SCREEN] = module(screen_frag_spirv, SCREEN_FRAG_SPIRV_BYTES);
     frags_[MODE_MULTIPLY] = module(multiply_frag_spirv, MULTIPLY_FRAG_SPIRV_BYTES);
     frags_[MODE_OVERLAY] = module(overlay_frag_spirv, OVERLAY_FRAG_SPIRV_BYTES);
@@ -1340,6 +1341,8 @@ bool Renderer::init() {
     if (!(pipes3d_[4] = make_pipeline3d(meshsdf_frag_, 1))) return false;
     if (!(pipes3d_[5] = make_pipeline3d(mesh_frag_, 5))) return false;
     if (!(pipes3d_[6] = make_pipeline3d(meshpremul_frag_, 1))) return false;
+    if (!(pipes3d_[7] = make_pipeline3d(mesh_frag_, 7))) return false;   // Quick Outline's mask
+    if (!(pipes3d_[8] = make_pipeline3d(mesh_frag_, 8))) return false;   // its fill
     gpu_meshes_ = u360_gpu_meshes != 0;
     vring3d_ = gpu_meshes_ ? VERTEX3D_RING_GPU : VERTEX3D_RING;
     void* vm3 = NULL;
@@ -1576,7 +1579,7 @@ VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu, Vk
     memset(&ba, 0, sizeof(ba));
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     ba.colorBlendOp = ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    if (kind == 1 || kind == 5) {
+    if (kind == 1 || kind == 5 || kind == 8) {
         ba.blendEnable = VK_TRUE;
         ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1600,6 +1603,23 @@ VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu, Vk
     dss.depthTestEnable = VK_TRUE;
     dss.depthWriteEnable = (kind == 0 || kind == 2 || kind == 5) ? VK_TRUE : VK_FALSE;
     dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    if (kind == 7 || kind == 8) {
+        // Quick Outline (CloverPit's hover outline, OutlineAll): the mask sets the stencil to 1 over the object with depth
+        // ignored and no colour; the fill draws where it is not 1, depth ignored (ZTest Always)
+        dss.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+        dss.depthWriteEnable = VK_FALSE;
+        dss.stencilTestEnable = VK_TRUE;
+        VkStencilOpState so;
+        memset(&so, 0, sizeof(so));
+        so.failOp = so.depthFailOp = VK_STENCIL_OP_KEEP;
+        so.passOp = kind == 7 ? VK_STENCIL_OP_REPLACE : VK_STENCIL_OP_KEEP;
+        so.compareOp = kind == 7 ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_NOT_EQUAL;
+        so.compareMask = 0xFF;
+        so.writeMask = kind == 7 ? 0xFF : 0;
+        so.reference = 1;
+        dss.front = dss.back = so;
+    }
+    if (kind == 7) ba.colorWriteMask = 0;
     VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo ds;
     memset(&ds, 0, sizeof(ds));
@@ -1773,10 +1793,12 @@ bool Renderer::init_meshes() {
     if (!(pipes_mesh_[4] = make_pipeline3d(meshsdf_frag_, 1, true))) return false;
     if (!(pipes_mesh_[5] = make_pipeline3d(mesh_frag_, 5, true))) return false;
     if (!(pipes_mesh_[6] = make_pipeline3d(meshpremul_frag_, 1, true))) return false;
+    if (!(pipes_mesh_[7] = make_pipeline3d(mesh_frag_, 7, true))) return false;
+    if (!(pipes_mesh_[8] = make_pipeline3d(mesh_frag_, 8, true))) return false;
     mesh_flat_vert_ = module(u360_mesh_flat_vert_spirv, U360_MESH_FLAT_VERT_SPIRV_BYTES);
     mesh_push_vert_ = module(u360_mesh_push_vert_spirv, U360_MESH_PUSH_VERT_SPIRV_BYTES);
     if (!mesh_flat_vert_ || !mesh_push_vert_) return false;
-    for (int k = 0; k < 7; ++k) {
+    for (int k = 0; k < 9; ++k) {
         VkShaderModule fr = k == 2 ? meshcut_frag_ : k == 4 ? meshsdf_frag_ : k == 6 ? meshpremul_frag_ : mesh_frag_;
         int kind = k == 4 || k == 6 ? 1 : k;
         if (!(pipes_mesh_flat_[k] = make_pipeline3d(fr, kind, true, mesh_flat_vert_))) return false;
@@ -1864,7 +1886,7 @@ void Renderer::meshes_for(const u360_frame* f) {
         bool full = false;
         for (unsigned i = 0; i < f->item_count; ++i) {
             const u360_item& it = f->items[i];
-            if (!it.mesh || it.mode < 40 || it.mode > 46 || !on_view_[i]) continue;
+            if (!it.mesh || it.mode < 40 || it.mode > 48 || !on_view_[i]) continue;
             if (mesh_ready(it.mesh - 1) == 0) full = true;
         }
         if (!full) return;
@@ -3220,12 +3242,12 @@ void Renderer::frame(const u360_frame* f) {
     {
         size_t need = 0;
         for (unsigned i = 0; i < f->item_count; ++i)
-            if (f->items[i].mode < 40 || f->items[i].mode > 46) need += f->items[i].count;   // 3D items have their own ring
+            if (f->items[i].mode < 40 || f->items[i].mode > 48) need += f->items[i].count;   // 3D items have their own ring
         if (need > cap) {
             size_t wanted = need;
             std::vector<unsigned> big;
             for (unsigned i = 0; i < f->item_count; ++i)
-                if (f->items[i].count >= 3000 && (f->items[i].mode < 40 || f->items[i].mode > 46)) big.push_back(f->items[i].count);
+                if (f->items[i].count >= 3000 && (f->items[i].mode < 40 || f->items[i].mode > 48)) big.push_back(f->items[i].count);
             std::sort(big.begin(), big.end());
             while (need > cap && !big.empty()) {
                 need -= big.back();
@@ -3395,7 +3417,7 @@ void Renderer::frame(const u360_frame* f) {
             }
             VkDescriptorSet tset = it.filter && it.texture >= 0 ? variant_set(t, it.filter) : t->set;
             unsigned mode = it.mode;
-            if (mode >= 40 && mode <= 46 && it.mesh) {
+            if (mode >= 40 && mode <= 48 && it.mesh) {
                 // a resident mesh: its constants into the frame's uniform ring, its copy bound, drawn by index
                 const u360_mesh3d* m = NULL;
                 if (!gpu_meshes_ || !f->blocks3d || it.block >= f->block3d_count || it.env >= f->env3d_count) continue;
@@ -3432,10 +3454,10 @@ void Renderer::frame(const u360_frame* f) {
                 vkCmdDrawIndexed(cmd, it.count, 1, it.first, 0, 0);
                 ++draws;
                 ++mesh_draws_;
-                if (mode == 40 || mode == 42 || mode == 45) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
+                if (mode == 40 || mode == 42 || mode == 45 || mode == 47) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
                 continue;
             }
-            if (mode >= 40 && mode <= 46) {
+            if (mode >= 40 && mode <= 48) {
                 if (it.mesh || !f->vertices3d || it.first + it.count > f->vertex3d_count) continue;
                 if (used3d + it.count > cap3d) {
                     if (!overflow_logged_) logf("vk: 3D vertex ring full (%u vertices)", (unsigned)cap3d);
@@ -3459,7 +3481,7 @@ void Renderer::frame(const u360_frame* f) {
                 vkCmdDraw(cmd, it.count, 1, (uint32_t)used3d, 0);
                 ++draws;
                 used3d += it.count;
-                if (mode == 40 || mode == 42 || mode == 45) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
+                if (mode == 40 || mode == 42 || mode == 45 || mode == 47) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
                 continue;
             }
             if (vbs != 0) {   // back to the 2D ring
@@ -3502,7 +3524,8 @@ void Renderer::frame(const u360_frame* f) {
                 continue;
             }
             // 39: UI drawing a camera's render texture, its texels premultiplied already (premultex.frag)
-            int m = mode < 20 ? (int)PIPE_MODE[mode] : mode == 39 ? (int)MODE_PREMULTEX : (int)MODE_SPRITE;
+            // 49: the final image to the screen through the brightness setting's gamma (premulgamma.frag)
+            int m = mode < 20 ? (int)PIPE_MODE[mode] : mode == 39 ? (int)MODE_PREMULTEX : mode == 49 ? (int)MODE_PREMULGAMMA : (int)MODE_SPRITE;
             VkPipeline pipe;
             if (mode == 7) {   // a sprite mask: the stencil alone
                 if (it.stencil != 1 && it.stencil != 2) continue;
