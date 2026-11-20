@@ -294,23 +294,88 @@ Asked after rp05's build: work on the loads before the next test. Measured on ho
   169 joystick maps, the CJK/Cyrillic fallback fonts, I2 languages 930 KB), Rewired init (Delegate.Method reverse
   lookups), GC ~39%. The console's ~5 s before the first scene was RuntimeInit's 8 every-type scans (fixed).
 
-## Next (after the user's first console run)
+## Sixth console run (rp06, 2026-11-20; logs and shots in work/rp06, retail Steam shots in work/retail)
 
-1. Console checks of rp06: the room's light (no dark pulse; a gentle flicker), point-sampled textures, the slot screen
-   (dark, 5 x 3, its top screen's text changing), HUD coin/clover icons, the bet menu's icons, frame rate and GC hitches.
-2. Loads in the rp06 log: the BOOT ms line and SCENE ... costs lines (boot was ~14 s, room ~27 s on rp05). Next cuts:
-   GC during builds (survivor copies), Rewired's data and init at boot, the unload pass's full collection, the
-   converter laying sharedassets2's objects out in first-read order (438 block reads for 6 MB of objects).
-3. Late game, CloverPlusPlus's approach (the user asked 2026-11-20 to consider it now; its page read that day) as
-   native patcher body replacements, not Harmony: ClassExtensions.ToStringSmart(BigInteger) (66 call sites; vanilla
-   BigInteger.ToString("E4") above 10^12, a 10-30 s freeze at 10^1000+ on PC Mono) in O(1) from the top bits and the
-   bit length, checked string-for-string against ToString("E4"); GameplayData's per-frame spin-cost division
-   (SpinCostMax_Get / GetHypotehticalMaxSpinsBuyable) cached; then the bug fixes (ticket saturation at long.MaxValue,
-   camera step clamp at high transition speeds, capsule-shop restock loop bound) if the user wants them before phase
-   G. Already covered here: Twitch never polls (its native SDK fails at creation), Physics3D shares same-frame rays
-   (the menu raycasts), this game version's save XOR uses a StringBuilder.
-4. Frame: TMP rebuilds from CrtTextEffect's alpha (full GenerateTextMesh a text a frame), the remaining Scene3D/Draw3D
-   cost, a render thread for the Vulkan record/submit/present (~6.6 ms of the console's game thread).
-5. Gaps: PSXEffects colour depth + dither, PPv2 ambient occlusion/bloom/chromatic aberration, particles, LineRenderer,
-   the Outline effect (yellow outline on hovered objects), shadows, video frames.
-6. Phase G (PLAN.md): the user's three mods, once the base game plays well.
+User report: slot play still slow; ticket sign dark and changing with distance (01/03/04), TOTAL blurry and the LED
+line garbled (02), new charm unlocks invisible (05/06), alarm solid orange (07), ATM deposit stuck at 30 (08), phone
+dark (09), computer solid white when hovered (10). Retail shots: logo intros, the title's 3D room, yellow hover
+outline, slot icons' red glows and the orange LED text, TOTAL (yellow on a red box), "+2" pop-ups, cyan squares,
+the orange screen frame and brown column dividers.
+
+Fixed (PC previews checked against the retail shots; console unverified):
+- Ticket sign: transparent draws sort by bounds centre (Unity's); a blended material with _ZWrite 1 writes depth
+  (mode 45, kind 5 pipelines).
+- Computer white: Quick Outline's "Custom/Outline Mask" (stencil only) skipped; "Custom/Outline Fill" drawn as an
+  inverted hull (kind 4, front faces culled, a[39] cull 2) in _OutlineColor, width _OutlineWidth/1000 x view depth.
+- Alarm orange: meshes' and canvas meshes' textures repeat by their wrap modes (Icalls.RepeatBits, samplers 2-7,
+  u360_item.filter bits 1/2); canvas meshes too (the LED line's scanlines RawImage, uv height 2; SDF atlases clamp).
+- Slot screen's frame, dividers, cyan squares, "+N" pop-ups: RenderList.DropUnseenTargets kept the ScreenCamera's UI
+  view (it drops nothing when 3D renderers/world canvases sample targets); LineRenderer implemented (NLineRenderer:
+  points, width curve, gradient, corner fans/bevels, caps, View/TransformZ; Scene3D kind 5, world-space quads, unlit,
+  not culled). CloverFixes.RoomLines moves lines on layers 10-14 outside screen-space canvases (the frame "Square")
+  to layer 0 so the camera-layer fix keeps drawing them.
+- Red glows behind the symbols: Unity's linear-space RT composited by UI/Default ~= a premultiplied composite in
+  gamma: UI items drawing a RenderTexture use mode 39 (premultex.frag), world canvases mode 46 (meshpremul.frag,
+  flags 1024). The preview writes RT alpha as the console does.
+- TOTAL / "+N" text: TextMesh Pro's Distance Field shading (TmpSdf): edge 0.5 - weight, sharpness = target pixels
+  per texel x _GradientScale (from the widest of the first glyph quads), face colour, underlay as a draw of its own
+  first (edge less _UnderlayDilate x ratio C / 2, uv offset, colour alone: flags 2048 / params 34). 3D: f[5] edge,
+  f[40] sharpness, f[41/42] offset; 2D: values 32-36 (u360_imports.c sdf_item folds the tint into vertex colours).
+  Mode 44 always takes the CPU vertex path. The TOTAL material alternates Yellow/Orange (the game's).
+- Deposit stuck at 30 (console only): ConsoleHost3D.Upload kept converted uvs by array identity, but canvas meshes
+  refill the same array (MeshData.CopyInto): a same-length text kept its old glyphs. UVs refilled each new version.
+- Charm unlocks invisible: Renderer.bounds real (skinned m_AABB in root-bone space; mesh bounds x LocalToWorld).
+- Title's black background: a full-screen RawImage of the charm-trigger camera's RT, that camera off at the title.
+  Effects.MarkDrawn/WasDrawn: an RT never drawn into reads as transparent (skipped), as Unity's start.
+- Slot frame cost: GameplayMaster.Update re-sorted symbols/patterns every frame calling the value getters n^2 times
+  (patterns 37% of its time on PC); Clover360.Fixes computes each value once, same sort (same orders and quirks).
+  JIT profile of the same 2,000-frame gamble run: GameplayMaster.Update 326 -> 152 ms, the three sorts 187 -> 29 ms.
+  Next in it: PowerupScript.UpdateAllVisibles 63 ms, Music.IsPlaying 34 ms (clip.name per capsule). Elsewhere:
+  Febucci TextAnimator.Update 455 ms (TMP UpdateVertexData every frame for animated texts), TMP GenerateTextMesh.
+- host_native (rp06 code): 2,400 press_a frames, 3 exceptions (PSXEffects' update check), 0 bad lists, 142 MB;
+  CHECK3D 2.5e-5 clip / 0.002 colour. Its guest does not see U360_DEBUG_* switches (slot checks: JIT).
+
+New mechanism: managed/Clover360.Fixes (built in the engine stage against lib/public): static methods marked
+[Replaces("Type", "Method")] take over game method bodies (patcher redirect --fixes; copied into lib/patched).
+Public game API only (Assembly-CSharp keeps its visibility); private members by cached reflection. Note: after a new
+DLL appears in lib/patched, rebuild the JIT player with --no-incremental (deps.json).
+
+CloverPlusPlus (vanilla rules): BigInteger.ToString("E..") of >= 4,096-bit numbers from the top 64 bits
+(Platform.BigIntegerToString, a BCL call replacement: 2 call sites; equal to .NET's for 2,700 random numbers; a
+1.7-million-digit number 0.2 ms vs 63 s); clover tickets saturate at long.MaxValue (CloverTicketsAdd); the max-spins
+division cached on (coins, cost, cap). Not needed here: camera clamp (Vector3.Lerp clamps; only Cloverclocked's
+speeds past 4 need it), save XOR (StringBuilder in this version), menu raycasts (Physics3D shares them), Twitch.
+Not done: the capsule-shop restock bound (StoreCapsuleScript's restock, the do-while drawing
+list_NotBought until one is not forbidden: endless once every remaining charm is forbidden; a large method with
+private state, to replace with a bounded copy).
+
+AutoSpin: the game's own SlotMachineScript.AutoSpinToggle (sounds, "Auto Mode" LED text; nothing called it) on the
+View button (the game's menuSocialButton, used only by Twitch polls) at the slot machine. Settings > Others'
+keyboard layout line is "Auto Mode: Off / On / Kept" (Kept: on again each round). As the mod does by default, the red
+button lighting up turns auto mode off (on again while lit: it keeps going). clover360_mods.ini in SaveRoot
+(Clover360.Fixes.ModSettings, MenuFixes replace OptionsUpdate and MFunc_KeyboardLayout).
+
+Still open: the logo intros (VideoPlayer has no frames: needs a converter + frame streaming), the phone's darkness
+(need a retail phone-call shot), linear-space blending (TOTAL's back and other alpha UI look darker/less washed than
+retail: the console blends in gamma; Xenos k_8_8_8_8_GAMMA targets would do it, not in xsdk/v4x yet), the clover
+symbol's speckle in previews, TextAnimator (Febucci) per-frame mesh updates (8% of the PC run).
+
+Debug switches added: U360_PREVIEW_DUMP_RT=1, U360_PREVIEW_ITEMS=1, U360_TRACE_LINES=1, U360_DEBUG_TOTAL=n (TOTAL
+screen n frames after the gamble), U360_DEBUG_DEPOSIT=frame (10 coins every 60 frames), --inspect tree:@slot/@slotroot
+lists every component; rp06/run_from_base.sh restores a save before each JIT run.
+
+## Next (after rp06)
+
+1. Console checks of rp07: the slot screen (orange frame, dividers, red glows, cyan squares, "+N" pop-ups, TOTAL's
+   yellow/red text, the LED line readable), the ticket sign at every distance, the alarm's dome, the hover outline,
+   the deposit counter, charm unlocks visible, the title's 3D room, Auto Mode (View at the slot; Settings > Others).
+2. Cloverclocked (the user's choice of which): speed options (double spin speed, exponential pattern speed, no 66/666
+   slowdown, no pre-jackpot pauses), auto-collect interest, auto-flip memory cards, ATM "deposit what still buys max
+   spins" (a pad button), auto red button, cutscene skips; experimental transition speeds 5-16 would need
+   CloverPlusPlus's camera clamp. Settings: more menu lines need a page of their own (MainMenuScript's menuIndex) or
+   clover360_mods.ini.
+3. Logo intros: convert the two VideoClips to frames at build time and stream them into the RT the RawImages show.
+4. Linear-space blending (gamma render targets in xsdk/vulkan4xenon), or per-case looks if it stays gamma.
+5. Frame: TextAnimator's per-frame TMP vertex updates, TMP rebuilds from CrtTextEffect, Scene3D/Draw3D, a render
+   thread for the Vulkan record/submit/present (~6.6 ms of the console's game thread).
+6. Gaps: PSXEffects colour depth + dither, PPv2 ambient occlusion/bloom/chromatic aberration, particles, shadows.

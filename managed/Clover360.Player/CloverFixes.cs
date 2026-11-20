@@ -1,0 +1,109 @@
+using System;
+using Panik;
+using Unity360.Engine;
+
+namespace Clover360.Player
+{
+    /// <summary>
+    /// CloverPit-specific changes the port makes to the game while it runs (the Unity360 engine stays game-neutral).
+    /// Called once a frame after the player loop, on the PC players and the console.
+    /// </summary>
+    public static class CloverFixes
+    {
+        /// <summary>U360_CAMERA_LAYERS=0: leave the room cameras' culling masks as serialized (a PC check).</summary>
+        static readonly bool cameraLayers = Environment.GetEnvironmentVariable("U360_CAMERA_LAYERS") != "0";
+
+        public static void PerFrame()
+        {
+            if (cameraLayers) CameraLayers();
+            if (!modsLoaded)
+            {
+                modsLoaded = true;
+                if (!string.IsNullOrEmpty(Platform.SaveRoot)) Clover360.Fixes.ModSettings.Load(System.IO.Path.Combine(Platform.SaveRoot, "clover360_mods.ini"));
+            }
+            AutoMode();
+        }
+
+        static bool modsLoaded, autoWanted, redWasFlashing;
+
+        /// <summary>
+        /// The slot machine's own auto mode (SlotMachineScript.AutoSpinToggle: in the game, its sounds and its "Auto Mode"
+        /// screen text, but nothing calls it; the PC's AutoSpin mod binds it). The View button (the game's social action,
+        /// only its Twitch polls use it) toggles it at the machine; with the setting Kept it comes back on each round, which
+        /// the game starts in manual mode. As the AutoSpin mod does by default, the red button lighting up turns it off (the
+        /// charm trigger is the player's call); turned on again while it is lit, it keeps going. Settings > Others
+        /// (Clover360.Fixes.ModSettings).
+        /// </summary>
+        static void AutoMode()
+        {
+            var mode = Clover360.Fixes.ModSettings.Auto;
+            var sm = SlotMachineScript.instance;
+            if (mode == Clover360.Fixes.ModSettings.AutoMode.Off || sm == null || !SlotMachineScript.IsTurnedOn()) return;
+            var st = SlotMachineScript.StateGet();
+            bool ready = (st == SlotMachineScript.State.idle || st == SlotMachineScript.State.spinning) && !MainMenuScript.IsEnabled() && !DialogueScript.IsEnabled();
+            if (ready && Controls.ActionButton_PressedGet(0, Controls.InputAction.menuSocialButton))
+            {
+                sm.AutoSpinToggle();
+                autoWanted = sm.IsAutoSpinning();
+                Console.WriteLine($"AUTO mode {(autoWanted ? "on" : "off")} (frame {UnityEngine.Time.frameCount})");
+            }
+            bool red = RedButtonScript.ButtonIsFlashing();
+            if (red && !redWasFlashing && sm.IsAutoSpinning() && (st == SlotMachineScript.State.idle || st == SlotMachineScript.State.spinning))
+            {
+                sm.AutoSpinToggle();
+                autoWanted = false;
+                Console.WriteLine($"AUTO mode off: the red button lit (frame {UnityEngine.Time.frameCount})");
+            }
+            redWasFlashing = red;
+            if (mode == Clover360.Fixes.ModSettings.AutoMode.Kept && autoWanted && ready && st == SlotMachineScript.State.idle
+                && !sm.IsAutoSpinning() && GameplayData.SpinsLeftGet() > 0)
+                sm.AutoSpinToggle();
+        }
+
+        /// <summary>
+        /// The room cameras leave out the UI cameras' layers 10-14, as CameraGame.CullingMaskUpdate does with its
+        /// cullOutUICameras (on in every CameraGame) though nothing in this version of the game calls it. Those layers
+        /// hold what the UI cameras draw into textures away from the room: the slot screen's 150 pooled reel symbols
+        /// (x ~ 48, behind the room's walls), which the room camera drew too, 280 draws a frame in slot play (Unity's
+        /// GPU drops them by depth; here each draw is CPU work). The same pixels: PC previews compared.
+        /// </summary>
+        static void CameraLayers()
+        {
+            var list = CameraGame.list;
+            if (list == null) return;
+            for (int i = 0; i < list.Count; i++)
+            {
+                var cg = list[i];
+                if (cg == null || !cg.cullOutUICameras || cg.myCamera == null) continue;
+                int mask = cg.myCamera.cullingMask;
+                if ((mask & 0x7C00) != 0) cg.myCamera.cullingMask = mask & ~0x7C00;
+            }
+            RoomLines();
+        }
+
+        static readonly System.Collections.Generic.HashSet<NLineRenderer> placedLines = new System.Collections.Generic.HashSet<NLineRenderer>();
+
+        /// <summary>
+        /// The one room object on those layers: the slot screen's orange frame, a LineRenderer ("Square", layer 11) on
+        /// the machine's world-space screen canvas. Lines on layers 10-14 outside the UI cameras' screen-space canvases
+        /// (the slot canvas's cyan scoring squares stay) move to the room's layer 0, so the room camera draws them as
+        /// Unity's did with its full mask. No game code reads those lines' layers.
+        /// </summary>
+        static void RoomLines()
+        {
+            var lines = Scene3D.lines;
+            for (int i = 0; i < lines.Count; i++)
+            {
+                var l = lines[i];
+                if (l.Destroyed || l.GameObject == null || l.GameObject.IsAsset || !placedLines.Add(l)) continue;
+                int layer = l.GameObject.Layer;
+                if (layer < 10 || layer > 14) continue;
+                bool uiWorld = false;
+                for (var t = l.GameObject.Transform; t != null && !uiWorld; t = t.Parent)
+                    foreach (var c in t.GameObject.Components)
+                        if (c is NCanvas cv && cv.Mode == UnityEngine.RenderMode.ScreenSpaceCamera) { uiWorld = true; break; }
+                if (!uiWorld) l.GameObject.Layer = 0;
+            }
+        }
+    }
+}

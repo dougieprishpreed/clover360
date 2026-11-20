@@ -288,6 +288,7 @@ namespace Unity360.Engine
             if (typeof(Light).IsAssignableFrom(t)) return new NLight();
             if (typeof(MeshRenderer).IsAssignableFrom(t)) return new NMeshRenderer();
             if (typeof(MeshFilter).IsAssignableFrom(t)) return new NMeshFilter();
+            if (typeof(LineRenderer).IsAssignableFrom(t)) return new NLineRenderer();
             if (typeof(Renderer).IsAssignableFrom(t)) return new NRenderer();
             if (typeof(Animator).IsAssignableFrom(t)) return new NAnimator();
             if (typeof(Collider2D).IsAssignableFrom(t)) return new NCollider2D { Kind = NCollider2D.KindOf(t) };

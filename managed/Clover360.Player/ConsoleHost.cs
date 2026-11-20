@@ -1011,6 +1011,7 @@ namespace Clover360.Player
                 vh[5] = bg.r; vh[6] = bg.g; vh[7] = bg.b; vh[8] = 1f;
                 // The target: 0 the screen, else a render texture (cleared with the camera's alpha).
                 ((uint*)vh)[9] = (uint)Effects.TargetId(v.Target);
+                Effects.MarkDrawn(v.Target);
                 ((uint*)vh)[10] = (uint)(v.Target != null ? Effects.Width(v.Target) : Icalls.ScreenWidth);
                 ((uint*)vh)[11] = (uint)(v.Target != null ? Effects.Height(v.Target) : Icalls.ScreenHeight);
                 vh[12] = v.Target != null ? bg.a : 1f;
@@ -1043,6 +1044,7 @@ namespace Clover360.Player
         static void HostItem(RenderList.Item it, int* a)
         {
             if (it.Triangles.Length == 0) return;
+            if (it.Effect < 0 && it.Texture is RenderTexture irt && !Effects.WasDrawn(irt)) return;   // never drawn into: transparent
             bool clipped = MaskClip(it, out var clip, out bool stencilOnly);
             if (stencilOnly) return;
             int tex = -1;
@@ -1059,6 +1061,9 @@ namespace Clover360.Player
             // A sprite mask writes the stencil only: mode 7 (its sprite's alpha against the cutoff in the tint);
             // a blit has its own mode.
             uint mode = it.Effect >= 0 ? (uint)it.Effect : it.Kind == "mask" ? 7u : lastMode;
+            // a camera's render texture through a plain UI material (the slot screen's): mode 39 takes its texels as
+            // premultiplied, as Unity's linear-space render texture comes out of UI/Default (premultex.frag)
+            if (mode == 0 && it.Kind == "ui" && it.Texture is RenderTexture) mode = 39;
             var tint = it.Tint;
             bool blend = mode >= 1 && mode <= 3;
             var f = (float*)a;
@@ -1096,8 +1101,29 @@ namespace Clover360.Player
             fixed (Color32* c = it.Colors)
             {
                 a[8] = (int)tri; a[10] = (int)p; a[12] = (int)uv; a[14] = (int)c;
+                if (mode == (uint)Effects.Sdf) SdfItem(it, ms, a, f, tint);
+                else DrawItem(a);
+            }
+        }
+
+        /// <summary>
+        /// TextMesh Pro's distance-field text (u360_imports.c's sdf_item): values 32 its edge, 33 its sharpness, 34 an
+        /// underlay (1), 35/36 the underlay's uv offset. The underlay first, an item of its own in its colour (the tint's
+        /// alpha kept), then the face in the face colour times the tint (TmpSdf).
+        /// </summary>
+        static void SdfItem(RenderList.Item it, MaterialState ms, int* a, float* f, Color tint)
+        {
+            var p = TmpSdf.Of(ms);
+            f[33] = TmpSdf.Sharpness2D(it, it.Texture, p);
+            if (p.Underlay)
+            {
+                f[2] = p.Under.r; f[3] = p.Under.g; f[4] = p.Under.b; f[5] = p.Under.a * tint.a;
+                f[32] = p.UnderEdge; f[34] = 1f; f[35] = p.UnderOffset.x; f[36] = p.UnderOffset.y;
                 DrawItem(a);
             }
+            f[2] = p.Face.r * tint.r; f[3] = p.Face.g * tint.g; f[4] = p.Face.b * tint.b; f[5] = p.Face.a * tint.a;
+            f[32] = p.FaceEdge; f[34] = 0f; f[35] = 0f; f[36] = 0f;
+            DrawItem(a);
         }
 
         // UGUI masks: a mask's graphic writes the stencil (its children test it;

@@ -40,6 +40,8 @@ namespace Unity360.Engine
         public int HostId = -1;
         /// <summary>A texture's sampling (Icalls.PointFiltered): -1 not worked out yet, 0 bilinear, 1 nearest.</summary>
         public sbyte Filter = -1;
+        /// <summary>Icalls.RepeatBits' answer for a texture (-1: not worked out; a wrapMode setter resets it).</summary>
+        public sbyte Wrap = -1;
     }
 
     public sealed class NGameObject : NObject

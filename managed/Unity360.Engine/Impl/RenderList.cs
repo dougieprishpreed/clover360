@@ -1083,6 +1083,10 @@ namespace Unity360.Engine
         static void DropUnseenTargets()
         {
             ownerGroup.Clear(); seenGroups.Clear();
+            // With Scene3D drawing world canvases and renderers, what samples a target is mostly there, not in these items:
+            // CloverPit's slot screen (a world canvas's RawImage of the slot camera's texture) lost its camera's UI (the
+            // column lines, the scoring squares, the score pop-ups) every frame (rp06).
+            if (RenderersIn3D || WorldCanvasesIn3D) return;
             foreach (var v in views)
                 if (!v.IsBlit && v.Camera != null && v.Camera.Target != null) ownerGroup[v.Camera.Target] = v.Group;
             if (ownerGroup.Count == 0) return;

@@ -108,12 +108,15 @@ def stage_gen(a):
 
 def stage_engine(a):
     run(["dotnet", "build", os.path.join(MANAGED, "Unity360.Engine"), "-c", "Release", "-o", os.path.join(OUT, "engine"), "-v", "q"])
+    # CloverPit's own fixes in its methods (the redirect pass applies them): built against lib/public as well
+    run(["dotnet", "build", os.path.join(MANAGED, "Clover360.Fixes"), "-c", "Release", "-o", os.path.join(OUT, "fixes"), "-v", "q"])
 
 
 def stage_redirect(a):
     shutil.rmtree(LIB_PATCHED, ignore_errors=True)
     patcher("redirect", "--in", LIB_PUBLIC, "--engine", os.path.join(OUT, "engine", "Unity360.Engine.dll"),
-            "--out", LIB_PATCHED, "--report", os.path.join(OUT, "redirect_report.json"))
+            "--out", LIB_PATCHED, "--report", os.path.join(OUT, "redirect_report.json"),
+            "--fixes", os.path.join(OUT, "fixes", "Clover360.Fixes.dll"))
 
 
 def stage_jit(a):

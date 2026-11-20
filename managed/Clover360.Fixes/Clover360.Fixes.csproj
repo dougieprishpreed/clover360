@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    CloverPit fixes the port makes in the game's own methods (the patcher's redirect pass, its fixes option): each
+    static method marked [Replaces("Type", "Method")] takes over that game method's body. Built against the game set
+    in lib/public; the patched set (lib/patched) gets a copy, so the player and the patched game reference it.
+  -->
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Clover360.Fixes</RootNamespace>
+    <AssemblyName>Clover360.Fixes</AssemblyName>
+    <NoWarn>$(NoWarn);CS0618;CS1701;CS1702;CS0436</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="$(UnityPublicDir)*.dll" Exclude="$(UnityPublicDir)UnityEngine.dll" Private="false" />
+  </ItemGroup>
+</Project>

@@ -22,10 +22,16 @@
  *   4 transparent, 8 additive, 16 its own vertices: n, pos, uv, col and a u32 triangle list
  *   follow at 46..), f32 cutoff, 16 f32 model-view-projection (Unity's m00 m10 m20 m30 m01 ...),
  *   12 f32 the world matrix's rows 0-2 (m00 m01 m02 m03 m10 ...), f32 colour r g b a, f32 snap grid
- *   (0 off), u32 cull (0 off, 1 back, 2 front).
+ *   (0 off), u32 cull (0 off, 1 back, 2 front); SDF text (flags 32): f32 cutoff its edge (TextMesh Pro's 0.5 - weight,
+ *   less an underlay's dilation), 40 f32 its sharpness (screen pixels a unit of distance), 41/42 f32 an underlay's uv
+ *   offset.
  *   46 u32 n, 47 pos (f32 x y z), 48 uv (f32 u v), 49 col (u8 rgba), 50 tri count, 51 tris (u32).
- * flags 32: TextMesh Pro SDF text (mode 44). flags 64: the texture sampled nearest (FilterMode.Point).
- * The items: mode 40 opaque, 41 alpha blended, 42 cut out (blend alpha = cutoff), 43 additive, 44 SDF text.
+ * flags 32: TextMesh Pro SDF text (mode 44). flags 64: the texture sampled nearest (FilterMode.Point). flags 128 and
+ * 256: its U and V repeat (else clamp). flags 512: blended and writing depth (mode 45). flags 1024: blended, its texture a
+ * camera's render texture, premultiplied already (mode 46: the slot screen). flags 2048 (with 32): an SDF text's underlay,
+ * its colour the draw's alone (the vertex colours' alpha only).
+ * The items: mode 40 opaque, 41 alpha blended, 42 cut out (blend alpha = cutoff), 43 additive, 44 SDF text,
+ * 45 alpha blended writing depth.
  *
  * U360_CHECK3D=1 (PC): every GPU mesh draw is also made on the CPU, and its vertices compared with
  * u360_mesh.vert's arithmetic done here (gpu_vs_ref): the largest differences go to the log.
@@ -427,7 +433,7 @@ void u360_check3d_report(void) {
 
 void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     const U8* p;
-    float mvp[16], w[12], tint[4], cutoff, snap;
+    float mvp[16], w[12], tint[4], cutoff, snap, sdf_scale = 1.0f, sdf_du = 0.0f, sdf_dv = 0.0f;
     U32 mesh, first, count, flags, cull, k, t;
     int tex;
     u360_item* it;
@@ -447,6 +453,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     for (k = 0; k < 4; k++) tint[k] = lef(p + 136 + k * 4);
     snap = lef(p + 152);
     cull = le32(p + 156);
+    if (flags & 32) { sdf_scale = lef(p + 160); sdf_du = lef(p + 164); sdf_dv = lef(p + 168); }
     {
         /* A camera over part of its target (Camera.rect): its clip space folded into the target's (Unity's
          * pixel rect, y from the bottom, as the views' scissors take it). */
@@ -481,11 +488,12 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     count -= count % 3;
     if (count == 0) return;
     if (!draw_grow((void**)&draw_items, &draw_item_cap, draw_item_count + 1, sizeof(u360_item))) return;
-    mode = (flags & 32) ? 44u : (flags & 8) ? 43u : (flags & 4) ? 41u : (flags & 2) ? 42u : 40u;
+    /* 45: blended and writing depth (flags 512: a material's _ZWrite 1 with alpha blending) */
+    mode = (flags & 32) ? 44u : (flags & 8) ? 43u : (flags & 4) ? ((flags & 1024) ? 46u : (flags & 512) ? 45u : 41u) : (flags & 2) ? 42u : 40u;
 #ifdef U360_HOST_NATIVE
     if (check3d < 0) check3d = getenv("U360_CHECK3D") && *getenv("U360_CHECK3D") == '1';
 #endif
-    if (m && u360_gpu_meshes && !cull) {
+    if (m && u360_gpu_meshes && !cull && mode != 44) {   /* SDF text's edge and sharpness ride on its vertices (below) */
         /* the GPU's draw: the mesh, its index range and its constants (u360_mesh.vert) */
         float* b;
         int env = env_block(snap);
@@ -501,7 +509,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
         it = &draw_items[draw_item_count++];
         memset(it, 0, sizeof(*it));
         it->texture = tex >= 0 ? draw_texture(tex) : -1;
-        it->filter = (flags & 64) ? 1u : 0u;
+        it->filter = (flags >> 6) & 7u;   /* bit 0 nearest, 1 U repeats, 2 V repeats */
         it->mode = mode;
         it->first = first;
         it->count = count;
@@ -552,7 +560,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     it = &draw_items[draw_item_count++];
     memset(it, 0, sizeof(*it));
     it->texture = tex >= 0 ? draw_texture(tex) : -1;
-    it->filter = (flags & 64) ? 1u : 0u;
+    it->filter = (flags >> 6) & 7u;
     it->mode = mode;
     it->first = draw_vert3d_count;
     it->x0 = 1.0f; it->x1 = 0.0f;   /* no box: drawn wherever it lands */
@@ -560,20 +568,36 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     for (t = 0; t < count; t += 3) {
         u360_vertex3d* o = draw_verts3d + draw_vert3d_count;
         for (k = 0; k < 3; k++) {
+            const U8* vc;
+            U8 under[4];
+            float uu[2];
+            const float* up = NULL;
             if (m) {
                 U32 v = m->m.idx[first + t + k];
-                vertex3d(&o[k], mvp, w, tint, flags, snap, m->m.pos + v * 3, m->m.nrm ? m->m.nrm + v * 3 : NULL, m->m.uv ? m->m.uv + v * 2 : NULL,
-                         m->m.col ? m->m.col + v * 4 : NULL);
+                vc = m->m.col ? m->m.col + v * 4 : NULL;
+                if (m->m.uv) { uu[0] = m->m.uv[v * 2] + sdf_du; uu[1] = m->m.uv[v * 2 + 1] + sdf_dv; up = uu; }
+                if ((flags & 2048) && vc) { under[0] = under[1] = under[2] = 255; under[3] = vc[3]; vc = under; }
+                vertex3d(&o[k], mvp, w, tint, flags, snap, m->m.pos + v * 3, m->m.nrm ? m->m.nrm + v * 3 : NULL, up, vc);
             } else {
                 U32 v = le32(own_idx + (t + k) * 4);
-                float pp[3], uu[2];
+                float pp[3];
                 if (v >= own_n) v = 0;
                 pp[0] = lef(own_pos + v * 12); pp[1] = lef(own_pos + v * 12 + 4); pp[2] = lef(own_pos + v * 12 + 8);
-                if (own_uv) { uu[0] = lef(own_uv + v * 8); uu[1] = lef(own_uv + v * 8 + 4); }
-                vertex3d(&o[k], mvp, w, tint, flags & ~1u, snap, pp, NULL, own_uv ? uu : NULL, own_col ? own_col + v * 4 : NULL);
+                if (own_uv) { uu[0] = lef(own_uv + v * 8) + sdf_du; uu[1] = lef(own_uv + v * 8 + 4) + sdf_dv; up = uu; }
+                vc = own_col ? own_col + v * 4 : NULL;
+                if ((flags & 2048) && vc) { under[0] = under[1] = under[2] = 255; under[3] = vc[3]; vc = under; }
+                vertex3d(&o[k], mvp, w, tint, flags & ~1u, snap, pp, NULL, up, vc);
             }
-            o[k].blend[0] = o[k].blend[1] = o[k].blend[2] = 255;
-            o[k].blend[3] = mode == 42 ? unorm8(cutoff) : 255;
+            if (mode == 44) {
+                /* meshsdf.frag: the edge, and the sharpness in quarter steps */
+                float sq = sdf_scale * 4.0f + 0.5f;
+                o[k].blend[0] = unorm8(cutoff);
+                o[k].blend[1] = (U8)(sq < 1.0f ? 1.0f : sq > 255.0f ? 255.0f : sq);
+                o[k].blend[2] = o[k].blend[3] = 255;
+            } else {
+                o[k].blend[0] = o[k].blend[1] = o[k].blend[2] = 255;
+                o[k].blend[3] = mode == 42 ? unorm8(cutoff) : 255;
+            }
         }
         if (cull && o[0].w > 0.0f && o[1].w > 0.0f && o[2].w > 0.0f) {
             /* Unity's front faces wind clockwise on the screen (y up): drop the side the material culls */

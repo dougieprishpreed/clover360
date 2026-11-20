@@ -42,7 +42,7 @@ internal static class Program
                 case "publicize": return Publicize(Need("in"), Need("out"));
                 case "gen": return Gen(Need("in"), Need("impl"), Need("out"), opt.GetValueOrDefault("list"));
                 case "dump": return Dump(Need("in"), Need("type"), Need("method"));
-                case "redirect": return Redirect(Need("in"), Need("engine"), Need("out"), opt.GetValueOrDefault("report"));
+                case "redirect": return Redirect(Need("in"), Need("engine"), Need("out"), opt.GetValueOrDefault("report"), opt.GetValueOrDefault("fixes"));
                 case "uobjects":
                     {
                         // short names of every UnityEngine.Object class (porting aids)
@@ -416,7 +416,7 @@ internal static class Program
 
     // ---------------------------------------------------------------- redirect
 
-    static int Redirect(string inDir, string enginePath, string outDir, string? reportFile)
+    static int Redirect(string inDir, string enginePath, string outDir, string? reportFile, string? fixesPath = null)
     {
         Directory.CreateDirectory(outDir);
         var keep = new List<AssemblyDefinition>();
@@ -470,6 +470,7 @@ internal static class Program
         ReplaceHashes(keep, engine);
         CacheEnumNames(keep, engine);
         ReplaceBodies(keep, engine);
+        if (fixesPath != null) ApplyFixes(keep, fixesPath, inDir, outDir);
         var publicized = File.Exists(Path.Combine(inDir, "publicized_fields.txt"))
             ? new HashSet<string>(File.ReadAllLines(Path.Combine(inDir, "publicized_fields.txt")), StringComparer.Ordinal) : new HashSet<string>();
         GenerateCopies(keep, engine, publicized);
@@ -501,6 +502,8 @@ internal static class Program
         // The game's GC.Collect() (opening the pause and equip menus, starting a load): a full
         // collection is ~0.5 s on the console, so the engine decides (AssetUnload collects at loads).
         ["System.Void System.GC::Collect()"] = "GameCollect",
+        // Exponent formats of huge numbers from their top bits, not every digit (CloverPit's ToStringSmart deep in a run)
+        ["System.String System.Numerics.BigInteger::ToString(System.String)"] = "BigIntegerToString",
         // The save (PlayerData.Save, at every death): its XmlSerializer built once a type and Dialoguer's variables'
         // text kept while they don't change; its file written whole when its writer closes (Platform, "the game's save").
         ["System.Void System.Xml.Serialization.XmlSerializer::.ctor(System.Type)"] = "XmlSerializerFor",
@@ -625,6 +628,64 @@ internal static class Program
         return n;
     }
 
+    // A game's own fixes (--fixes: an assembly built against lib/public, e.g. Clover360.Fixes): each static method marked
+    // [Replaces("Type", "Method")] (an attribute of that name, the fixes' own) takes over that game method's body: the
+    // game method calls it with its arguments (an instance method's receiver first) and returns what it returns. The
+    // engine stays game-neutral; the fixes assembly is copied beside the patched game (the player references the set).
+    static int ApplyFixes(List<AssemblyDefinition> assemblies, string fixesPath, string inDir, string outDir)
+    {
+        using var fixes = AssemblyDefinition.ReadAssembly(fixesPath, ReadParams(inDir));
+        var types = new Dictionary<string, TypeDefinition>(StringComparer.Ordinal);
+        foreach (var asm in assemblies)
+            foreach (var t in AllTypes(asm.MainModule)) types.TryAdd(t.FullName, t);
+        int n = 0;
+        foreach (var ft in AllTypes(fixes.MainModule))
+            foreach (var fm in ft.Methods)
+            {
+                var attr = fm.CustomAttributes.FirstOrDefault(a => a.AttributeType.Name == "ReplacesAttribute");
+                if (attr == null) continue;
+                if (!fm.IsStatic) throw new InvalidOperationException("fix " + fm.FullName + " must be static");
+                string typeName = (string)attr.ConstructorArguments[0].Value, methodName = (string)attr.ConstructorArguments[1].Value;
+                if (!types.TryGetValue(typeName, out var t)) throw new InvalidOperationException("fix " + fm.FullName + ": no type " + typeName);
+                var have = fm.Parameters.Select(p => p.ParameterType.FullName).ToList();
+                var m = t.Methods.FirstOrDefault(x => x.Name == methodName && x.HasBody && !x.HasGenericParameters
+                    && x.ReturnType.FullName == fm.ReturnType.FullName
+                    && (x.HasThis ? new[] { t.IsValueType ? t.FullName + "&" : t.FullName } : Array.Empty<string>())
+                        .Concat(x.Parameters.Select(p => p.ParameterType.FullName)).SequenceEqual(have));
+                if (m == null) throw new InvalidOperationException("fix " + fm.FullName + ": no " + typeName + "::" + methodName + " taking (" + string.Join(", ", have) + ")");
+                if (attr.Properties.Any(p => p.Name == "KeepOriginal" && p.Argument.Value is bool keep && keep))
+                {
+                    // KeepOriginal: the game's body stays, as <name>__u360_original (the fix finds it by reflection and
+                    // calls it); a new method of the original's name and signature calls the fix, and the module's
+                    // own calls to the original are pointed at it (other modules call by name).
+                    var orig = m;
+                    var fresh = new MethodDefinition(orig.Name, orig.Attributes & ~(MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Abstract), orig.ReturnType);
+                    foreach (var p in orig.Parameters) fresh.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, p.ParameterType));
+                    orig.Name += "__u360_original";
+                    orig.IsPublic = true;
+                    t.Methods.Add(fresh);
+                    foreach (var other in AllTypes(t.Module))
+                        foreach (var om in other.Methods)
+                        {
+                            if (!om.HasBody || om == orig) continue;
+                            foreach (var ins in om.Body.Instructions)
+                                if (ins.Operand == orig) ins.Operand = fresh;
+                        }
+                    m = fresh;
+                }
+                m.Body = new MethodBody(m);
+                var il = m.Body.GetILProcessor();
+                int argc = m.Parameters.Count + (m.HasThis ? 1 : 0);
+                for (int i = 0; i < argc; i++) il.Append(il.Create(OpCodes.Ldarg, ArgAt(m, i)));
+                il.Append(il.Create(OpCodes.Call, m.Module.ImportReference(fm)));
+                il.Append(il.Create(OpCodes.Ret));
+                n++;
+            }
+        File.Copy(fixesPath, Path.Combine(outDir, Path.GetFileName(fixesPath)), true);
+        Console.WriteLine($"fixes: {n} game methods call {Path.GetFileNameWithoutExtension(fixesPath)}");
+        return n;
+    }
+
     static int CacheEnumNames(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)
     {
         var platform = engine.MainModule.GetType(EngineNamespace + ".Platform")
@@ -673,7 +734,7 @@ internal static class Program
                         n++;
                     }
                 }
-        Console.WriteLine($"redirect: {n} BCL calls (PC folders, assembly loads, GC.Collect) now call Unity360.Engine.Platform");
+        Console.WriteLine($"redirect: {n} BCL calls (PC folders, assembly loads, GC.Collect, BigInteger formats) now call Unity360.Engine.Platform");
         return n;
     }
 

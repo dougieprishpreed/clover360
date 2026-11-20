@@ -270,6 +270,8 @@ namespace Clover360.Player
                 int rc = ConsoleHost.Play(f =>
                 {
                     PlayerLoop.Frame(ConsoleHost.Delta);
+                    CloverFixes.PerFrame();
+                    if (gambleAt > 0) DebugGamble(++consoleFrame);
                     return !Icalls.QuitRequested;
                 });
                 Audio.EndCapture();
@@ -280,6 +282,7 @@ namespace Clover360.Player
                 int rc = LiveHost.Play(f =>
                 {
                     PlayerLoop.Frame(1f / 60f);
+                    CloverFixes.PerFrame();
                     return !Icalls.QuitRequested;
                 }, System.IO.Path.GetFullPath(data));
                 Audio.EndCapture();
@@ -296,6 +299,14 @@ namespace Clover360.Player
             for (int f = 1; f <= frames && !Icalls.QuitRequested; f++)
             {
                 PlayerLoop.Frame(f >= stepFrom ? step : 1f / 60f);
+                CloverFixes.PerFrame();
+                if (debugLook != null) DebugLook(f);
+                // U360_DEBUG_DEPOSIT=frame: from then on, 10 coins deposited every 60 frames (the ATM's counter, rp06)
+                if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_DEPOSIT"), out int depAt) && f >= depAt && (f - depAt) % 60 == 0)
+                {
+                    GameplayData.DepositAdd(new System.Numerics.BigInteger(10));
+                    Console.WriteLine($"DEPOSIT frame {f}: {GameplayData.DepositGet()}");
+                }
                 if (f == censusAt) HeapCensus.Run(f);
                 if (Preview3D.Frames.Contains(f)) { Preview3D.Dir ??= System.IO.Path.GetFullPath("work/preview3d"); Preview3D.Write(f); }
                 if (dumpAt.Contains(f)) DumpState(f);
@@ -346,6 +357,49 @@ namespace Clover360.Player
         // U360_DEBUG_GAMBLE=N (PC checks of the slot screen): at frame N the game's own _GotoGambling_Free (the
         // "How many spins?" menu's choice), then SlotMachineScript.Spin every 600 frames while it is idle.
         static readonly int gambleAt = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_GAMBLE"), out int ga) ? ga : 0;
+        static int consoleFrame;
+
+        // U360_DEBUG_LOOK=name@dist[@frame][@dy] (PC previews): from that frame on (default 900), the room camera looks at the
+        // first live GameObject of that name from dist units away, on the side toward the room's middle, dy above it.
+        static readonly string debugLook = Environment.GetEnvironmentVariable("U360_DEBUG_LOOK");
+        static bool PathHas(NGameObject g, string name) { for (var t = g.Transform; t != null; t = t.Parent) if (t.GameObject.Name == name) return true; return false; }
+        static void DebugLook(int f)
+        {
+            var parts = debugLook.Split('@');
+            int from = parts.Length > 2 && int.TryParse(parts[2], out int fr) ? fr : 900;
+            if (f < from || Panik.CameraGame.firstInstance == null) return;
+            float dist = float.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
+            float dy = parts.Length > 3 ? float.Parse(parts[3], System.Globalization.CultureInfo.InvariantCulture) : 0f;
+            NGameObject target = null;
+            foreach (var g in Typed.GameObjects) if (!g.IsAsset && g.ActiveInHierarchy && g.Name == parts[0]) { target = g; break; }
+            if (target == null) { if (f == from) Console.WriteLine("LOOK no live " + parts[0]); return; }
+            var r = target.Managed is UnityEngine.GameObject tg ? tg.GetComponent<UnityEngine.Renderer>() : null;
+            var at = r != null ? r.bounds.center : target.Transform.Position;
+            var middle = new UnityEngine.Vector3(0f, at.y, 0f);
+            var dir = (middle - at); dir.y = 0f;
+            dir = dir.sqrMagnitude > 1e-6f ? dir.normalized : UnityEngine.Vector3.back;
+            var eye = at + dir * dist + new UnityEngine.Vector3(0f, dy, 0f);
+            var ct = Panik.CameraGame.firstInstance.myCamera.transform;
+            ct.position = eye;
+            ct.rotation = UnityEngine.Quaternion.LookRotation(at - eye, UnityEngine.Vector3.up);
+            if (f == from) Console.WriteLine($"LOOK {parts[0]} at {at} from {eye}");
+            // U360_DEBUG_OUTLINE=1: the looked-at object's Quick Outline switched on, as hovering it does
+            if (Environment.GetEnvironmentVariable("U360_DEBUG_OUTLINE") == "1" && target.Managed is UnityEngine.GameObject og)
+            {
+                var ol = og.GetComponentInParent<Outline>() ?? og.GetComponentInChildren<Outline>(true);
+                if (ol != null && !ol.enabled) { ol.enabled = true; Console.WriteLine($"LOOK outline on {ol.gameObject.name} mode {ol.OutlineMode} width {ol.OutlineWidth} color {ol.OutlineColor}"); }
+            }
+            if (f == from)
+                foreach (var g in Typed.GameObjects)
+                    if (!g.IsAsset && g.ActiveInHierarchy && g.Transform.Parent != null && PathHas(g, parts[0]))
+                        foreach (var c in g.Components)
+                            if (c is NSkinnedMeshRenderer sk)
+                            {
+                                var rb = sk.RootBone != null ? Objects.Of(sk.RootBone) as NTransform : null;
+                                Console.WriteLine($"LOOK skinned {g.Name}: bounds {sk.LocalBounds.center} ext {sk.LocalBounds.extents}; renderer pos {g.Transform.Position} scale {g.Transform.LossyScale}; root {(rb == null ? "none" : rb.GameObject.Name + " pos " + rb.Position + " rot " + rb.Rotation.eulerAngles + " lossy " + rb.LossyScale)}");
+                            }
+        }
+
         static void DebugGamble(int f)
         {
             if (f == gambleAt && GameplayMaster.instance != null && Environment.GetEnvironmentVariable("U360_DEBUG_GAMBLE_MENU") == "1")
@@ -364,7 +418,14 @@ namespace Clover360.Player
                 SlotMachineScript.instance.Spin();
                 Console.WriteLine($"GAMBLE frame {f}: spin");
             }
+            // U360_DEBUG_TOTAL=n: the TOTAL screen n frames after the gamble starts (shown by the game for multi-pattern wins)
+            if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_TOTAL"), out int totalAt) && f == gambleAt + totalAt && SlotMachineScript.instance != null)
+                typeof(SlotMachineScript).GetMethod("SpinWinSetText", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(SlotMachineScript.instance, new object[] { new System.Numerics.BigInteger(6) });
+            bool total = SlotMachineScript.instance != null && SlotMachineScript.instance.IsSpinWinTextPlaying();
+            if (total != gambleTotal) Console.WriteLine($"GAMBLE frame {f}: TOTAL screen {(total ? "on" : "off")}");
+            gambleTotal = total;
         }
+        static bool gambleTotal;
         static void TracePhase(int f)
         {
             var ph = GameplayMaster.GetGamePhase();
@@ -456,6 +517,99 @@ namespace Clover360.Player
                             foreach (var ch in t.Children) Walk(ch, ind + "  ");
                         }
                         Walk(g.Transform, "    ");
+                    }
+                }
+                return;
+            }
+            if (inspect != null && inspect.StartsWith("tree:"))
+            {
+                // tree:NAME: the first live GameObject of that name and everything under it: active, layer, position and
+                // what draws (images, raw images, texts, sprite renderers, canvases)
+                string want = inspect.Substring(5);
+                NGameObject root = null;
+                foreach (var g in Typed.GameObjects) if (!g.IsAsset && g.Name == want) { root = g; if (g.ActiveInHierarchy) break; }
+                if (want == "@slot" && SlotMachineScript.instance?.slotMachineCanvas != null)   // the slot screen's canvas
+                    root = Objects.Of(SlotMachineScript.instance.slotMachineCanvas.gameObject) as NGameObject;
+                if (want == "@slotroot" && SlotMachineScript.instance != null) root = Objects.Of(SlotMachineScript.instance.gameObject) as NGameObject;
+                void Node(NTransform t, string ind)
+                {
+                    var g = t.GameObject;
+                    var sb = new System.Text.StringBuilder($"{ind}{g.Name} {(g.ActiveSelf ? "" : "(off) ")}layer={g.Layer} pos={t.Position}");
+                    foreach (var c in g.Components)
+                    {
+                        if (c.Managed is UnityEngine.UI.Image im) sb.Append($" [Image {(im.enabled ? "" : "off ")}sprite={(im.sprite == null ? "(null)" : "'" + im.sprite.name + "'")} type={im.type} color={im.color} mat={im.material?.name}]");
+                        else if (c.Managed is UnityEngine.UI.RawImage ri) sb.Append($" [RawImage {(ri.enabled ? "" : "off ")}tex={ri.texture?.name} uv={ri.uvRect} color={ri.color}]");
+                        else if (c.Managed is TMPro.TMP_Text tx) sb.Append($" [{tx.GetType().Name} {(tx.enabled ? "" : "off ")}\"{(tx.text ?? "").Replace('\n', ' ')}\" mat={tx.fontSharedMaterial?.name}]");
+                        else if (c.Managed is UnityEngine.SpriteRenderer sr) sb.Append($" [SpriteRenderer {(sr.enabled ? "" : "off ")}sprite={(sr.sprite == null ? "(null)" : "'" + sr.sprite.name + "' " + (Objects.Of(sr.sprite) as NAsset)?.Source?.PathId)} color={sr.color} order={sr.sortingOrder} mat={sr.sharedMaterial?.name}]");
+                        else if (c.Managed is UnityEngine.Canvas cv) sb.Append($" [Canvas {cv.renderMode} order={cv.sortingOrder} override={cv.overrideSorting}]");
+                        else if (c.Managed is UnityEngine.UI.Mask mk) sb.Append($" [Mask show={mk.showMaskGraphic}]");
+                        else if (c.Managed is UnityEngine.MeshRenderer mr) sb.Append($" [MeshRenderer {(mr.enabled ? "" : "off ")}mat={mr.sharedMaterial?.name}]");
+                        else if (c.Managed is UnityEngine.SkinnedMeshRenderer smr) sb.Append($" [Skinned {(smr.enabled ? "" : "off ")}mat={smr.sharedMaterial?.name}]");
+                        else if (c.Managed is UnityEngine.Renderer orr) sb.Append($" [{orr.GetType().Name} {(orr.enabled ? "" : "off ")}mat={orr.sharedMaterial?.name}]");
+                        else if (c.Managed != null && !(c.Managed is UnityEngine.Transform) && !(c.Managed is UnityEngine.CanvasRenderer)) sb.Append($" [{c.Managed.GetType().Name}]");
+                    }
+                    Console.WriteLine(sb.ToString());
+                    foreach (var ch in t.Children) Node(ch, ind + "  ");
+                }
+                if (root == null) Console.WriteLine("  TREE no " + want); else Node(root.Transform, "  ");
+                return;
+            }
+            if (inspect == "slottext" && SlotMachineScript.instance != null)
+            {
+                // the slot machine's texts (the LED top line, the spin total, the score pop-ups): font, material and its SDF settings
+                var sm = SlotMachineScript.instance;
+                var list = new List<(string, TMPro.TextMeshProUGUI)> { ("ledTextTop", sm.ledTextTop), ("textSpinWin", sm.textSpinWin), ("templateSlotScoreText", sm.templateSlotScoreText) };
+                foreach (var st in sm.scoreTextsActive) list.Add(("scoreTextActive", st));
+                foreach (var (label, tx) in list)
+                {
+                    if (tx == null) { Console.WriteLine($"  SLOTTEXT {label}: null"); continue; }
+                    var m = tx.fontSharedMaterial;
+                    var ms = m != null ? MaterialState.Of(m) : null;
+                    var sb = new System.Text.StringBuilder($"  SLOTTEXT {label} go={tx.gameObject.name} active={tx.gameObject.activeInHierarchy} text=\"{tx.text}\" font={tx.font?.name} size={tx.fontSize} color={tx.color} material={m?.name} shader={m?.shader?.name}");
+                    if (ms != null)
+                    {
+                        sb.Append(" keywords=[" + string.Join(" ", ms.Keywords) + "]");
+                        foreach (var kv in ms.Vectors) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value}");
+                        foreach (var kv in ms.Floats) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value}");
+                        foreach (var kv in ms.Textures) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value?.name}");
+                    }
+                    Console.WriteLine(sb.ToString());
+                    var tiStr = new System.Text.StringBuilder("    chars:");
+                    var ti = tx.textInfo;
+                    for (int i = 0; ti != null && i < ti.characterCount && i < 24; i++)
+                    {
+                        var ci = ti.characterInfo[i];
+                        tiStr.Append($" '{ci.character}'({(int)ci.character}) font={ci.fontAsset?.name} mat={ci.materialReferenceIndex} vis={ci.isVisible}");
+                    }
+                    Console.WriteLine(tiStr.ToString());
+                }
+                return;
+            }
+            if (inspect != null && inspect.StartsWith("mat:"))
+            {
+                // mat:WORD: every live renderer whose GameObject path contains WORD: its materials' shader, queue, keywords,
+                // textures, colours and floats (why an object draws dark, flat or white on the console).
+                string want = inspect.Substring(4);
+                string PathOf(NGameObject g) { string p = g.Name; for (var t = g.Transform.Parent; t != null; t = t.Parent) p = t.GameObject.Name + "/" + p; return p; }
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset) continue;
+                    string path = PathOf(g);
+                    if (path.IndexOf(want, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    foreach (var c in g.Components)
+                    {
+                        if (!(c.Managed is UnityEngine.Renderer r)) continue;
+                        Console.WriteLine($"  RENDERER {path} {r.GetType().Name} active={g.ActiveInHierarchy} enabled={c.Enabled} layer={g.Layer} materials={r.sharedMaterials.Length}");
+                        foreach (var m in r.sharedMaterials)
+                        {
+                            if (m == null) { Console.WriteLine("    (null material)"); continue; }
+                            var ms = MaterialState.Of(m);
+                            var sb = new System.Text.StringBuilder($"    MATERIAL {m.name} shader={m.shader?.name} queue={m.renderQueue} keywords=[{string.Join(" ", ms.Keywords)}]");
+                            foreach (var kv in ms.Textures) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value?.name}");
+                            foreach (var kv in ms.Vectors) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value}");
+                            foreach (var kv in ms.Floats) sb.Append($" {ShaderProps.Name(kv.Key)}={kv.Value}");
+                            Console.WriteLine(sb.ToString());
+                        }
                     }
                 }
                 return;

@@ -1016,6 +1016,23 @@ namespace Unity360.Engine
                 var lb = Sprites.LocalBounds(Sprites.Of(sr.Sprite));
                 ret = TransformBounds(sr.GameObject.Transform.LocalToWorld, lb);
             }
+            // A skinned mesh's m_AABB in its root bone's space (the renderer's without one), a mesh's own box in the
+            // renderer's: their world boxes. CloverPit sizes a charm for its unlock and trigger animations by 1 / the
+            // box's largest side; a zero box made it infinitely large and invisible (rp06's new-charm unlocks).
+            else if (Objects.Of(self) is NSkinnedMeshRenderer sk)
+            {
+                var lb = sk.LocalBounds;
+                if (lb.extents == Vector3.zero && MeshData.Of(sk.Mesh) is MeshData skd) lb = skd.Bounds;
+                var frame = sk.RootBone != null && Objects.Of(sk.RootBone) is NTransform rb ? rb.LocalToWorld : sk.GameObject.Transform.LocalToWorld;
+                ret = TransformBounds(frame, lb);
+            }
+            else if (Objects.Of(self) is NRenderer nr && nr.GameObject != null)
+            {
+                NMeshFilter mf = null;
+                foreach (var c in nr.GameObject.Components) if (c is NMeshFilter f) { mf = f; break; }
+                if (mf?.Data is MeshData md) ret = TransformBounds(nr.GameObject.Transform.LocalToWorld, md.Bounds);
+                else ret = new Bounds(nr.GameObject.Transform.Position, Vector3.zero);
+            }
             else if (Objects.Comp(self) is NComponent c) ret = new Bounds(c.GameObject.Transform.Position, Vector3.zero);
         }
         static Bounds TransformBounds(Matrix4x4 m, Bounds b)
@@ -1109,6 +1126,31 @@ namespace Unity360.Engine
                 }
             }
             return no.Filter == 1;
+        }
+
+        /// <summary>
+        /// A texture's wrap modes for 3D meshes: bit 0 U repeats, bit 1 V repeats (Unity's Repeat and Mirror; Clamp and
+        /// MirrorOnce clamp). A script's wrapMode, else the asset's m_TextureSettings; render textures clamp, other
+        /// textures made at run time repeat (Unity's defaults). Cached on NObject.Wrap.
+        /// </summary>
+        public static int RepeatBits(Texture t)
+        {
+            var no = Objects.Of(t);
+            if (no == null) return 0;
+            if (no.Wrap < 0)
+            {
+                static bool Repeats(TextureWrapMode m) => m == TextureWrapMode.Repeat || m == TextureWrapMode.Mirror;
+                int bits;
+                if (Props.TryGet<TextureWrapMode>(t, "wrapMode", out var wm)) bits = Repeats(wm) ? 3 : 0;
+                else
+                {
+                    var ts = Tree.Get((no as NAsset)?.Source?.Tree, "m_TextureSettings");
+                    if (ts != null) bits = (Repeats((TextureWrapMode)Tree.Int(ts, "m_WrapU")) ? 1 : 0) | (Repeats((TextureWrapMode)Tree.Int(ts, "m_WrapV")) ? 2 : 0);
+                    else bits = t is RenderTexture ? 0 : 3;
+                }
+                no.Wrap = (sbyte)bits;
+            }
+            return no.Wrap;
         }
 
         public static int TextureWidth(Texture t)

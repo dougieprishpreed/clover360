@@ -933,6 +933,33 @@ static void draw_item_unclipped(u360_item* it, const U8* tri, U32 ntri, const U8
     draw_views[draw_view_count - 1].items++;
 }
 
+/* TextMesh Pro's distance-field text (mode 5), as its Distance Field shader shades it: params 0 the edge (0.5 - weight,
+ * less an underlay's dilation), 1 the sharpness (target pixels a unit of distance), 2 an underlay (1: its colour the
+ * tint's alone, the vertex colours' alpha kept), 3/4 an underlay's uv offset. sdf.frag reads the edge and sharpness
+ * from the blend bytes, so the tint's rgb (the face colour) goes into the vertex colours here. */
+static void sdf_item(u360_item* it, const U8* blend) {
+    u360_vertex* v = draw_verts + it->first;
+    float sq = it->params[1] * 4.0f + 0.5f;
+    U8 thr = unorm8(it->params[0]), sc = (U8)(sq < 1.0f ? 1.0f : sq > 255.0f ? 255.0f : sq);
+    int under = it->params[2] > 0.5f;
+    float du = it->params[3], dv = it->params[4];
+    unsigned k;
+    for (k = 0; k < it->count; k++, v++) {
+        if (under) {
+            v->color[0] = blend[0]; v->color[1] = blend[1]; v->color[2] = blend[2];
+        } else {
+            v->color[0] = (U8)((v->color[0] * blend[0] + 127) / 255);
+            v->color[1] = (U8)((v->color[1] * blend[1] + 127) / 255);
+            v->color[2] = (U8)((v->color[2] * blend[2] + 127) / 255);
+        }
+        v->u += du;
+        v->v += dv;
+        v->blend[0] = thr;
+        v->blend[1] = sc;
+        v->blend[2] = 255;   /* blend[3]: the tint's alpha, kept */
+    }
+}
+
 void i4_u3609_drawX5Fitem(wasmModuleInstance* inst, U32 args) {
     static const U8 white[4] = { 255, 255, 255, 255 };
     const U8 *a, *tri, *pos, *uv = NULL, *col = NULL;
@@ -989,6 +1016,7 @@ void i4_u3609_drawX5Fitem(wasmModuleInstance* inst, U32 args) {
     if (u360_cover_path != NULL) cover_mesh(it, tri, ntri, uv, nuv < npos ? nuv : npos);
     if (!clipped) {
         draw_item_unclipped(it, tri, ntri, pos, npos, uv, nuv, col, ncol, affine ? m : NULL, blend);
+        if (mode == 5 && it < draw_items + draw_item_count) sdf_item(it, blend);
         if (draw_item_count > kept_from) tween_item(draw_item_count - 1, key, affine, m[2], m[5]);
         draw_build_ms += draw_now_ms() - t0;
         return;
@@ -1035,6 +1063,7 @@ void i4_u3609_drawX5Fitem(wasmModuleInstance* inst, U32 args) {
         }
     }
     draw_item_done(it);
+    if (mode == 5 && it < draw_items + draw_item_count) sdf_item(it, blend);
     if (draw_item_count > kept_from) tween_item(draw_item_count - 1, key, affine, m[2], m[5]);
     draw_build_ms += draw_now_ms() - t0;
 }

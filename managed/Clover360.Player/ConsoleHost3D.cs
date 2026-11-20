@@ -70,13 +70,12 @@ namespace Clover360.Player
             var u0 = d.Uv[0];
             if (u0 != null && u0.Length >= n)
             {
-                if (ReferenceEquals(u.UvFrom, u0) && u.Uv != null && u.Uv.Length == n * 2) uv = u.Uv;
-                else
-                {
-                    uv = new float[n * 2];
-                    for (int i = 0; i < n; i++) { uv[i * 2] = u0[i].x; uv[i * 2 + 1] = u0[i].y; }
-                    u.UvFrom = u0; u.Uv = uv;
-                }
+                // filled again at every new version, the buffer kept: a canvas renderer's mesh takes new uvs into the same
+                // array (MeshData.CopyInto), so a text changed at the same length ("30" -> "40", the ATM's deposit)
+                // kept its old glyphs when the array's identity said the uvs were the same (rp06)
+                uv = u.Uv != null && u.Uv.Length == n * 2 ? u.Uv : new float[n * 2];
+                for (int i = 0; i < n; i++) { uv[i * 2] = u0[i].x; uv[i * 2 + 1] = u0[i].y; }
+                u.UvFrom = u0; u.Uv = uv;
             }
             var nrm = d.Normals != null && d.Normals.Length >= n ? d.Normals : null;
             var col = d.Colors != null && d.Colors.Length >= n ? d.Colors : null;
@@ -142,6 +141,8 @@ namespace Clover360.Player
         static readonly Dictionary<Shader, int> shaderKind = new Dictionary<Shader, int>();
 
         /// <summary>1 lit, 8 additive (per shader name).</summary>
+        static readonly int zWriteId = ShaderProps.Id("_ZWrite");
+
         static int ShaderFlags(Shader s)
         {
             if (s == null) return 0;
@@ -192,6 +193,7 @@ namespace Clover360.Player
         {
             var f = (float*)a;
             int tex = -1;
+            if (d.Texture is RenderTexture drt && !Effects.WasDrawn(drt)) return;   // never drawn into: transparent
             if (d.Texture != null && (tex = TextureId(d.Texture)) < 0) tex = -1;
             var ms = d.Mat;
             int flags;
@@ -204,8 +206,20 @@ namespace Clover360.Player
                 ms.HostFlags = flags; ms.HostFlagsVersion = ms.Version; ms.HostFlagsShader = ms.Shader;
             }
             if (d.Queue >= 2500) flags |= 4;
-            if (d.Kind == 1 || d.Kind == 2) flags = (flags & ~1) | 4;   // sprites and canvas meshes: unlit, blended
+            // a blended material that writes depth (_ZWrite 1: the ticket machine's): its own mode, else the wall shadow
+            // behind it came through it (rp06)
+            if ((flags & 12) == 4 && ms != null && ms.Floats.TryGetValue(zWriteId, out var zw) && zw >= 0.5f) flags |= 512;
+            if (d.Kind == 1 || d.Kind == 2) flags = (flags & ~(1 | 512)) | 4;   // sprites and canvas meshes: unlit, blended
+            // a world-space canvas showing a camera's render texture (the slot screen): its texels premultiplied already
+            // (mode 46, meshpremul.frag), as Unity's linear-space render texture comes out of UI/Default
+            if (d.Kind == 2 && d.Texture is RenderTexture && (flags & 40) == 0) flags |= 1024;
+            if (d.Kind == 4) flags = 0;   // an outline hull: unlit, opaque, its front faces culled (below)
+            if (d.Kind == 5) flags &= ~1;   // a line: unlit (its quads carry no normals)
             if (d.Texture != null && Icalls.PointFiltered(d.Texture)) flags |= 64;   // sampled nearest (u360_item.filter)
+            // meshes' and canvas meshes' textures repeat as their wrap modes say (Unity's default): the alarm siren's dome took
+            // one texel of its atlas through the console's clamping samplers, the LED line's scanlines (a RawImage of uv
+            // height 2) one row over the letters' tops (rp06); sprites stay clamped (sprite pages)
+            if (d.Texture != null && d.Kind != 1 && d.Kind != 4 && (flags & 32) == 0) flags |= Icalls.RepeatBits(d.Texture) << 7;   // 128 U, 256 V
             var mvp = vp * d.World;
             a[0] = 0; a[1] = 0; a[2] = 0; a[3] = tex;
             f[5] = ms != null && ms.Floats.TryGetValue(cutoffId3, out var co) ? co : 0.5f;
@@ -216,15 +230,16 @@ namespace Clover360.Player
             f[26] = w.m10; f[27] = w.m11; f[28] = w.m12; f[29] = w.m13;
             f[30] = w.m20; f[31] = w.m21; f[32] = w.m22; f[33] = w.m23;
             f[34] = d.Color.r; f[35] = d.Color.g; f[36] = d.Color.b; f[37] = d.Color.a;
-            f[38] = d.Kind == 0 || d.Kind == 3 ? Snap : 0f;
-            a[39] = 0;
+            f[38] = d.Kind == 0 || d.Kind == 3 || d.Kind == 4 ? Snap : 0f;
+            a[39] = d.Kind == 4 ? 2 : 0;   // cull: the hull's front faces
             if (d.Mesh != null)
             {
                 var u = Upload(d.Mesh);
                 if (d.SubMesh >= u.SubFirst.Length) return;
                 a[0] = d.Skin != null ? PoseOnHost(d, u) : d.Mesh.Id; a[1] = u.SubFirst[d.SubMesh]; a[2] = u.SubCount[d.SubMesh];
                 a[4] = flags;
-                DrawMesh(a);
+                if ((flags & 32) != 0) SdfDraw(d, mvp, a, f, false);
+                else DrawMesh(a);
                 return;
             }
             if (d.Vertices == null || d.Triangles == null || d.Triangles.Length == 0) return;
@@ -236,9 +251,36 @@ namespace Clover360.Player
             fixed (int* t = d.Triangles)
             {
                 a[47] = (int)p; a[48] = (int)uv; a[49] = (int)c; a[51] = (int)t;
-                DrawMesh(a);
+                if ((flags & 32) != 0) SdfDraw(d, mvp, a, f, true);
+                else DrawMesh(a);
             }
         }
+
+        /// <summary>
+        /// TextMesh Pro's distance-field text in the scene (u360_draw3d.inc, meshsdf.frag): its edge in the cutoff (5), its
+        /// sharpness (40), an underlay's uv offset (41/42). An underlay first, a draw of its own (flags 2048: its colour
+        /// alone), then the face in the face colour (TmpSdf).
+        /// </summary>
+        static void SdfDraw(Scene3D.Draw d, Matrix4x4 mvp, int* a, float* f, bool own)
+        {
+            var p = TmpSdf.Of(d.Mat);
+            f[40] = d.Vertices != null && d.Uv != null ? TmpSdf.Sharpness3D(d.Vertices, d.Uv, d.Texture, mvp, viewW, viewH, p) : p.Gradient;   // canvas meshes carry both
+            var c = d.Color;
+            if (p.Underlay)
+            {
+                f[34] = p.Under.r; f[35] = p.Under.g; f[36] = p.Under.b; f[37] = p.Under.a * c.a;
+                f[5] = p.UnderEdge; f[41] = p.UnderOffset.x; f[42] = p.UnderOffset.y;
+                a[4] |= 2048;
+                DrawMesh(a);
+                a[4] &= ~2048;
+            }
+            f[34] = p.Face.r * c.r; f[35] = p.Face.g * c.g; f[36] = p.Face.b * c.b; f[37] = p.Face.a * c.a;
+            f[5] = p.FaceEdge; f[41] = 0f; f[42] = 0f;
+            DrawMesh(a);
+        }
+
+        /// <summary>The view being drawn: its pixel size (SDF text's sharpness).</summary>
+        static float viewW = 1f, viewH = 1f;
 
         /// <summary>The 3D views, each followed by its camera's UI items; then the overlay canvases.</summary>
         static void DrawFrame3D(List<RenderList.View> ui)
@@ -252,11 +294,13 @@ namespace Clover360.Player
             {
                 var cam = v.Camera;
                 vh[0] = v.Pixel.x; vh[1] = v.Pixel.y; vh[2] = v.Pixel.width; vh[3] = v.Pixel.height;
+                viewW = v.Pixel.width; viewH = v.Pixel.height;
                 bool clear = v.Clear == CameraClearFlags.SolidColor || v.Clear == CameraClearFlags.Skybox;
                 ((uint*)vh)[4] = (clear ? 1u : 0u) | (v.Clear != CameraClearFlags.Nothing ? 2u : 0u);
                 var bg = v.Clear == CameraClearFlags.Skybox ? (Scene3D.FogOn ? Scene3D.FogColor : Color.black) : v.Background;
                 vh[5] = bg.r; vh[6] = bg.g; vh[7] = bg.b; vh[8] = 1f;
                 ((uint*)vh)[9] = (uint)Effects.TargetId(v.Target);
+                Effects.MarkDrawn(v.Target);
                 ((uint*)vh)[10] = (uint)(v.Target != null ? Effects.Width(v.Target) : Icalls.ScreenWidth);
                 ((uint*)vh)[11] = (uint)(v.Target != null ? Effects.Height(v.Target) : Icalls.ScreenHeight);
                 vh[12] = v.Target != null ? bg.a : 1f;
@@ -280,6 +324,7 @@ namespace Clover360.Player
                 ((uint*)vh)[4] = 0u;
                 vh[5] = vh[6] = vh[7] = 0f; vh[8] = 1f;
                 ((uint*)vh)[9] = (uint)Effects.TargetId(rv.Target);
+                Effects.MarkDrawn(rv.Target);
                 ((uint*)vh)[10] = (uint)(rv.Target != null ? Effects.Width(rv.Target) : Icalls.ScreenWidth);
                 ((uint*)vh)[11] = (uint)(rv.Target != null ? Effects.Height(rv.Target) : Icalls.ScreenHeight);
                 vh[12] = 1f;

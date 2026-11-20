@@ -43,6 +43,8 @@ namespace Unity360.Engine
         public Mesh Mesh;
         public Transform[] Bones = Array.Empty<Transform>();
         public Transform RootBone;
+        /// <summary>m_AABB: the posed mesh's box, in the root bone's space (the renderer's without one), as Unity culls it.</summary>
+        public Bounds LocalBounds;
 
         public override void Added() { base.Added(); if (!Scene3D.skinned.Contains(this)) Scene3D.skinned.Add(this); }
         public override void Removed() { base.Removed(); Scene3D.skinned.Remove(this); }
@@ -53,6 +55,8 @@ namespace Unity360.Engine
             var t = co.Tree;
             Mesh = b.Resolve(Tree.Ptr(t, "m_Mesh")) as Mesh;
             RootBone = b.Resolve(Tree.Ptr(t, "m_RootBone")) as Transform;
+            var aabb = Tree.Get(t, "m_AABB");
+            LocalBounds = new Bounds(Tree.Vec3(aabb, "m_Center"), Tree.Vec3(aabb, "m_Extent") * 2f);
             var list = Tree.List(t, "m_Bones");
             Bones = new Transform[list.Count];
             for (int i = 0; i < list.Count; i++) if (list[i] is PPtr p) Bones[i] = b.Resolve(p) as Transform;
@@ -64,7 +68,7 @@ namespace Unity360.Engine
             base.CopyFrom(src, map);
             var s = (NSkinnedMeshRenderer)src;
             if (!Scene3D.skinned.Contains(this)) Scene3D.skinned.Add(this);
-            Mesh = s.Mesh; RootBone = Remap(s.RootBone, map);
+            Mesh = s.Mesh; RootBone = Remap(s.RootBone, map); LocalBounds = s.LocalBounds;
             Bones = new Transform[s.Bones.Length];
             for (int i = 0; i < Bones.Length; i++) Bones[i] = Remap(s.Bones[i], map);
         }
@@ -150,6 +154,112 @@ namespace Unity360.Engine
     public class NRendererBase : NRenderer { }
 
     /// <summary>
+    /// A LineRenderer as serialized: its points, width curve, colour gradient, corner and cap vertices, alignment.
+    /// Scene3D draws it as world-space quads per camera (kind 5). CloverPit's slot screen frame is one: an orange
+    /// Unlit/Color loop around the reels, missing until it was drawn (rp06).
+    /// </summary>
+    public sealed class NLineRenderer : NRendererBase
+    {
+        public Vector3[] Positions = Array.Empty<Vector3>();
+        public bool WorldSpace = true, Loop;
+        public float WidthMultiplier = 1f;
+        public float[] WidthTimes = Array.Empty<float>(), WidthValues = Array.Empty<float>();
+        public Color[] ColorKeys = { Color.white };
+        public float[] ColorTimes = { 0f }, AlphaKeys = { 1f }, AlphaTimes = { 0f };
+        public bool FixedGradient;
+        public int CornerVertices, CapVertices;
+        /// <summary>0 View (faces the camera), 1 TransformZ (across the transform's Z axis).</summary>
+        public int Alignment;
+
+        public override void Added() { base.Added(); if (!Scene3D.lines.Contains(this)) Scene3D.lines.Add(this); }
+        public override void Removed() { base.Removed(); Scene3D.lines.Remove(this); }
+
+        public override void Load(ChobObject co, SceneBuild b)
+        {
+            base.Load(co, b);
+            var t = co.Tree;
+            var pts = Tree.List(t, "m_Positions");
+            Positions = new Vector3[pts.Count];
+            for (int i = 0; i < pts.Count; i++) Positions[i] = new Vector3(Tree.Float(pts[i], "x"), Tree.Float(pts[i], "y"), Tree.Float(pts[i], "z"));
+            WorldSpace = Tree.Bool(t, "m_UseWorldSpace", true);
+            Loop = Tree.Bool(t, "m_Loop");
+            var p = Tree.Get(t, "m_Parameters");
+            WidthMultiplier = Tree.Float(p, "widthMultiplier", 1f);
+            var keys = Tree.List(Tree.Get(p, "widthCurve"), "m_Curve");
+            WidthTimes = new float[keys.Count]; WidthValues = new float[keys.Count];
+            for (int i = 0; i < keys.Count; i++) { WidthTimes[i] = Tree.Float(keys[i], "time"); WidthValues[i] = Tree.Float(keys[i], "value", 1f); }
+            var g = Tree.Get(p, "colorGradient");
+            if (g != null)
+            {
+                int nc = Math.Clamp((int)Tree.Int(g, "m_NumColorKeys", 2), 1, 8), na = Math.Clamp((int)Tree.Int(g, "m_NumAlphaKeys", 2), 1, 8);
+                ColorKeys = new Color[nc]; ColorTimes = new float[nc]; AlphaKeys = new float[na]; AlphaTimes = new float[na];
+                for (int i = 0; i < nc; i++) { ColorKeys[i] = Tree.Color(g, "key" + i); ColorTimes[i] = Tree.Int(g, "ctime" + i) / 65535f; }
+                for (int i = 0; i < na; i++) { AlphaKeys[i] = Tree.Color(g, "key" + i).a; AlphaTimes[i] = Tree.Int(g, "atime" + i) / 65535f; }
+                FixedGradient = Tree.Int(g, "m_Mode") == 1;
+            }
+            CornerVertices = (int)Tree.Int(p, "numCornerVertices");
+            CapVertices = (int)Tree.Int(p, "numCapVertices");
+            Alignment = (int)Tree.Int(p, "alignment");
+            if (!Scene3D.lines.Contains(this)) Scene3D.lines.Add(this);
+            if (Environment.GetEnvironmentVariable("U360_TRACE_LINES") == "1")
+                Log.Line($"LINE {GameObject?.Name}: {Positions.Length} points world={WorldSpace} loop={Loop} width={WidthMultiplier} x [{string.Join(" ", WidthValues)}] colors {ColorKeys.Length} first {ColorKeys[0]} corners={CornerVertices} caps={CapVertices} align={Alignment}");
+        }
+
+        public override void CopyFrom(NComponent src, Dictionary<NObject, NObject> map)
+        {
+            base.CopyFrom(src, map);
+            var s = (NLineRenderer)src;
+            if (!Scene3D.lines.Contains(this)) Scene3D.lines.Add(this);
+            Positions = (Vector3[])s.Positions.Clone(); WorldSpace = s.WorldSpace; Loop = s.Loop; WidthMultiplier = s.WidthMultiplier;
+            WidthTimes = s.WidthTimes; WidthValues = s.WidthValues; ColorKeys = s.ColorKeys; ColorTimes = s.ColorTimes;
+            AlphaKeys = s.AlphaKeys; AlphaTimes = s.AlphaTimes; FixedGradient = s.FixedGradient;
+            CornerVertices = s.CornerVertices; CapVertices = s.CapVertices; Alignment = s.Alignment;
+        }
+
+        /// <summary>The width at t (0-1 along the line): the curve between its keys (straight), times the multiplier.</summary>
+        public float WidthAt(float t)
+        {
+            int n = WidthValues.Length;
+            if (n == 0) return WidthMultiplier;
+            if (n == 1 || t <= WidthTimes[0]) return WidthValues[0] * WidthMultiplier;
+            for (int i = 1; i < n; i++)
+                if (t <= WidthTimes[i])
+                {
+                    float span = WidthTimes[i] - WidthTimes[i - 1];
+                    float k = span > 1e-6f ? (t - WidthTimes[i - 1]) / span : 1f;
+                    return (WidthValues[i - 1] + (WidthValues[i] - WidthValues[i - 1]) * k) * WidthMultiplier;
+                }
+            return WidthValues[n - 1] * WidthMultiplier;
+        }
+
+        /// <summary>Which pair of keys t falls between (lo, lo + 1) and how far (k; 1 for a fixed gradient's steps).</summary>
+        static void Keyed(float[] times, int n, float t, bool step, out int lo, out float k)
+        {
+            lo = 0; k = 0f;
+            if (n <= 1 || t <= times[0]) return;
+            for (int i = 1; i < n; i++)
+                if (t <= times[i])
+                {
+                    lo = i - 1;
+                    float span = times[i] - times[i - 1];
+                    k = step ? 1f : span > 1e-6f ? (t - times[i - 1]) / span : 1f;
+                    return;
+                }
+            lo = n - 1;
+        }
+
+        /// <summary>The gradient's colour at t (its colour keys, then its alpha keys).</summary>
+        public Color ColorAt(float t)
+        {
+            Keyed(ColorTimes, ColorKeys.Length, t, FixedGradient, out int ci, out float ck);
+            var c = ci + 1 < ColorKeys.Length ? Color.Lerp(ColorKeys[ci], ColorKeys[ci + 1], ck) : ColorKeys[ci];
+            Keyed(AlphaTimes, AlphaKeys.Length, t, FixedGradient, out int ai, out float ak);
+            c.a = ai + 1 < AlphaKeys.Length ? AlphaKeys[ai] + (AlphaKeys[ai + 1] - AlphaKeys[ai]) * ak : AlphaKeys[ai];
+            return c;
+        }
+    }
+
+    /// <summary>
     /// The 3D part of a frame: per camera (by depth), its matrices, target, clear, fog, lights and
     /// the meshes, skinned meshes, sprites and world-space canvas meshes it sees, opaque first
     /// (front to back is not needed: depth test), then transparent back to front.
@@ -167,7 +277,8 @@ namespace Unity360.Engine
             public Color Color = Color.white;
             public int Queue;
             public float Distance;
-            /// <summary>0 mesh, 1 sprite, 2 canvas mesh (world space UI), 3 skinned (posed)</summary>
+            /// <summary>0 mesh, 1 sprite, 2 canvas mesh (world space UI), 3 skinned (posed), 4 outline hull (world-space vertices, front faces culled),
+            /// 5 line (a LineRenderer's world-space quads, unlit, not culled)</summary>
             public int Kind;
             /// <summary>Sprites and canvas meshes: their own vertices, uvs, colours, triangles (Mesh null).</summary>
             public Vector3[] Vertices;
@@ -178,9 +289,13 @@ namespace Unity360.Engine
             /// <summary>Kind 3 with Scene3D.SkinOnHost: the renderer whose bones pose Mesh (the bind pose) on the host.</summary>
             public NSkinnedMeshRenderer Skin;
             public string Name;
+            /// <summary>The world centre of its bounds when known: transparent draws sort by it, as Unity's do (not by the pivot).</summary>
+            public bool Centered;
+            public Vector3 Center;
 
             internal void Reset()
             {
+                Centered = false;
                 Mesh = null; SubMesh = 0; World = default; Material = null; Mat = null; Texture = null; Color = Color.white;
                 Queue = 0; Distance = 0f; Kind = 0; Vertices = null; Uv = null; Colors = null; Triangles = null; Renderer = null;
                 Skin = null; Name = null; Sequence = 0;
@@ -253,8 +368,10 @@ namespace Unity360.Engine
 
         static void Add(View v, Draw d)
         {
-            var c = d.World.GetColumn(3);
-            d.Distance = (new Vector3(c.x, c.y, c.z) - v.Eye).sqrMagnitude;
+            // Unity sorts transparent renderers by their bounds' centres: by pivots, the ticket machine's wall shadow (a
+            // transparent quad behind it) came in front of the machine from up close, a dark blob over it (rp06).
+            Vector3 c = d.Centered ? d.Center : (Vector3)d.World.GetColumn(3);
+            d.Distance = (c - v.Eye).sqrMagnitude;
             (d.Queue >= 2500 ? v.Transparent : v.Opaque).Add(d);
         }
 
@@ -311,6 +428,7 @@ namespace Unity360.Engine
             liveMeshes.Clear();
             foreach (var r in Typed.MeshRenderers) if (Live(r)) liveMeshes.Add(r);
             foreach (var r in skinned) if (Live(r)) liveMeshes.Add(r);
+            foreach (var r in lines) if (Live(r) && r.Positions.Length >= 2) liveMeshes.Add(r);
             liveSprites.Clear();
             foreach (var r in Typed.SpriteRenderers) if (r.Sprite != null && Live(r)) liveSprites.Add(r);
             liveCanvases.Clear();
@@ -342,9 +460,15 @@ namespace Unity360.Engine
         }
 
         public static readonly List<NSkinnedMeshRenderer> skinned = new List<NSkinnedMeshRenderer>();
+        public static readonly List<NLineRenderer> lines = new List<NLineRenderer>();
+
+        /// <summary>U360_DEBUG_HIDE=name[,name]: renderers of those GameObject names are left out (a PC check of what darkens what).</summary>
+        static readonly string[] debugHide = Environment.GetEnvironmentVariable("U360_DEBUG_HIDE")?.Split(',');
 
         static void Gather(View v, NRenderer r)
         {
+            if (debugHide != null && Array.IndexOf(debugHide, r.GameObject.Name) >= 0) return;
+            if (r is NLineRenderer line) { GatherLine(v, line); return; }
             MeshData md;
             int kind = 0;
             NSkinnedMeshRenderer skin = null;
@@ -370,17 +494,240 @@ namespace Unity360.Engine
             if (md == null || md.Vertices.Length == 0) return;
             var world = r.GameObject.Transform.LocalToWorld;
             if (kind == 0 && Culled(v.VP, world, md.Bounds)) { CulledDraws++; return; }
-            for (int s = 0; s < md.SubMeshes.Count; s++)
+            // Skinned meshes by their m_AABB in the root bone's space: the slot's 150 pooled reel symbols and the charms'
+            // trigger animations were posed and drawn by every camera every frame (750-1,025 draws a frame in slot play).
+            bool centered = false;
+            Vector3 center = default;
+            if (kind == 0 && md.Bounds.extents != Vector3.zero) { centered = true; center = world.MultiplyPoint3x4(md.Bounds.center); }
+            if (kind == 3 && r is NSkinnedMeshRenderer skr && skr.LocalBounds.extents != Vector3.zero)
             {
-                if (md.Topologies[s] != MeshTopology.Triangles || md.SubMeshes[s].Length == 0) continue;
+                var frame = skr.RootBone != null && Objects.Of(skr.RootBone) is NTransform rb ? rb.LocalToWorld : world;
+                if (Culled(v.VP, frame, skr.LocalBounds)) { CulledDraws++; return; }
+                centered = true; center = frame.MultiplyPoint3x4(skr.LocalBounds.center);
+            }
+            // Unity draws a renderer's materials beyond its submeshes on its last submesh (Quick Outline adds its mask and fill
+            // materials so, after a submesh of every triangle).
+            int subs = md.SubMeshes.Count, draws = Math.Max(subs, r.Materials.Length);
+            for (int s = 0; s < draws; s++)
+            {
+                int sub = Math.Min(s, subs - 1);
+                if (sub < 0 || md.Topologies[sub] != MeshTopology.Triangles || md.SubMeshes[sub].Length == 0) continue;
                 var mat = s < r.Materials.Length ? r.Materials[s] : r.Materials.Length > 0 ? r.Materials[r.Materials.Length - 1] : null;
                 if (mat == null) continue;
                 var ms = r.StateOf(s, mat);
+                int special = Special(ms);
+                if (special == SpecialStencilOnly) continue;
+                if (special == SpecialOutlineFill)
+                {
+                    // posed on the host, md is the bind pose: the hull is made from the managed pose (a hovered object's only)
+                    var hullMesh = skin != null ? skin.Posed() : md;
+                    if (hullMesh != null && sub < hullMesh.SubMeshes.Count) AddOutline(v, r, hullMesh, md, sub, world, mat, ms);
+                    continue;
+                }
                 var d = NewDraw();
-                d.Mesh = md; d.SubMesh = s; d.World = world; d.Material = mat; d.Mat = ms; d.Kind = kind; d.Renderer = (Renderer)r.Managed; d.Skin = skin;
+                d.Mesh = md; d.SubMesh = sub; d.World = world; d.Material = mat; d.Mat = ms; d.Kind = kind; d.Renderer = (Renderer)r.Managed; d.Skin = skin;
                 d.Texture = ms != null && ms.Textures.TryGetValue(mainTexId, out var tx) ? tx : null;
                 d.Color = ms != null && ms.Vectors.TryGetValue(colorId, out var col) ? (Color)col : Color.white;
                 d.Queue = QueueOf(ms, mat); d.Name = r.Name;
+                d.Centered = centered; d.Center = center;
+                Add(v, d);
+            }
+        }
+
+        // Shaders drawn otherwise than as a textured, lit surface: Quick Outline's (the asset CloverPit's hover outline uses).
+        const int SpecialNone = 0, SpecialStencilOnly = 1, SpecialOutlineFill = 2;
+        static readonly Dictionary<Shader, int> specialShaders = new Dictionary<Shader, int>();
+        static int Special(MaterialState ms)
+        {
+            var sh = ms?.Shader;
+            if (sh == null) return SpecialNone;
+            if (specialShaders.TryGetValue(sh, out int k)) return k;
+            string n = Objects.Of(sh)?.Name ?? "";
+            // "Custom/Outline Mask" only marks the stencil (ColorMask 0): drawn as a surface it whitened the hovered object
+            // (rp06's computer). "Custom/Outline Fill" draws the outline.
+            k = n == "Custom/Outline Mask" ? SpecialStencilOnly : n == "Custom/Outline Fill" ? SpecialOutlineFill : SpecialNone;
+            specialShaders[sh] = k;
+            return k;
+        }
+
+        static readonly int outlineColorId = ShaderProps.Id("_OutlineColor"), outlineWidthId = ShaderProps.Id("_OutlineWidth");
+        sealed class Hull { public Vector3[] Verts = Array.Empty<Vector3>(); public Color32[] Colors = Array.Empty<Color32>(); public Vector2[] Uv = Array.Empty<Vector2>(); }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NRenderer, Hull[]> hulls = new System.Runtime.CompilerServices.ConditionalWeakTable<NRenderer, Hull[]>();
+
+        /// <summary>
+        /// Quick Outline's fill: the mesh pushed out along its smooth normals (UV3, from Outline.LoadSmoothNormals; else its
+        /// normals) by _OutlineWidth thousandths of each vertex's view distance, in _OutlineColor, as its vertex shader does.
+        /// Without a stencil pass it is drawn as an inverted hull (front faces culled, depth tested): the object's own faces
+        /// hide its inside. Kind 4, world-space vertices.
+        /// </summary>
+        static void AddOutline(View v, NRenderer r, MeshData md, MeshData asset, int sub, Matrix4x4 world, Material mat, MaterialState ms)
+        {
+            float width = ms.Floats.TryGetValue(outlineWidthId, out var w) ? w : 2f;
+            if (width <= 0f) return;
+            var color = ms.Vectors.TryGetValue(outlineColorId, out var c) ? (Color)c : Color.white;
+            var src = md.Vertices;
+            int n = src.Length;
+            var smooth = asset.Uv[3] ?? md.Uv[3];
+            var nrm = md.Normals;
+            if (n == 0 || (nrm == null && (smooth == null || smooth.Length < n))) return;
+            var list = hulls.GetValue(r, _ => new Hull[8]);
+            int vi = views.Count & 7;
+            var h = list[vi] ??= new Hull();
+            if (h.Verts.Length != n) { h.Verts = new Vector3[n]; h.Colors = new Color32[n]; h.Uv = new Vector2[n]; }
+            var mv = v.ViewM * world;
+            var back = v.ViewM.inverse;
+            float k = width / 1000f;
+            Color32 c32 = color;
+            for (int i = 0; i < n; i++)
+            {
+                var p = mv.MultiplyPoint3x4(src[i]);
+                Vector3 on = smooth != null && smooth.Length == n && (smooth[i].x != 0f || smooth[i].y != 0f || smooth[i].z != 0f)
+                    ? new Vector3(smooth[i].x, smooth[i].y, smooth[i].z) : nrm != null && i < nrm.Length ? nrm[i] : Vector3.zero;
+                var vn = mv.MultiplyVector(on);
+                float len = vn.magnitude;
+                if (len > 1e-8f) p += vn * (-p.z * k / len);
+                h.Verts[i] = back.MultiplyPoint3x4(p);
+                h.Colors[i] = c32;
+            }
+            var d = NewDraw();
+            d.Kind = 4; d.World = Matrix4x4.identity; d.Material = mat; d.Mat = ms; d.Texture = null; d.Color = Color.white;
+            d.Vertices = h.Verts; d.Colors = h.Colors; d.Uv = h.Uv; d.Triangles = md.SubMeshes[sub];
+            d.Queue = QueueOf(ms, mat); d.Renderer = (Renderer)r.Managed; d.Name = r.Name;
+            d.Centered = true; d.Center = world.MultiplyPoint3x4(md.Bounds.center);
+            Add(v, d);
+        }
+
+        // A line's strip for one view slot: built in the lists, handed to the draw in arrays of the exact counts (the
+        // console host draws own vertices by their arrays' lengths), reallocated only when the counts change.
+        sealed class Strip
+        {
+            public readonly List<Vector3> V = new List<Vector3>();
+            public readonly List<Vector2> U = new List<Vector2>();
+            public readonly List<Color32> C = new List<Color32>();
+            public readonly List<int> T = new List<int>();
+            public Vector3[] Va = Array.Empty<Vector3>(); public Vector2[] Ua = Array.Empty<Vector2>(); public Color32[] Ca = Array.Empty<Color32>(); public int[] Ta = Array.Empty<int>();
+            public Vector3[] W = Array.Empty<Vector3>(); public float[] Along = Array.Empty<float>();
+        }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NLineRenderer, Strip[]> strips = new System.Runtime.CompilerServices.ConditionalWeakTable<NLineRenderer, Strip[]>();
+        static readonly Dictionary<Shader, bool> vertexColored = new Dictionary<Shader, bool>();
+
+        /// <summary>
+        /// A LineRenderer, as Unity builds its mesh: a quad per segment (a loop's closing one too), a fan of corner
+        /// vertices on each joint's outer side (one triangle, a bevel, with none), round caps of its cap vertices, the
+        /// width and colour taken along its length. Its quads face the camera (Alignment View) or lie across the
+        /// transform's Z axis (TransformZ). Kind 5, world-space vertices, each material drawn.
+        /// </summary>
+        static void GatherLine(View v, NLineRenderer r)
+        {
+            int n = r.Positions.Length;
+            var tr = r.GameObject.Transform;
+            var list = strips.GetValue(r, _ => new Strip[8]);
+            var s = list[views.Count & 7] ??= new Strip();
+            if (s.W.Length != n) { s.W = new Vector3[n]; s.Along = new float[n + 1]; }
+            var l2w = tr.LocalToWorld;
+            Vector3 lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue), hi = -lo;
+            for (int i = 0; i < n; i++)
+            {
+                var p = r.WorldSpace ? r.Positions[i] : l2w.MultiplyPoint3x4(r.Positions[i]);
+                s.W[i] = p; lo = Vector3.Min(lo, p); hi = Vector3.Max(hi, p);
+            }
+            int segs = r.Loop ? n : n - 1;
+            float total = 0f;
+            s.Along[0] = 0f;
+            for (int i = 0; i < segs; i++) { total += (s.W[(i + 1) % n] - s.W[i]).magnitude; s.Along[i + 1] = total; }
+            float maxW = 0f;
+            for (int i = 0; i < r.WidthValues.Length; i++) maxW = Math.Max(maxW, Math.Abs(r.WidthValues[i]));
+            maxW = (r.WidthValues.Length == 0 ? 1f : maxW) * Math.Abs(r.WidthMultiplier);
+            var bounds = new Bounds((lo + hi) * 0.5f, hi - lo + Vector3.one * maxW);
+            if (Culled(v.VP, Matrix4x4.identity, bounds)) { CulledDraws++; return; }
+            Vector3 forward = tr.Rotation * Vector3.forward;
+            Vector3 Axis(Vector3 at) => r.Alignment == 1 ? forward : (v.Eye - at).normalized;
+            Vector3 Side(Vector3 dir, Vector3 at) { var c = Vector3.Cross(dir, Axis(at)); float m = c.magnitude; return m > 1e-8f ? c / m : Vector3.zero; }
+            float T(int i) => total > 1e-8f ? s.Along[i] / total : 0f;
+            var mat0 = r.Materials.Length > 0 ? r.Materials[0] : null;
+            bool vcol = true;
+            var ms0 = mat0 != null ? r.StateOf(0, mat0) : null;
+            if (ms0?.Shader != null && !vertexColored.TryGetValue(ms0.Shader, out vcol))
+            {
+                // Unlit/Color and other surface shaders leave vertex colours out; sprite, particle and UI shaders use them
+                string sn = Objects.Of(ms0.Shader)?.Name ?? "";
+                vcol = sn.StartsWith("Sprites/", StringComparison.Ordinal) || sn.Contains("Particles") || sn.StartsWith("UI/", StringComparison.Ordinal)
+                    || sn.StartsWith("Legacy Shaders/Particles", StringComparison.Ordinal);
+                vertexColored[ms0.Shader] = vcol;
+            }
+            Color32 ColorAt(float t) => vcol ? (Color32)r.ColorAt(t) : new Color32(255, 255, 255, 255);
+            s.V.Clear(); s.U.Clear(); s.C.Clear(); s.T.Clear();
+            int Vert(Vector3 p, float t, float vv) { s.V.Add(p); s.U.Add(new Vector2(t, vv)); s.C.Add(ColorAt(t)); return s.V.Count - 1; }
+            // an arc of unit vectors a -> b (both across the axis) around centre c, radius h, in steps triangles
+            void Fan(Vector3 c, Vector3 a, Vector3 b, float h, int steps, float t)
+            {
+                float cos = Math.Clamp(Vector3.Dot(a, b), -1f, 1f), ang = (float)Math.Acos(cos), sin = (float)Math.Sin(ang);
+                int ci = Vert(c, t, 0.5f), prev = Vert(c + a * h, t, 0f);
+                for (int k = 1; k <= steps; k++)
+                {
+                    float f = k / (float)steps;
+                    var dir = sin > 1e-5f ? (a * (float)Math.Sin((1f - f) * ang) + b * (float)Math.Sin(f * ang)) / sin : Vector3.Lerp(a, b, f).normalized;
+                    int cur = Vert(c + dir * h, t, 0f);
+                    s.T.Add(ci); s.T.Add(prev); s.T.Add(cur);
+                    prev = cur;
+                }
+            }
+            for (int i = 0; i < segs; i++)
+            {
+                Vector3 a = s.W[i], b = s.W[(i + 1) % n];
+                var dir = b - a;
+                if (dir.sqrMagnitude < 1e-12f) continue;
+                dir.Normalize();
+                float ta = T(i), tb = T(i + 1);
+                Vector3 sa = Side(dir, a) * (r.WidthAt(ta) * 0.5f), sb = Side(dir, b) * (r.WidthAt(tb) * 0.5f);
+                int v0 = Vert(a - sa, ta, 0f), v1 = Vert(a + sa, ta, 1f), v2 = Vert(b - sb, tb, 0f), v3 = Vert(b + sb, tb, 1f);
+                s.T.Add(v0); s.T.Add(v1); s.T.Add(v2);
+                s.T.Add(v2); s.T.Add(v1); s.T.Add(v3);
+            }
+            // joints: the outer side's gap between a segment and the next
+            for (int i = r.Loop ? 0 : 1; i < (r.Loop ? n : n - 1); i++)
+            {
+                Vector3 p = s.W[i], dp = p - s.W[(i - 1 + n) % n], dn = s.W[(i + 1) % n] - p;
+                if (dp.sqrMagnitude < 1e-12f || dn.sqrMagnitude < 1e-12f) continue;
+                dp.Normalize(); dn.Normalize();
+                if (Vector3.Dot(dp, dn) > 0.9999f) continue;   // straight on
+                Vector3 sp = Side(dp, p), sn = Side(dn, p);
+                if (Vector3.Dot(sp, dn) > 0f) sp = -sp;   // the previous segment's outer side points away from the next
+                if (Vector3.Dot(sn, dp) < 0f) sn = -sn;   // the next segment's outer side points back along the previous
+                float t = T(i);
+                Fan(p, sp, sn, r.WidthAt(t) * 0.5f, r.CornerVertices + 1, t);
+            }
+            if (!r.Loop && r.CapVertices > 0)
+            {
+                // round caps: half turns around each end, out past it
+                for (int e = 0; e < 2; e++)
+                {
+                    Vector3 p = e == 0 ? s.W[0] : s.W[n - 1], dir = e == 0 ? s.W[0] - s.W[1] : s.W[n - 1] - s.W[n - 2];
+                    if (dir.sqrMagnitude < 1e-12f) continue;
+                    dir.Normalize();
+                    var side = Side(dir, p);
+                    float t = e == 0 ? 0f : 1f, h = r.WidthAt(t) * 0.5f;
+                    int half = Math.Max(1, (r.CapVertices + 1) / 2);
+                    Fan(p, side, dir, h, half, t);
+                    Fan(p, dir, -side, h, half, t);
+                }
+            }
+            if (s.T.Count == 0) return;
+            if (s.Va.Length != s.V.Count) { s.Va = new Vector3[s.V.Count]; s.Ua = new Vector2[s.V.Count]; s.Ca = new Color32[s.V.Count]; }
+            if (s.Ta.Length != s.T.Count) s.Ta = new int[s.T.Count];
+            s.V.CopyTo(s.Va); s.U.CopyTo(s.Ua); s.C.CopyTo(s.Ca); s.T.CopyTo(s.Ta);
+            for (int m = 0; m < r.Materials.Length; m++)
+            {
+                var mat = r.Materials[m];
+                if (mat == null) continue;
+                var ms = r.StateOf(m, mat);
+                var d = NewDraw();
+                d.Kind = 5; d.World = Matrix4x4.identity; d.Material = mat; d.Mat = ms;
+                d.Texture = ms != null && ms.Textures.TryGetValue(mainTexId, out var tx) ? tx : null;
+                d.Color = ms != null && ms.Vectors.TryGetValue(colorId, out var col) ? (Color)col : Color.white;
+                d.Vertices = s.Va; d.Uv = s.Ua; d.Colors = s.Ca; d.Triangles = s.Ta;
+                d.Queue = QueueOf(ms, mat); d.Renderer = (Renderer)r.Managed; d.Name = r.Name;
+                d.Centered = true; d.Center = bounds.center;
                 Add(v, d);
             }
         }
@@ -651,6 +998,15 @@ namespace Unity360.Engine
         {
             var info = Sprites.Of(r.Sprite);
             if (info == null || info.Vertices.Length == 0) return;
+            Vector3 spriteCenter;
+            {
+                // outside the view: not drawn (the slot's reel symbols' shadow sprites, 150 a camera)
+                var box = info.LocalBounds;   // x0, y0, x1, y1
+                var lb = new Bounds(new Vector3((box.x + box.z) * 0.5f, (box.y + box.w) * 0.5f, 0f), new Vector3(box.z - box.x, box.w - box.y, 0.0001f));
+                if (r.FlipX || r.FlipY) { var c = lb.center; lb.center = new Vector3(r.FlipX ? -c.x : c.x, r.FlipY ? -c.y : c.y, c.z); }
+                if (Culled(v.VP, r.GameObject.Transform.LocalToWorld, lb)) { CulledDraws++; return; }
+                spriteCenter = r.GameObject.Transform.LocalToWorld.MultiplyPoint3x4(lb.center);
+            }
             var uv = Sprites.RenderUvs(r.Sprite);
             if (SpritesAsMeshes)
             {
@@ -659,7 +1015,7 @@ namespace Unity360.Engine
                 var d1 = NewDraw();
                 d1.Kind = 1; d1.Mesh = sm.Mesh; d1.SubMesh = 0; d1.World = r.GameObject.Transform.LocalToWorld; d1.Material = mat1; d1.Mat = MaterialState.Of(mat1);
                 d1.Texture = Sprites.BoundTexture(r.Sprite); d1.Color = r.Color; d1.Queue = 3000; d1.Vertices = sm.Verts; d1.Uv = uv; d1.Triangles = sm.TrisFrom;
-                d1.Renderer = (Renderer)r.Managed; d1.Name = r.Name;
+                d1.Renderer = (Renderer)r.Managed; d1.Name = r.Name; d1.Centered = true; d1.Center = spriteCenter;
                 Add(v, d1);
                 return;
             }
@@ -679,6 +1035,7 @@ namespace Unity360.Engine
             var d = NewDraw();
             d.Kind = 1; d.World = r.GameObject.Transform.LocalToWorld; d.Material = mat; d.Mat = ms; d.Texture = Sprites.BoundTexture(r.Sprite);
             d.Color = r.Color; d.Queue = 3000; d.Vertices = sv.Verts; d.Uv = uv; d.Triangles = info.Triangles32; d.Renderer = (Renderer)r.Managed; d.Name = r.Name;
+            d.Centered = true; d.Center = spriteCenter;
             Add(v, d);
         }
     }

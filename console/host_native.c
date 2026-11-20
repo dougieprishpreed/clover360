@@ -356,7 +356,7 @@ void u360_plat_draw(const u360_frame* f) {
         if (view->first_item + view->items > f->item_count) { bad_lists++; return; }
         for (i = view->first_item; i < view->first_item + view->items; i++) {
             const u360_item* it = &f->items[i];
-            if (it->mode >= 40 && it->mode <= 44 && it->mesh) {   /* a GPU mesh draw: its index range and blocks */
+            if (it->mode >= 40 && it->mode <= 46 && it->mesh) {   /* a GPU mesh draw: its index range and blocks */
                 const u360_mesh3d* m = u360_mesh3d_at(it->mesh - 1);
                 if (!m || it->count % 3 != 0 || it->first + it->count > m->ni || it->block >= f->block3d_count || it->env >= f->env3d_count) {
                     bad_lists++;
@@ -366,7 +366,7 @@ void u360_plat_draw(const u360_frame* f) {
                 draw_meshes3d++;
                 continue;
             }
-            if (it->mode >= 40 && it->mode <= 44) {   /* 3D items index the clip-space vertices */
+            if (it->mode >= 40 && it->mode <= 46) {   /* 3D items index the clip-space vertices */
                 if (it->count % 3 != 0 || it->first + it->count > f->vertex3d_count) { bad_lists++; return; }
                 draw_items++;
                 draw_vertices3d += it->count;

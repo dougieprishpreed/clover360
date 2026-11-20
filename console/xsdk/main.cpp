@@ -375,7 +375,7 @@ const size_t STORED_ARENA = 0;
 const size_t LOAD_ARENA = 12u << 20;
 
 
-enum { MODE_SPRITE, MODE_SCREEN, MODE_MULTIPLY, MODE_OVERLAY, MODE_SDF, MODE_COLOROVERLAY, MODE_LIGHTRAY,
+enum { MODE_SPRITE, MODE_SCREEN, MODE_MULTIPLY, MODE_OVERLAY, MODE_SDF, MODE_COLOROVERLAY, MODE_PREMULTEX, MODE_LIGHTRAY,
        MODE_KNIGHT, MODE_DARK, MODE_BLURSPRITE, MODE_COPY, MODE_DOWN4, MODE_BLUR7, MODE_BLUR7G, MODE_TWOSTRIP, MODE_BW,
        MODE_GRAIN, MODE_BLUR7A, MODES };
 // The effects (items' modes 8-17, Unity360.Engine's Effects): a second
@@ -587,7 +587,9 @@ struct Tex {
     VkDeviceMemory mem;
     VkImageView view;
     VkDescriptorSet set;
-    VkDescriptorSet set_point;   // the same image through the nearest sampler (made on first use: u360_item.filter)
+    // the same image through the other samplers (u360_item.filter 1-7: bit 0 nearest, 1 U repeats, 2 V repeats), made on
+    // first use and let go with the texture
+    VkDescriptorSet set_var[7];
     int w, h;
     VkFormat format;
     size_t bytes;
@@ -609,7 +611,7 @@ struct Tex {
     unsigned waited_frame;   // the last frame that waited for it (each wait counted once: WaitCauses)
     bool first_wanted;       // one of the scene's first seconds' pages (Renderer::first), not drawn yet
     bool without_logged;     // drawn without its texture: logged once (Renderer::draw_without)
-    Tex() : image(VK_NULL_HANDLE), mem(VK_NULL_HANDLE), view(VK_NULL_HANDLE), set(VK_NULL_HANDLE), set_point(VK_NULL_HANDLE), w(0), h(0),
+    Tex() : image(VK_NULL_HANDLE), mem(VK_NULL_HANDLE), view(VK_NULL_HANDLE), set(VK_NULL_HANDLE), set_var(), w(0), h(0),
             format(VK_FORMAT_UNDEFINED), bytes(0), last_used(0), retry_at(0), failed(false), pinned(false), loading(false), prefetching(false),
             pre_wanted(false), unused_pre(false), soft_wanted(false), evicted(false), reloads(0), stored(NULL), stored_n(0), stored_used(0),
             scene_kept(false), waited_frame(0), first_wanted(false), without_logged(false) {}
@@ -621,7 +623,7 @@ struct Garbage {
     VkImageView view;
     VkDescriptorSet set;
     VkFramebuffer fb;   // a render texture's
-    VkDescriptorSet set_point;
+    VkDescriptorSet set_var[7];
 };
 
 // GPU time stamps: slot 0 as the frame's work starts, then one as each run of
@@ -769,7 +771,7 @@ private:
     };
     Target* target(unsigned id, int w, int h);
     Tex* sampled(int id);
-    VkDescriptorSet point_set(Tex* t);
+    VkDescriptorSet variant_set(Tex* t, unsigned v);
     VkImageView depth_for(int w, int h);
     void destroy_target(Target& t);
     void free_targets();
@@ -802,8 +804,9 @@ private:
     VkShaderModule vert_;
     // 3D (Clover360): the pass-through vertex shader, its fragment shaders and pipelines
     // (0 opaque, 1 alpha blended, 2 cut out, 3 additive) and the frames' 3D vertex rings.
-    VkShaderModule vert3d_ = VK_NULL_HANDLE, mesh_frag_ = VK_NULL_HANDLE, meshcut_frag_ = VK_NULL_HANDLE, meshsdf_frag_ = VK_NULL_HANDLE;
-    VkPipeline pipes3d_[5];   // 4: TextMesh Pro's SDF text, blended
+    VkShaderModule vert3d_ = VK_NULL_HANDLE, mesh_frag_ = VK_NULL_HANDLE, meshcut_frag_ = VK_NULL_HANDLE, meshsdf_frag_ = VK_NULL_HANDLE,
+                   meshpremul_frag_ = VK_NULL_HANDLE;
+    VkPipeline pipes3d_[7];   // 4: TextMesh Pro's SDF text, blended; 5: blended writing depth; 6: blended, texture premultiplied
     VkBuffer vbuf3d_ = VK_NULL_HANDLE;
     VkDeviceMemory vmem3d_ = VK_NULL_HANDLE;
     unsigned char* vmap3d_ = NULL;
@@ -833,9 +836,9 @@ private:
     VkDescriptorSet ubo_draw_set_ = VK_NULL_HANDLE, ubo_env_set_ = VK_NULL_HANDLE;
     VkPipelineLayout mesh_layout_ = VK_NULL_HANDLE;
     VkShaderModule mesh_vert_ = VK_NULL_HANDLE;
-    VkPipeline pipes_mesh_[5];
+    VkPipeline pipes_mesh_[7];
     VkShaderModule mesh_flat_vert_ = VK_NULL_HANDLE, mesh_push_vert_ = VK_NULL_HANDLE;
-    VkPipeline pipes_mesh_flat_[5], pipes_mesh_push_[5];   // Back + LB's test modes 1 and 2
+    VkPipeline pipes_mesh_flat_[7], pipes_mesh_push_[7];   // Back + LB's test modes 1 and 2
     int mesh_test_ = 0;   // the mode this frame draws with
     // Back + RB's screenshot: the screen's pass drawn into shot_ (made at the first ask), read back into shot_buf_
     Tex shot_;
@@ -859,6 +862,7 @@ private:
     VkImageView depth_view_;
     VkSampler sampler_;
     VkSampler sampler_point_;   // FilterMode.Point textures (most of CloverPit's: its PS1 look)
+    VkSampler samplers_[8];     // by u360_item.filter: bit 0 nearest, bit 1 U repeats, bit 2 V repeats (0: sampler_)
     VkBuffer vbuf_;
     VkDeviceMemory vmem_;
     unsigned char* vmap_;
@@ -1269,9 +1273,18 @@ bool Renderer::init() {
     if (!vk(vkCreateSampler(dev_, &smi, NULL, &sampler_), "vkCreateSampler")) return false;
     smi.magFilter = smi.minFilter = VK_FILTER_NEAREST;
     if (!vk(vkCreateSampler(dev_, &smi, NULL, &sampler_point_), "vkCreateSampler (nearest)")) return false;
+    samplers_[0] = sampler_;
+    samplers_[1] = sampler_point_;
+    for (int v = 2; v < 8; ++v) {
+        smi.magFilter = smi.minFilter = (v & 1) ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        smi.addressModeU = (v & 2) ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        smi.addressModeV = (v & 4) ? VK_SAMPLER_ADDRESS_MODE_REPEAT : VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        if (!vk(vkCreateSampler(dev_, &smi, NULL, &samplers_[v]), "vkCreateSampler (wrap)")) return false;
+    }
 
     VkShaderModule vert = module(u360_vert_spirv, U360_VERT_SPIRV_BYTES);
     frags_[MODE_SPRITE] = module(sprite_frag_spirv, SPRITE_FRAG_SPIRV_BYTES);
+    frags_[MODE_PREMULTEX] = module(premultex_frag_spirv, PREMULTEX_FRAG_SPIRV_BYTES);
     frags_[MODE_SCREEN] = module(screen_frag_spirv, SCREEN_FRAG_SPIRV_BYTES);
     frags_[MODE_MULTIPLY] = module(multiply_frag_spirv, MULTIPLY_FRAG_SPIRV_BYTES);
     frags_[MODE_OVERLAY] = module(overlay_frag_spirv, OVERLAY_FRAG_SPIRV_BYTES);
@@ -1321,9 +1334,12 @@ bool Renderer::init() {
     mesh_frag_ = module(mesh_frag_spirv, MESH_FRAG_SPIRV_BYTES);
     meshcut_frag_ = module(meshcut_frag_spirv, MESHCUT_FRAG_SPIRV_BYTES);
     meshsdf_frag_ = module(meshsdf_frag_spirv, MESHSDF_FRAG_SPIRV_BYTES);
+    meshpremul_frag_ = module(meshpremul_frag_spirv, MESHPREMUL_FRAG_SPIRV_BYTES);
     for (int k = 0; k < 4; ++k)
         if (!(pipes3d_[k] = make_pipeline3d(k == 2 ? meshcut_frag_ : mesh_frag_, k))) return false;
     if (!(pipes3d_[4] = make_pipeline3d(meshsdf_frag_, 1))) return false;
+    if (!(pipes3d_[5] = make_pipeline3d(mesh_frag_, 5))) return false;
+    if (!(pipes3d_[6] = make_pipeline3d(meshpremul_frag_, 1))) return false;
     gpu_meshes_ = u360_gpu_meshes != 0;
     vring3d_ = gpu_meshes_ ? VERTEX3D_RING_GPU : VERTEX3D_RING;
     void* vm3 = NULL;
@@ -1560,7 +1576,7 @@ VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu, Vk
     memset(&ba, 0, sizeof(ba));
     ba.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     ba.colorBlendOp = ba.alphaBlendOp = VK_BLEND_OP_ADD;
-    if (kind == 1) {
+    if (kind == 1 || kind == 5) {
         ba.blendEnable = VK_TRUE;
         ba.srcColorBlendFactor = ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
         ba.dstColorBlendFactor = ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -1582,7 +1598,7 @@ VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu, Vk
     memset(&dss, 0, sizeof(dss));
     dss.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     dss.depthTestEnable = VK_TRUE;
-    dss.depthWriteEnable = (kind == 0 || kind == 2) ? VK_TRUE : VK_FALSE;
+    dss.depthWriteEnable = (kind == 0 || kind == 2 || kind == 5) ? VK_TRUE : VK_FALSE;
     dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo ds;
@@ -1755,12 +1771,14 @@ bool Renderer::init_meshes() {
     for (int k = 0; k < 4; ++k)
         if (!(pipes_mesh_[k] = make_pipeline3d(k == 2 ? meshcut_frag_ : mesh_frag_, k, true))) return false;
     if (!(pipes_mesh_[4] = make_pipeline3d(meshsdf_frag_, 1, true))) return false;
+    if (!(pipes_mesh_[5] = make_pipeline3d(mesh_frag_, 5, true))) return false;
+    if (!(pipes_mesh_[6] = make_pipeline3d(meshpremul_frag_, 1, true))) return false;
     mesh_flat_vert_ = module(u360_mesh_flat_vert_spirv, U360_MESH_FLAT_VERT_SPIRV_BYTES);
     mesh_push_vert_ = module(u360_mesh_push_vert_spirv, U360_MESH_PUSH_VERT_SPIRV_BYTES);
     if (!mesh_flat_vert_ || !mesh_push_vert_) return false;
-    for (int k = 0; k < 5; ++k) {
-        VkShaderModule fr = k == 2 ? meshcut_frag_ : k == 4 ? meshsdf_frag_ : mesh_frag_;
-        int kind = k == 4 ? 1 : k;
+    for (int k = 0; k < 7; ++k) {
+        VkShaderModule fr = k == 2 ? meshcut_frag_ : k == 4 ? meshsdf_frag_ : k == 6 ? meshpremul_frag_ : mesh_frag_;
+        int kind = k == 4 || k == 6 ? 1 : k;
         if (!(pipes_mesh_flat_[k] = make_pipeline3d(fr, kind, true, mesh_flat_vert_))) return false;
         if (!(pipes_mesh_push_[k] = make_pipeline3d(fr, kind, true, mesh_push_vert_))) return false;
     }
@@ -1846,7 +1864,7 @@ void Renderer::meshes_for(const u360_frame* f) {
         bool full = false;
         for (unsigned i = 0; i < f->item_count; ++i) {
             const u360_item& it = f->items[i];
-            if (!it.mesh || it.mode < 40 || it.mode > 44 || !on_view_[i]) continue;
+            if (!it.mesh || it.mode < 40 || it.mode > 46 || !on_view_[i]) continue;
             if (mesh_ready(it.mesh - 1) == 0) full = true;
         }
         if (!full) return;
@@ -2083,10 +2101,14 @@ bool Renderer::upload(Tex& t, VkFormat format, int w, int h, const unsigned char
 
 void Renderer::destroy(Tex& t, bool now) {
     if (!t.image) return;
-    Garbage g = { t.image, t.mem, t.view, t.set, VK_NULL_HANDLE, t.set_point };
+    Garbage g;
+    memset(&g, 0, sizeof(g));
+    g.image = t.image; g.mem = t.mem; g.view = t.view; g.set = t.set;
+    memcpy(g.set_var, t.set_var, sizeof(g.set_var));
     if (now) {
         vkFreeDescriptorSets(dev_, desc_pool_, 1, &g.set);
-        if (g.set_point) vkFreeDescriptorSets(dev_, desc_pool_, 1, &g.set_point);
+        for (int v = 0; v < 7; ++v)
+            if (g.set_var[v]) vkFreeDescriptorSets(dev_, desc_pool_, 1, &g.set_var[v]);
         vkDestroyImageView(dev_, g.view, NULL);
         vkDestroyImage(dev_, g.image, NULL);
         vkFreeMemory(dev_, g.mem, NULL);
@@ -2098,7 +2120,7 @@ void Renderer::destroy(Tex& t, bool now) {
     t.mem = VK_NULL_HANDLE;
     t.view = VK_NULL_HANDLE;
     t.set = VK_NULL_HANDLE;
-    t.set_point = VK_NULL_HANDLE;
+    memset(t.set_var, 0, sizeof(t.set_var));
     t.bytes = 0;
 }
 
@@ -2130,34 +2152,36 @@ void Renderer::load_for(int id) {
     }
 }
 
-// A texture through the nearest sampler (an item with filter 1: FilterMode.Point), its
-// descriptor set made on first use and let go with the texture.
-VkDescriptorSet Renderer::point_set(Tex* t) {
-    if (t->set_point) return t->set_point;
-    if (!t->view) return t->set;
+// A texture through another sampler than its own (u360_item.filter v, 1-7: bit 0 nearest for FilterMode.Point, bits 1
+// and 2 its U and V repeating for meshes' textures), its descriptor set made on first use and let go with the texture.
+VkDescriptorSet Renderer::variant_set(Tex* t, unsigned v) {
+    v &= 7u;
+    if (v == 0 || !t->view) return t->set;
+    VkDescriptorSet* slot = &t->set_var[v - 1];
+    if (*slot) return *slot;
     VkDescriptorSetAllocateInfo sai;
     memset(&sai, 0, sizeof(sai));
     sai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     sai.descriptorPool = desc_pool_;
     sai.descriptorSetCount = 1;
     sai.pSetLayouts = &set_layout_;
-    if (vkAllocateDescriptorSets(dev_, &sai, &t->set_point) != VK_SUCCESS) {
-        t->set_point = VK_NULL_HANDLE;
+    if (vkAllocateDescriptorSets(dev_, &sai, slot) != VK_SUCCESS) {
+        *slot = VK_NULL_HANDLE;
         return t->set;
     }
     VkDescriptorImageInfo ii;
-    ii.sampler = sampler_point_;
+    ii.sampler = samplers_[v];
     ii.imageView = t->view;
     ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     VkWriteDescriptorSet wd;
     memset(&wd, 0, sizeof(wd));
     wd.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wd.dstSet = t->set_point;
+    wd.dstSet = *slot;
     wd.descriptorCount = 1;
     wd.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     wd.pImageInfo = &ii;
     vkUpdateDescriptorSets(dev_, 1, &wd, 0, NULL);
-    return t->set_point;
+    return *slot;
 }
 
 // The texture an item samples: a converted or run-time one, or a render
@@ -2262,7 +2286,9 @@ Renderer::Target* Renderer::target(unsigned id, int w, int h) {
 
 void Renderer::destroy_target(Target& t) {
     if (t.fb) {
-        Garbage g = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, t.fb, VK_NULL_HANDLE };
+        Garbage g;
+        memset(&g, 0, sizeof(g));
+        g.fb = t.fb;
         frames_[frame_].dead.push_back(g);
         t.fb = VK_NULL_HANDLE;
     }
@@ -3123,7 +3149,8 @@ void Renderer::frame(const u360_frame* f) {
     for (size_t i = 0; i < fr.dead.size(); ++i) {
         if (fr.dead[i].fb) vkDestroyFramebuffer(dev_, fr.dead[i].fb, NULL);
         if (fr.dead[i].set) vkFreeDescriptorSets(dev_, desc_pool_, 1, &fr.dead[i].set);
-        if (fr.dead[i].set_point) vkFreeDescriptorSets(dev_, desc_pool_, 1, &fr.dead[i].set_point);
+        for (int v = 0; v < 7; ++v)
+            if (fr.dead[i].set_var[v]) vkFreeDescriptorSets(dev_, desc_pool_, 1, &fr.dead[i].set_var[v]);
         if (fr.dead[i].view) vkDestroyImageView(dev_, fr.dead[i].view, NULL);
         if (fr.dead[i].image) vkDestroyImage(dev_, fr.dead[i].image, NULL);
         if (fr.dead[i].mem) vkFreeMemory(dev_, fr.dead[i].mem, NULL);
@@ -3193,12 +3220,12 @@ void Renderer::frame(const u360_frame* f) {
     {
         size_t need = 0;
         for (unsigned i = 0; i < f->item_count; ++i)
-            if (f->items[i].mode < 40 || f->items[i].mode > 44) need += f->items[i].count;   // 3D items have their own ring
+            if (f->items[i].mode < 40 || f->items[i].mode > 46) need += f->items[i].count;   // 3D items have their own ring
         if (need > cap) {
             size_t wanted = need;
             std::vector<unsigned> big;
             for (unsigned i = 0; i < f->item_count; ++i)
-                if (f->items[i].count >= 3000 && (f->items[i].mode < 40 || f->items[i].mode > 44)) big.push_back(f->items[i].count);
+                if (f->items[i].count >= 3000 && (f->items[i].mode < 40 || f->items[i].mode > 46)) big.push_back(f->items[i].count);
             std::sort(big.begin(), big.end());
             while (need > cap && !big.empty()) {
                 need -= big.back();
@@ -3366,9 +3393,9 @@ void Renderer::frame(const u360_frame* f) {
                 if (it.texture >= 0 && it.texture < U360_RT_BASE) draw_without(it.texture, t);
                 continue;
             }
-            VkDescriptorSet tset = it.filter && it.texture >= 0 ? point_set(t) : t->set;
+            VkDescriptorSet tset = it.filter && it.texture >= 0 ? variant_set(t, it.filter) : t->set;
             unsigned mode = it.mode;
-            if (mode >= 40 && mode <= 44 && it.mesh) {
+            if (mode >= 40 && mode <= 46 && it.mesh) {
                 // a resident mesh: its constants into the frame's uniform ring, its copy bound, drawn by index
                 const u360_mesh3d* m = NULL;
                 if (!gpu_meshes_ || !f->blocks3d || it.block >= f->block3d_count || it.env >= f->env3d_count) continue;
@@ -3405,10 +3432,10 @@ void Renderer::frame(const u360_frame* f) {
                 vkCmdDrawIndexed(cmd, it.count, 1, it.first, 0, 0);
                 ++draws;
                 ++mesh_draws_;
-                if (mode == 40 || mode == 42) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
+                if (mode == 40 || mode == 42 || mode == 45) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
                 continue;
             }
-            if (mode >= 40 && mode <= 44) {
+            if (mode >= 40 && mode <= 46) {
                 if (it.mesh || !f->vertices3d || it.first + it.count > f->vertex3d_count) continue;
                 if (used3d + it.count > cap3d) {
                     if (!overflow_logged_) logf("vk: 3D vertex ring full (%u vertices)", (unsigned)cap3d);
@@ -3432,7 +3459,7 @@ void Renderer::frame(const u360_frame* f) {
                 vkCmdDraw(cmd, it.count, 1, (uint32_t)used3d, 0);
                 ++draws;
                 used3d += it.count;
-                if (mode == 40 || mode == 42) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
+                if (mode == 40 || mode == 42 || mode == 45) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
                 continue;
             }
             if (vbs != 0) {   // back to the 2D ring
@@ -3474,7 +3501,8 @@ void Renderer::frame(const u360_frame* f) {
                 bound_set = VK_NULL_HANDLE;
                 continue;
             }
-            int m = mode < 20 ? (int)PIPE_MODE[mode] : (int)MODE_SPRITE;
+            // 39: UI drawing a camera's render texture, its texels premultiplied already (premultex.frag)
+            int m = mode < 20 ? (int)PIPE_MODE[mode] : mode == 39 ? (int)MODE_PREMULTEX : (int)MODE_SPRITE;
             VkPipeline pipe;
             if (mode == 7) {   // a sprite mask: the stencil alone
                 if (it.stencil != 1 && it.stencil != 2) continue;

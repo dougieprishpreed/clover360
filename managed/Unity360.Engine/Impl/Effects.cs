@@ -231,6 +231,18 @@ namespace Unity360.Engine
         static readonly Dictionary<RenderTexture, int> targetIds = new Dictionary<RenderTexture, int>(ReferenceEqualityComparer.Instance as IEqualityComparer<RenderTexture>);
 
         /// <summary>A render texture's number for the hosts (1 up, kept for its life).</summary>
+        static readonly HashSet<RenderTexture> drawn = new HashSet<RenderTexture>(ReferenceEqualityComparer.Instance as IEqualityComparer<RenderTexture>);
+
+        /// <summary>A host drew into rt (a camera's view or a blit): from then on it holds what was drawn.</summary>
+        public static void MarkDrawn(RenderTexture rt) { if (rt != null) drawn.Add(rt); }
+
+        /// <summary>
+        /// Whether anything was ever drawn into rt. One never drawn reads as transparent black, as Unity makes them: the
+        /// title screen's full-screen RawImage of the charm trigger camera's texture (that camera off until play) covered
+        /// the room (rp06).
+        /// </summary>
+        public static bool WasDrawn(RenderTexture rt) => rt != null && drawn.Contains(rt);
+
         public static int TargetId(RenderTexture rt)
         {
             if (rt == null) return 0;

@@ -71,7 +71,12 @@ namespace Unity360.Engine
             if (no != null) no.Filter = -1;   // PointFiltered works it out again
         }
         public static void UnityEngine_Texture__set_wrapMode_Injected(System.IntPtr self, UnityEngine.TextureWrapMode value)
-            => Props.Set(Bind.Obj<UnityEngine.Texture>(self), "wrapMode", value, "engine Texture.wrapMode");
+        {
+            var t = Bind.Obj<UnityEngine.Texture>(self);
+            Props.Set(t, "wrapMode", value, "engine Texture.wrapMode");
+            var no = Objects.Of(t);
+            if (no != null) no.Wrap = -1;   // RepeatBits works it out again
+        }
         public static void UnityEngine_Texture__set_anisoLevel_Injected(System.IntPtr self, int value) { }
         public static bool UnityEngine_Texture__get_isReadable_Injected(System.IntPtr self) => true;
     }

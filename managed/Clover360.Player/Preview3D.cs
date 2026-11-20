@@ -148,6 +148,21 @@ namespace Clover360.Player
                 if (traceCam != null && v.Camera.Name == traceCam)
                     foreach (var d in v.Opaque.Concat(v.Transparent))
                         Console.WriteLine($"PREVIEW    draw {d.Name} kind={d.Kind} indices={(d.Triangles != null ? d.Triangles.Length : d.Mesh != null && d.SubMesh < d.Mesh.SubMeshes.Count ? d.Mesh.SubMeshes[d.SubMesh].Length : 0)} queue={d.Queue} shader={(d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name : "-")} tex={d.Texture?.name} color={d.Color} kw={string.Join(" ", d.Mat?.Keywords ?? new List<string>())} at={(Vector3)d.World.GetColumn(3)} seq={d.Sequence}");
+                if (Environment.GetEnvironmentVariable("U360_TRACE_DRAWS") == "1")
+                {
+                    // U360_TRACE_DRAWS=1: what each camera draws, grouped (the draw counts of a view)
+                    var groups = new Dictionary<string, int>();
+                    foreach (var d in v.Opaque.Concat(v.Transparent))
+                    {
+                        string go = d.Renderer != null ? d.Renderer.gameObject.name : d.Name ?? "?";
+                        string key = $"{go} | {d.Material?.name} | kind {d.Kind} | {(d.Mesh?.Vertices.Length ?? d.Vertices?.Length ?? 0)} verts";
+                        groups[key] = groups.TryGetValue(key, out int gn) ? gn + 1 : 1;
+                    }
+                    foreach (var kv in groups.OrderByDescending(x => x.Value).Take(400)) Console.WriteLine($"DRAWS {v.Camera.Name}: {kv.Value} x {kv.Key}");
+                }
+                if (Environment.GetEnvironmentVariable("U360_TRACE_DRAWS") == "2")
+                    foreach (var d in v.Transparent)
+                        Console.WriteLine($"ORDER {v.Camera.Name}: {(d.Renderer != null ? d.Renderer.gameObject.name : d.Name)} | {d.Material?.name} | kind {d.Kind} queue {d.Queue} dist {Math.Sqrt(d.Distance):0.00} centered {d.Centered} {d.Center} pivot {(Vector3)d.World.GetColumn(3)}");
                 Console.WriteLine($"PREVIEW  camera {v.Camera.Name} depth={v.Camera.Depth} target={(v.Target == null ? "screen" : v.Target.name + " " + tw + "x" + th)} clear={v.Clear} bg={v.Background} mask={v.Camera.CullingMask:X} ortho={v.Camera.Ortho} fov={v.Camera.Fov} near={v.Camera.Near} far={v.Camera.Far} opaque={v.Opaque.Count} transparent={v.Transparent.Count} lights={v.Lights.Count} pixels={drawnPixels} eye={v.Eye}");
                 if (v.Target != null)
                 {
@@ -155,6 +170,17 @@ namespace Clover360.Player
                     // rows bottom first, as file textures store them (v = 0 at the bottom)
                     for (int i = 0; i < tw * th * 4; i++) t.Rgba[i] = (byte)Math.Clamp(target[i] * 255f, 0, 255);
                     rtCache[v.Target] = t;
+                    if (Environment.GetEnvironmentVariable("U360_PREVIEW_DUMP_RT") == "1")
+                    {
+                        // U360_PREVIEW_DUMP_RT=1: each render texture as drawn, next to the frame (opaque, top row first)
+                        var rp = new byte[tw * th * 4];
+                        for (int y = 0; y < th; y++)
+                            for (int x = 0; x < tw; x++)
+                                for (int k = 0; k < 4; k++)
+                                    rp[(y * tw + x) * 4 + k] = k == 3 ? (byte)255 : t.Rgba[((th - 1 - y) * tw + x) * 4 + k];
+                        Directory.CreateDirectory(Dir);
+                        Png.Write(Path.Combine(Dir, $"rt_{v.Target.name}_{v.Camera.Name.Replace(' ', '_')}_{frame:D5}.png"), rp, tw, th);
+                    }
                 }
             }
             // the screen's UI on top
@@ -237,12 +263,17 @@ namespace Clover360.Player
             else { pos = d.Vertices; uv = d.Uv; cols = d.Colors; tris = d.Triangles; }
             if (pos == null || tris == null) return;
             var tex = TexOf(d.Texture);
+            if (d.Texture is RenderTexture && tex == null) return;   // never drawn into: transparent (Effects.WasDrawn)
             string shader = d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name ?? "" : "";
-            bool lit = shader.StartsWith("PSXEffects", StringComparison.Ordinal) || shader == "Standard" || shader.StartsWith("Legacy Shaders/Diffuse", StringComparison.Ordinal);
+            bool lit = d.Kind != 5 && (shader.StartsWith("PSXEffects", StringComparison.Ordinal) || shader == "Standard" || shader.StartsWith("Legacy Shaders/Diffuse", StringComparison.Ordinal));
             bool cutout = d.Mat != null && (d.Mat.Keywords.Contains("CUTOUT") || d.Mat.Keywords.Contains("_ALPHATEST_ON"));
             noDepth = canvasNoDepth && d.Kind == 2;
             sdf3d = shader.StartsWith("TextMeshPro/Distance", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro/Mobile/Distance", StringComparison.Ordinal);
             float cutoff = d.Mat != null && d.Mat.Floats.TryGetValue(cutoffId, out var co) ? co : 0.5f;
+            // as the console draws them: an outline hull without its front faces, a blended material with _ZWrite 1 writing depth
+            cullSign = d.Kind == 4 ? CullFrontSign : 0;
+            blendDepth = blend && d.Kind != 1 && d.Kind != 2 && d.Mat != null && d.Mat.Floats.TryGetValue(zWriteId, out var zw) && zw >= 0.5f;
+            premulTex = blend && d.Kind == 2 && d.Texture is RenderTexture && !sdf3d;   // the console's mode 46
             var mvp = v.Proj * v.ViewM * d.World;
             var vs = new V[pos.Length];
             for (int i = 0; i < pos.Length; i++)
@@ -263,6 +294,28 @@ namespace Clover360.Player
             }
             var poly = new List<V>(8);
             var tmp = new List<V>(8);
+            if (sdf3d)
+            {
+                // TextMesh Pro's face and underlay, as the console draws them (TmpSdf, meshsdf.frag)
+                var sp = TmpSdf.Of(d.Mat);
+                sdfSharp = TmpSdf.Sharpness3D(pos, uv, d.Texture, mvp, cw, ch, sp);
+                var face = vs;
+                if (sp.Underlay)
+                {
+                    var under = new V[vs.Length];
+                    for (int i = 0; i < vs.Length; i++)
+                        under[i] = new V { Clip = vs[i].Clip, Uv = vs[i].Uv + sp.UnderOffset, C = new Color(sp.Under.r, sp.Under.g, sp.Under.b, sp.Under.a * vs[i].C.a) };
+                    sdfEdge = sp.UnderEdge;
+                    Pass(under);
+                }
+                for (int i = 0; i < vs.Length; i++) face[i].C = new Color(vs[i].C.r * sp.Face.r, vs[i].C.g * sp.Face.g, vs[i].C.b * sp.Face.b, vs[i].C.a * sp.Face.a);
+                sdfEdge = sp.FaceEdge;
+                Pass(face);
+                return;
+            }
+            Pass(vs);
+            void Pass(V[] vs)
+            {
             for (int t = 0; t + 2 < tris.Length; t += 3)
             {
                 int a = tris[t], b = tris[t + 1], c = tris[t + 2];
@@ -283,7 +336,17 @@ namespace Clover360.Player
                 }
                 for (int i = 1; i + 1 < tmp.Count; i++) Tri(tmp[0], tmp[i], tmp[i + 1], tex, blend, cutout, cutoff, d.Kind == 1);
             }
+            }
         }
+
+        /// <summary>SDF text's edge and sharpness for the triangles being drawn (TmpSdf).</summary>
+        static float sdfEdge = 0.5f, sdfSharp = 5f;
+
+        static readonly int zWriteId = ShaderProps.Id("_ZWrite");
+        /// <summary>U360_PREVIEW_CULL_SIGN (1 or -1): which screen winding an outline hull drops (the front faces).</summary>
+        static readonly int CullFrontSign = int.TryParse(Environment.GetEnvironmentVariable("U360_PREVIEW_CULL_SIGN"), out int cs) ? cs : -1;
+        static int cullSign;
+        static bool blendDepth, premulTex;
 
         static void Tri(V a, V b, V c, Tex tex, bool blend, bool cutout, float cutoff, bool sprite)
         {
@@ -292,6 +355,7 @@ namespace Clover360.Player
             float area = (pb.x - pa.x) * (pc.y - pa.y) - (pc.x - pa.x) * (pb.y - pa.y);
             triCount++;
             if (Math.Abs(area) < 1e-6f) { triTiny++; return; }
+            if (cullSign != 0 && Math.Sign(area) == cullSign) return;
             int x0 = Math.Max(0, (int)Math.Floor(Math.Min(pa.x, Math.Min(pb.x, pc.x)))), x1 = Math.Min(cw - 1, (int)Math.Ceiling(Math.Max(pa.x, Math.Max(pb.x, pc.x))));
             int y0 = Math.Max(0, (int)Math.Floor(Math.Min(pa.y, Math.Min(pb.y, pc.y)))), y1 = Math.Min(ch - 1, (int)Math.Ceiling(Math.Max(pa.y, Math.Max(pb.y, pc.y))));
             float iwa = 1f / a.Clip.w, iwb = 1f / b.Clip.w, iwc = 1f / c.Clip.w;
@@ -311,11 +375,12 @@ namespace Clover360.Player
                     float v = (wa * a.Uv.y * iwa + wb * b.Uv.y * iwb + wc * c.Uv.y * iwc) / iw;
                     float r = wa * a.C.r + wb * b.C.r + wc * c.C.r, g = wa * a.C.g + wb * b.C.g + wc * c.C.g;
                     float bl = wa * a.C.b + wb * b.C.b + wc * c.C.b, al = wa * a.C.a + wb * b.C.a + wc * c.C.a;
+                    float va = al;   // the vertex alpha alone: a premultiplied texture's colours take only it
                     if (tex != null)
                     {
                         int tx = ((int)Math.Floor(u * tex.W) % tex.W + tex.W) % tex.W, ty = ((int)Math.Floor(v * tex.H) % tex.H + tex.H) % tex.H;
                         int ti = (ty * tex.W + tx) * 4;
-                        if (sdf3d) al *= Math.Clamp((tex.Rgba[ti + 3] / 255f - 0.4f) * 5f, 0f, 1f);
+                        if (sdf3d) al *= Math.Clamp((tex.Rgba[ti + 3] / 255f - sdfEdge) * sdfSharp + 0.5f, 0f, 1f);
                         else { r *= tex.Rgba[ti] / 255f; g *= tex.Rgba[ti + 1] / 255f; bl *= tex.Rgba[ti + 2] / 255f; al *= tex.Rgba[ti + 3] / 255f; }
                     }
                     if (cutout && al < cutoff) continue;
@@ -323,8 +388,10 @@ namespace Clover360.Player
                     if (blend || sprite)
                     {
                         if (al <= 0.003f) continue;
-                        col[o] = col[o] * (1 - al) + r * al; col[o + 1] = col[o + 1] * (1 - al) + g * al; col[o + 2] = col[o + 2] * (1 - al) + bl * al;
-                        col[o + 3] = Math.Max(col[o + 3], al);
+                        float k = premulTex ? va : al;
+                        col[o] = col[o] * (1 - al) + r * k; col[o + 1] = col[o + 1] * (1 - al) + g * k; col[o + 2] = col[o + 2] * (1 - al) + bl * k;
+                        col[o + 3] = al + col[o + 3] * (1 - al);   // as the console's premultiplied blend writes it
+                        if (blendDepth) dep[i] = z;
                         blendedPixels++;
                     }
                     else
@@ -339,10 +406,24 @@ namespace Clover360.Player
         {
             if (it.Screen == null || it.Triangles == null) return;
             var tex = TexOf(it.Texture);
+            if (it.Texture is RenderTexture && tex == null) return;   // never drawn into: transparent (Effects.WasDrawn)
             string shader = it.Material != null && MaterialState.Of(it.Material)?.Shader is Shader sh ? Objects.Of(sh)?.Name ?? "" : "";
             bool sdf = shader.StartsWith("TextMeshPro/Distance", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro/Mobile", StringComparison.Ordinal);
+            // a camera's render texture through a plain UI material: its texels premultiplied already (the console's mode 39)
+            bool premul = !sdf && it.Texture is RenderTexture && it.Effect < 0 && Effects.ModeOf(MaterialState.Of(it.Material)?.Shader) == 0;
             float sx = cw / fullW, sy = ch / fullH;
             var saveDep = dep;
+            // TextMesh Pro's face and underlay, as the console draws them (TmpSdf, sdf.frag): the underlay first
+            TmpSdf.P sp = sdf ? TmpSdf.Of(MaterialState.Of(it.Material)) : null;
+            if (sdf)
+            {
+                sdfSharp = TmpSdf.Sharpness2D(it, it.Texture, sp) * sx;
+                if (sp.Underlay) { sdfEdge = sp.UnderEdge; Pass(true); }
+                sdfEdge = sp.FaceEdge;
+            }
+            Pass(false);
+            void Pass(bool under)
+            {
             for (int t = 0; t + 2 < it.Triangles.Length; t += 3)
             {
                 V Mk(int k)
@@ -350,16 +431,20 @@ namespace Clover360.Player
                     var p = it.Screen[k];
                     var c = it.Tint;
                     if (it.Colors != null && k < it.Colors.Length) c *= (Color)it.Colors[k];
+                    var uvk = it.Uv != null && k < it.Uv.Length ? it.Uv[k] : default;
+                    if (under) { c = new Color(sp.Under.r, sp.Under.g, sp.Under.b, sp.Under.a * c.a); uvk += sp.UnderOffset; }
+                    else if (sp != null) c = new Color(c.r * sp.Face.r, c.g * sp.Face.g, c.b * sp.Face.b, c.a * sp.Face.a);
                     // clip coordinates for an orthographic screen: x, y in -1..1, w 1
-                    return new V { Clip = new Vector4(p.x * sx / cw * 2f - 1f, p.y * sy / ch * 2f - 1f, -1f, 1f), Uv = it.Uv != null && k < it.Uv.Length ? it.Uv[k] : default, C = c };
+                    return new V { Clip = new Vector4(p.x * sx / cw * 2f - 1f, p.y * sy / ch * 2f - 1f, -1f, 1f), Uv = uvk, C = c };
                 }
                 int a = it.Triangles[t], b = it.Triangles[t + 1], c2 = it.Triangles[t + 2];
                 if (a >= it.Screen.Length || b >= it.Screen.Length || c2 >= it.Screen.Length) continue;
-                UiTri(Mk(a), Mk(b), Mk(c2), tex, sdf);
+                UiTri(Mk(a), Mk(b), Mk(c2), tex, sdf, premul);
+            }
             }
         }
 
-        static void UiTri(V a, V b, V c, Tex tex, bool sdf)
+        static void UiTri(V a, V b, V c, Tex tex, bool sdf, bool premul = false)
         {
             Vector2 S(V q) => new Vector2((q.Clip.x * 0.5f + 0.5f) * cw, (q.Clip.y * 0.5f + 0.5f) * ch);
             var pa = S(a); var pb = S(b); var pc = S(c);
@@ -378,18 +463,21 @@ namespace Clover360.Player
                     float u = wa * a.Uv.x + wb * b.Uv.x + wc * c.Uv.x, v = wa * a.Uv.y + wb * b.Uv.y + wc * c.Uv.y;
                     float r = wa * a.C.r + wb * b.C.r + wc * c.C.r, g = wa * a.C.g + wb * b.C.g + wc * c.C.g;
                     float bl = wa * a.C.b + wb * b.C.b + wc * c.C.b, al = wa * a.C.a + wb * b.C.a + wc * c.C.a;
+                    float va = al;   // the vertex alpha alone (a premultiplied texture's colours take only it)
                     if (tex != null)
                     {
                         int tx = Math.Clamp((int)(u * tex.W), 0, tex.W - 1), ty = Math.Clamp((int)(v * tex.H), 0, tex.H - 1);
                         int ti = (ty * tex.W + tx) * 4;
                         float ta = tex.Rgba[ti + 3] / 255f;
-                        if (sdf) ta = Math.Clamp((ta - 0.45f) * 10f, 0f, 1f);
+                        if (sdf) ta = Math.Clamp((ta - sdfEdge) * sdfSharp + 0.5f, 0f, 1f);
                         else { r *= tex.Rgba[ti] / 255f; g *= tex.Rgba[ti + 1] / 255f; bl *= tex.Rgba[ti + 2] / 255f; }
                         al *= ta;
                     }
                     if (al <= 0.003f) continue;
                     int o = (y * cw + x) * 4;
-                    col[o] = col[o] * (1 - al) + r * al; col[o + 1] = col[o + 1] * (1 - al) + g * al; col[o + 2] = col[o + 2] * (1 - al) + bl * al;
+                    float k = premul ? va : al;
+                    col[o] = col[o] * (1 - al) + r * k; col[o + 1] = col[o + 1] * (1 - al) + g * k; col[o + 2] = col[o + 2] * (1 - al) + bl * k;
+                    col[o + 3] = al + col[o + 3] * (1 - al);   // the console's premultiplied blend writes alpha so (a render texture's UI)
                 }
         }
     }

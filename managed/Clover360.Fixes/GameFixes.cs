@@ -1,0 +1,217 @@
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+
+namespace Clover360.Fixes
+{
+    /// <summary>The game method this static method replaces (the patcher's fixes pass): its type's full name, its name.</summary>
+    [AttributeUsage(AttributeTargets.Method)]
+    public sealed class ReplacesAttribute : Attribute
+    {
+        public ReplacesAttribute(string type, string method) { Type = type; Method = method; }
+        public string Type { get; }
+        public string Method { get; }
+        /// <summary>The game's body stays as Method + "__u360_original" (public, found by reflection) for the fix to call.</summary>
+        public bool KeepOriginal { get; set; }
+    }
+
+    /// <summary>
+    /// CloverPit's own methods, as the port runs them: the same rules and results, cheaper or without an overflow
+    /// (CloverPlusPlus's fixes that the port needed, written for the port). Only the game's public API is used:
+    /// Assembly-CSharp keeps its visibility.
+    /// </summary>
+    public static class GameFixes
+    {
+        // ---- clover tickets: saturating (CloverPlusPlus) ----
+
+        /// <summary>
+        /// GameplayData.CloverTicketsAdd: a sum past long.MaxValue stays at long.MaxValue. The game's wraps negative,
+        /// and its setter then makes it 0: a late run's tickets were wiped by one more payout.
+        /// </summary>
+        [Replaces("GameplayData", "CloverTicketsAdd")]
+        public static void CloverTicketsAdd(long value, bool addToStats)
+        {
+            if (GameplayData.Instance == null) return;
+            long had = GameplayData.CloverTicketsGet();
+            long sum = unchecked(had + value);
+            if (value > 0 && sum < had) sum = long.MaxValue;
+            else if (value < 0 && sum > had) sum = long.MinValue;   // the setter makes it 0, as the game's would
+            GameplayData.CloverTicketsSet(sum);
+            if (addToStats && value > 0) GameplayData.Stats_TicketsEarned_Add(value);
+        }
+
+        // ---- the per-frame value and chance orders (GameplayMaster.Update, every frame) ----
+        // The game's selection sorts work out an item's value again at every comparison: n^2 calls a frame of getters
+        // that walk the equipped charms (patterns: ~400 a frame, 37% of GameplayMaster.Update on the PC, BigInteger
+        // maths for the symbols late in a run). Each value once, then the same sort over the same values: the same
+        // orders, ties and the game's quirks kept (its most-valuable lists hold the first item twice; its least-
+        // probable list takes from the value order).
+
+        static readonly List<BigInteger> symbolValues = new List<BigInteger>();
+        static readonly List<float> symbolChances = new List<float>();
+        static readonly List<double> patternValues = new List<double>();
+
+        [Replaces("GameplayData", "SymbolsValueList_Order")]
+        public static void SymbolsValueList_Order()
+        {
+            var order = GameplayData.SymbolsValueList_Get();
+            var most = GameplayData.MostValuableSymbols_GetList();
+            var least = GameplayData.LeastValuableSymbols_GetList();
+            order.Clear();
+            var all = GameplayData.SymbolsAvailable_GetAll(sanityCheck: false);
+            for (int i = 0; i < all.Count; i++) order.Add(all[i]);
+            symbolValues.Clear();
+            for (int i = 0; i < order.Count; i++) symbolValues.Add(GameplayData.Symbol_CoinsOverallValue_Get(order[i]));
+            for (int j = 0; j < order.Count; j++)
+            {
+                var kind = order[j];
+                var value = symbolValues[j];
+                for (int k = j + 1; k < order.Count; k++)
+                {
+                    var value2 = symbolValues[k];
+                    if (value < value2)
+                    {
+                        order[j] = order[k]; order[k] = kind; symbolValues[j] = value2; symbolValues[k] = value;
+                        kind = order[j]; value = value2;
+                    }
+                }
+            }
+            most.Clear();
+            most.Add(order[0]);
+            var top = symbolValues[0];
+            for (int l = 0; l < order.Count && !(symbolValues[l] < top); l++) most.Add(order[l]);
+            least.Clear();
+            int last = order.Count - 1;
+            least.Add(order[last]);
+            var bottom = symbolValues[last];
+            for (int i = order.Count - 2; i >= 0 && !(symbolValues[i] > bottom); i--) least.Add(order[i]);
+        }
+
+        [Replaces("GameplayData", "SymbolsChanceList_Order")]
+        public static void SymbolsChanceList_Order()
+        {
+            var order = GameplayData.SymbolsChanceList_Get();
+            var most = GameplayData.MostProbableSymbols_GetList();
+            var least = GameplayData.LeastProbableSymbols_GetList();
+            var byValue = GameplayData.SymbolsValueList_Get();
+            order.Clear();
+            var all = GameplayData.SymbolsAvailable_GetAll(sanityCheck: false);
+            for (int i = 0; i < all.Count; i++) order.Add(all[i]);
+            symbolChances.Clear();
+            for (int i = 0; i < order.Count; i++) symbolChances.Add(GameplayData.Symbol_Chance_Get(order[i], considerPowerups: true, considerScratchAndWin: false));
+            for (int j = 0; j < order.Count; j++)
+            {
+                var kind = order[j];
+                float chance = symbolChances[j];
+                for (int k = j + 1; k < order.Count; k++)
+                {
+                    float chance2 = symbolChances[k];
+                    if (chance < chance2)
+                    {
+                        order[j] = order[k]; order[k] = kind; symbolChances[j] = chance2; symbolChances[k] = chance;
+                        kind = order[j]; chance = chance2;
+                    }
+                }
+            }
+            most.Clear();
+            most.Add(order[0]);
+            float top = symbolChances[0];
+            for (int l = 1; l < order.Count && !(symbolChances[l] < top); l++) most.Add(order[l]);
+            least.Clear();
+            int last = order.Count - 1;
+            least.Add(order[last]);
+            float bottom = symbolChances[last];
+            // the game's: compared by chance, taken from the value order
+            for (int i = order.Count - 2; i >= 0 && !(symbolChances[i] > bottom); i--) least.Add(byValue[i]);
+        }
+
+        [Replaces("GameplayData", "PatternsValueList_Order")]
+        public static void PatternsValueList_Order()
+        {
+            var order = GameplayData.PatternsValueList_Get();
+            var most = GameplayData.MostValuablePatterns_GetList();
+            var least = GameplayData.LeastValuablePatterns_GetList();
+            order.Clear();
+            var all = GameplayData.PatternsAvailable_GetAll();
+            for (int i = 0; i < all.Count; i++) order.Add(all[i]);
+            patternValues.Clear();
+            for (int i = 0; i < order.Count; i++) patternValues.Add(GameplayData.Pattern_ValueOverall_Get(order[i], includePowerups: true));
+            for (int j = 0; j < order.Count; j++)
+            {
+                var kind = order[j];
+                double value = patternValues[j];
+                for (int k = j + 1; k < order.Count; k++)
+                {
+                    double value2 = patternValues[k];
+                    if (value < value2)
+                    {
+                        order[j] = order[k]; order[k] = kind; patternValues[j] = value2; patternValues[k] = value;
+                        kind = order[j]; value = value2;
+                    }
+                }
+            }
+            most.Clear();
+            most.Add(order[0]);
+            double top = patternValues[0];
+            for (int l = 0; l < order.Count && !(patternValues[l] < top); l++) most.Add(order[l]);
+            least.Clear();
+            int last = order.Count - 1;
+            least.Add(order[last]);
+            double bottom = patternValues[last];
+            for (int i = order.Count - 2; i >= 0 && !(patternValues[i] > bottom); i--) least.Add(order[i]);
+        }
+
+        // ---- the capsule shop's restock (CloverPlusPlus) ----
+
+        static Func<PowerupScript.Identifier, bool, bool, bool> forbiddenOriginal;
+        static int forbiddenRun, forbiddenFrame = -1;
+
+        /// <summary>
+        /// StoreCapsuleScript.PowerupIsForbiddenToRestock, the game's own answer, bounded where the restock asks it in a
+        /// loop: its draw (deadline condition on, equip condition off) takes random charms until one is allowed, endless
+        /// once every charm left is forbidden (a long run's freeze). After 1,000 refusals in a frame only the never-restock
+        /// list and the basic conditions forbid; after 2,000 the next charm is taken. The game's answers otherwise.
+        /// </summary>
+        [Replaces("StoreCapsuleScript", "PowerupIsForbiddenToRestock", KeepOriginal = true)]
+        public static bool PowerupIsForbiddenToRestock(PowerupScript.Identifier identifier, bool considerDeadlineNumberCondition, bool considerEquipOrDrawerCondition)
+        {
+            forbiddenOriginal ??= (Func<PowerupScript.Identifier, bool, bool, bool>)Delegate.CreateDelegate(typeof(Func<PowerupScript.Identifier, bool, bool, bool>),
+                typeof(StoreCapsuleScript).GetMethod("PowerupIsForbiddenToRestock__u360_original",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic));
+            bool forbidden = forbiddenOriginal(identifier, considerDeadlineNumberCondition, considerEquipOrDrawerCondition);
+            if (!considerDeadlineNumberCondition || considerEquipOrDrawerCondition) return forbidden;
+            int frame = UnityEngine.Time.frameCount;
+            if (frame != forbiddenFrame) { forbiddenFrame = frame; forbiddenRun = 0; }
+            if (!forbidden) { forbiddenRun = 0; return false; }
+            forbiddenRun++;
+            if (forbiddenRun > 2000) { forbiddenRun = 0; return false; }
+            if (forbiddenRun > 1000) return forbiddenOriginal(identifier, false, false);
+            return true;
+        }
+
+        // ---- the bet costs' maths (CloverPlusPlus) ----
+
+        static bool spinsCached;
+        static BigInteger spinsCoins, spinsCost;
+        static int spinsMax, spinsResult;
+
+        /// <summary>
+        /// GameplayData.GetHypotehticalMaxSpinsBuyable: coins / one spin's cost, capped at the most spins; kept while the
+        /// coins, the cost and the cap stay the same (late in a run a division of numbers of thousands of digits, asked
+        /// by the bet prompts and the ATM every frame).
+        /// </summary>
+        [Replaces("GameplayData", "GetHypotehticalMaxSpinsBuyable")]
+        public static int GetHypotehticalMaxSpinsBuyable()
+        {
+            if (GameplayData.Instance == null) return 0;
+            BigInteger coins = GameplayData.CoinsGet(), cost = GameplayData.SpinCostGet_Single();
+            int max = GameplayData.MaxSpins_Get();
+            if (spinsCached && max == spinsMax && coins.Equals(spinsCoins) && cost.Equals(spinsCost)) return spinsResult;
+            BigInteger q = coins / cost;
+            if (q > max) q = max;
+            int r = q.CastToInt();
+            spinsCoins = coins; spinsCost = cost; spinsMax = max; spinsResult = r; spinsCached = true;
+            return r;
+        }
+    }
+}
