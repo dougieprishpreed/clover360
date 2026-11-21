@@ -35,7 +35,8 @@
  * camera's render texture, premultiplied already (mode 46: the slot screen). flags 2048 (with 32): an SDF text's underlay,
  * its colour the draw's alone (the vertex colours' alpha only). flags 4096: Quick Outline's mask (mode 47: the stencil set to
  * 1 over the object, depth ignored, no colour); flags 8192: its fill (mode 48: blended where the stencil is not 1, depth
- * ignored, both faces).
+ * ignored, both faces). flags 16384: opaque (or cut out, flags 2) without writing depth (mode 50: PS1Shader's _ZWrite 0,
+ * the alarm siren, whose inner parts drawn after its dome show over it).
  * The items: mode 40 opaque, 41 alpha blended, 42 cut out (blend alpha = cutoff), 43 additive, 44 SDF text,
  * 45 alpha blended writing depth.
  *
@@ -526,11 +527,13 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     if (!draw_grow((void**)&draw_items, &draw_item_cap, draw_item_count + 1, sizeof(u360_item))) return;
     /* 45: blended and writing depth (flags 512: a material's _ZWrite 1 with alpha blending) */
     mode = (flags & 4096) ? 47u : (flags & 8192) ? 48u : (flags & 32) ? 44u : (flags & 8) ? 43u
-         : (flags & 4) ? ((flags & 1024) ? 46u : (flags & 512) ? 45u : 41u) : (flags & 2) ? 42u : 40u;
+         : (flags & 4) ? ((flags & 1024) ? 46u : (flags & 512) ? 45u : 41u) : (flags & 16384) ? 50u : (flags & 2) ? 42u : 40u;
+    if (mode == 50 && !(flags & 2)) cutoff = 0.0f;   /* meshcut.frag: nothing cut */
 #ifdef U360_HOST_NATIVE
     if (check3d < 0) check3d = getenv("U360_CHECK3D") && *getenv("U360_CHECK3D") == '1';
 #endif
-    if (m && u360_gpu_meshes && !cull && mode != 44) {   /* SDF text's edge and sharpness ride on its vertices (below) */
+    /* SDF text's edge and sharpness ride on its vertices (below); culling only for the modes with culling pipelines */
+    if (m && u360_gpu_meshes && mode != 44 && (!cull || mode == 40 || mode == 42 || mode == 50)) {
         /* the GPU's draw: the mesh, its index range and its constants (u360_mesh.vert) */
         float* b;
         int env = env_block(snap);
@@ -541,12 +544,12 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
         memcpy(b + 28, tint, 4 * sizeof(float));
         b[32] = (flags & 1) ? 1.0f : 0.0f;
         b[33] = (flags & 8) ? 1.0f : 0.0f;
-        b[34] = mode == 42 ? unorm8(cutoff) / 255.0f : 1.0f;
+        b[34] = mode == 42 || mode == 50 ? unorm8(cutoff) / 255.0f : 1.0f;
         b[35] = m->m.nrm ? 0.0f : 1.0f;
         it = &draw_items[draw_item_count++];
         memset(it, 0, sizeof(*it));
         it->texture = tex >= 0 ? draw_texture(tex) : -1;
-        it->filter = (flags >> 6) & 7u;   /* bit 0 nearest, 1 U repeats, 2 V repeats */
+        it->filter = ((flags >> 6) & 7u) | (cull & 3u) << 4;   /* bit 0 nearest, 1 U repeats, 2 V repeats; 4-5 the cull */
         it->mode = mode;
         it->first = first;
         it->count = count;
@@ -584,7 +587,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
                     dc = (float)fabs(o.color[k] / 255.0f - g[4 + k]);
                     if (dc > check3d_col) check3d_col = dc;
                 }
-                dc = (float)fabs((mode == 42 ? unorm8(cutoff) : 255) / 255.0f - g[8]);
+                dc = (float)fabs((mode == 42 || mode == 50 ? unorm8(cutoff) : 255) / 255.0f - g[8]);
                 if (dc > check3d_col) check3d_col = dc;
                 check3d_verts++;
             }
@@ -633,7 +636,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
                 o[k].blend[2] = o[k].blend[3] = 255;
             } else {
                 o[k].blend[0] = o[k].blend[1] = o[k].blend[2] = 255;
-                o[k].blend[3] = mode == 42 ? unorm8(cutoff) : 255;
+                o[k].blend[3] = mode == 42 || mode == 50 ? unorm8(cutoff) : 255;
             }
         }
         if (cull && o[0].w > 0.0f && o[1].w > 0.0f && o[2].w > 0.0f) {

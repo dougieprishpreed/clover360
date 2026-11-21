@@ -432,14 +432,16 @@ namespace Unity360.Engine
                 md.Uv[u] = new Vector4[count];
                 for (int v = 0; v < count; v++) md.Uv[u][v] = new Vector4(Comp(ChUv0 + u, v, 0), ud > 1 ? Comp(ChUv0 + u, v, 1) : 0, 0, 0);
             }
+            // one bone a vertex (SkinWeights.OneBone): indices alone, no weight channel (the alarm siren, whose idle pose
+            // scales its light's bone to 0: drawn unposed, its orange light covered the dome, rp08)
             int wd = Dim(ChWeights), id = Dim(ChIndices);
-            if (wd > 0 && id > 0)
+            if (id > 0)
             {
                 md.BoneWeights = new BoneWeight[count];
                 for (int v = 0; v < count; v++)
                 {
                     var bw = new BoneWeight();
-                    bw.weight0 = wd == 1 ? 1f : Comp(ChWeights, v, 0); bw.boneIndex0 = (int)Comp(ChIndices, v, 0);
+                    bw.weight0 = wd <= 1 ? 1f : Comp(ChWeights, v, 0); bw.boneIndex0 = (int)Comp(ChIndices, v, 0);
                     if (wd > 1) { bw.weight1 = Comp(ChWeights, v, 1); bw.boneIndex1 = (int)Comp(ChIndices, v, Math.Min(1, id - 1)); }
                     if (wd > 2) { bw.weight2 = Comp(ChWeights, v, 2); bw.boneIndex2 = (int)Comp(ChIndices, v, Math.Min(2, id - 1)); }
                     if (wd > 3) { bw.weight3 = Comp(ChWeights, v, 3); bw.boneIndex3 = (int)Comp(ChIndices, v, Math.Min(3, id - 1)); }
@@ -550,6 +552,8 @@ namespace Unity360.Engine
         public Rect? Clip;
         /// <summary>Its mesh's corners in its own space, set with the mesh (RenderList leaves out a mesh wholly off the view).</summary>
         public Vector3 MeshMin, MeshMax;
+        /// <summary>RenderList's screen vertices and uvs of its mesh, kept while the mesh, its place and the camera stay.</summary>
+        public object ScreenCache;
 
         public override void CopyFrom(NComponent src, Dictionary<NObject, NObject> map)
         {

@@ -312,6 +312,34 @@ namespace Clover360.Player
                 if (dumpAt.Contains(f)) DumpState(f);
                 if (tracePhase) TracePhase(f);
                 if (gambleAt > 0) DebugGamble(f);
+                // U360_TRACE_PROMPT=1: the prompt guide's and the dialogue's states as they change
+                if (tracePrompt)
+                {
+                    string pst = $"guide {PromptGuideScript.IsEnabled()} {PromptGuideScript.GetGuideType()} dialogue {DialogueScript.IsEnabled()} phase {GameplayMaster.GetGamePhase()} menu {DiegeticMenuController.ActiveMenu?.name} hovered {DiegeticMenuController.ActiveMenu?.HoveredElement?.name}";
+                    if (pst != lastPrompt) { Console.WriteLine($"PROMPT frame {f}: {pst}"); lastPrompt = pst; }
+                }
+                // U360_DEBUG_TRIGGER=frame:Identifier: that charm's trigger animation (PowerupScript.PlayTriggeredAnimation)
+                if (Environment.GetEnvironmentVariable("U360_DEBUG_TRIGGER") is string trg && trg.Split(':') is var tp && tp.Length == 2
+                    && int.TryParse(tp[0], out int trgAt) && f == trgAt && Enum.TryParse<PowerupScript.Identifier>(tp[1], out var trgId))
+                {
+                    Console.WriteLine($"TRIGGER frame {f}: {trgId} powerup {PowerupScript.GetPowerup_Quick(trgId)?.name ?? "null"}");
+                    PowerupScript.PlayTriggeredAnimation(trgId);
+                }
+                // U360_DEBUG_PHONE=frame: the phone picked up at that frame (PhoneScript.StateSet(onIntro): the call's screen)
+                if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_PHONE"), out int phoneAt) && f == phoneAt)
+                {
+                    PhoneScript.StateSet(PhoneScript.State.onIntro);
+                    Console.WriteLine($"PHONE frame {f}: {PhoneScript.StateGet()}");
+                }
+                // U360_DEBUG_PHONE_UI=frame: the phone UI's holders shown from then on (its look without a call's flow)
+                if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_PHONE_UI"), out int phoneUiAt) && f >= phoneUiAt
+                    && UnityEngine.GameObject.Find("Phone UI") is UnityEngine.GameObject pui)
+                {
+                    var h = pui.transform.Find("Holder");
+                    if (h != null && !h.gameObject.activeSelf) h.gameObject.SetActive(true);
+                    var u = h?.Find("Ui Holder");
+                    if (u != null && !u.gameObject.activeSelf) u.gameObject.SetActive(true);
+                }
                 if (PlayerLoop.Profile && f % 600 == 0)
                 {
                     Console.WriteLine($"frame {f} " + PlayerLoop.ProfileReport(600));
@@ -350,6 +378,8 @@ namespace Clover360.Player
 
         static readonly HashSet<int> dumpAt = new HashSet<int>();
         static string inspect;
+        static readonly bool tracePrompt = Environment.GetEnvironmentVariable("U360_TRACE_PROMPT") == "1";
+        static string lastPrompt;
 
         // U360_TRACE_PHASE=1: the game's phase (GameplayMaster) as it changes, and the player's position each second.
         static readonly bool tracePhase = Environment.GetEnvironmentVariable("U360_TRACE_PHASE") == "1";
@@ -534,7 +564,7 @@ namespace Clover360.Player
                 void Node(NTransform t, string ind)
                 {
                     var g = t.GameObject;
-                    var sb = new System.Text.StringBuilder($"{ind}{g.Name} {(g.ActiveSelf ? "" : "(off) ")}layer={g.Layer} pos={t.Position}");
+                    var sb = new System.Text.StringBuilder($"{ind}{g.Name} {(g.ActiveSelf ? "" : "(off) ")}layer={g.Layer} pos={t.Position} scale={t.LocalScale}");
                     foreach (var c in g.Components)
                     {
                         if (c.Managed is UnityEngine.UI.Image im) sb.Append($" [Image {(im.enabled ? "" : "off ")}sprite={(im.sprite == null ? "(null)" : "'" + im.sprite.name + "'")} type={im.type} color={im.color} mat={im.material?.name}]");

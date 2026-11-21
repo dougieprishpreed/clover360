@@ -375,6 +375,9 @@ const size_t STORED_ARENA = 0;
 const size_t LOAD_ARENA = 12u << 20;
 
 
+// 3D items: modes 40-48, and 50 (opaque or cut out, depth tested, not written: PS1Shader's _ZWrite 0, the alarm siren);
+// their pipelines' index (9 for mode 50), -1 for other items
+static inline int mode3d(unsigned m) { return m >= 40 && m <= 48 ? (int)m - 40 : m == 50 ? 9 : -1; }
 enum { MODE_SPRITE, MODE_SCREEN, MODE_MULTIPLY, MODE_OVERLAY, MODE_SDF, MODE_COLOROVERLAY, MODE_PREMULTEX, MODE_PREMULGAMMA, MODE_LIGHTRAY,
        MODE_KNIGHT, MODE_DARK, MODE_BLURSPRITE, MODE_COPY, MODE_DOWN4, MODE_BLUR7, MODE_BLUR7G, MODE_TWOSTRIP, MODE_BW,
        MODE_GRAIN, MODE_BLUR7A, MODES };
@@ -806,11 +809,11 @@ private:
     // (0 opaque, 1 alpha blended, 2 cut out, 3 additive) and the frames' 3D vertex rings.
     VkShaderModule vert3d_ = VK_NULL_HANDLE, mesh_frag_ = VK_NULL_HANDLE, meshcut_frag_ = VK_NULL_HANDLE, meshsdf_frag_ = VK_NULL_HANDLE,
                    meshpremul_frag_ = VK_NULL_HANDLE;
-    VkPipeline pipes3d_[9];   // 4: TextMesh Pro's SDF text, blended; 5: blended writing depth; 6: blended, texture premultiplied
+    VkPipeline pipes3d_[10];   // 4: TextMesh Pro's SDF text, blended; 5: blended writing depth; 6: blended, texture premultiplied
     VkBuffer vbuf3d_ = VK_NULL_HANDLE;
     VkDeviceMemory vmem3d_ = VK_NULL_HANDLE;
     unsigned char* vmap3d_ = NULL;
-    VkPipeline make_pipeline3d(VkShaderModule frag, int kind, bool gpu = false, VkShaderModule vert = VK_NULL_HANDLE);
+    VkPipeline make_pipeline3d(VkShaderModule frag, int kind, bool gpu = false, VkShaderModule vert = VK_NULL_HANDLE, int drop = 0);
     VkDeviceSize vring3d_ = VERTEX3D_RING;
     // GPU meshes: what of the glue's meshes (u360_mesh3d_at) has a copy where (by mesh id); the heap starts over when
     // full, once the GPU is done with every frame (mesh_gen_ then tells the copies made before from those after).
@@ -836,9 +839,15 @@ private:
     VkDescriptorSet ubo_draw_set_ = VK_NULL_HANDLE, ubo_env_set_ = VK_NULL_HANDLE;
     VkPipelineLayout mesh_layout_ = VK_NULL_HANDLE;
     VkShaderModule mesh_vert_ = VK_NULL_HANDLE;
-    VkPipeline pipes_mesh_[9];
+    VkPipeline pipes_mesh_[10];
+    // GPU meshes culling faces (a PS1Shader BFC material's Cull [_Cul], u360_item.filter bits 4-5: 1 back, 2 front, as
+    // Unity's clip space winds them): [0] drops the faces counter-clockwise in the framebuffer, [1] the clockwise ones.
+    // The screen's y is flipped by the vertex shader, a render texture's not: Unity's back faces are counter-clockwise
+    // on the screen, clockwise in a render texture. Modes 40, 42 and 50 (they were on the CPU path: 15% of a slot frame
+    // in host_native, rp08); null for the rest.
+    VkPipeline pipes_mesh_cull_[2][10];
     VkShaderModule mesh_flat_vert_ = VK_NULL_HANDLE, mesh_push_vert_ = VK_NULL_HANDLE;
-    VkPipeline pipes_mesh_flat_[9], pipes_mesh_push_[9];   // Back + LB's test modes 1 and 2
+    VkPipeline pipes_mesh_flat_[10], pipes_mesh_push_[10];   // Back + LB's test modes 1 and 2
     int mesh_test_ = 0;   // the mode this frame draws with
     // Back + RB's screenshot: the screen's pass drawn into shot_ (made at the first ask), read back into shot_buf_
     Tex shot_;
@@ -1343,6 +1352,7 @@ bool Renderer::init() {
     if (!(pipes3d_[6] = make_pipeline3d(meshpremul_frag_, 1))) return false;
     if (!(pipes3d_[7] = make_pipeline3d(mesh_frag_, 7))) return false;   // Quick Outline's mask
     if (!(pipes3d_[8] = make_pipeline3d(mesh_frag_, 8))) return false;   // its fill
+    if (!(pipes3d_[9] = make_pipeline3d(meshcut_frag_, 9))) return false;   // opaque, depth not written
     gpu_meshes_ = u360_gpu_meshes != 0;
     vring3d_ = gpu_meshes_ ? VERTEX3D_RING_GPU : VERTEX3D_RING;
     void* vm3 = NULL;
@@ -1526,7 +1536,7 @@ VkPipeline Renderer::make_pipeline(VkShaderModule frag, VkPipelineLayout layout,
 
 // The 3D pipelines: u360_vertex3d in, depth tested (LEQUAL); opaque and cut-out write depth and
 // replace, alpha blended (premultiplied over) and additive test without writing.
-VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu, VkShaderModule vert) {
+VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu, VkShaderModule vert, int drop) {
     VkPipelineShaderStageCreateInfo st[2];
     memset(st, 0, sizeof(st));
     st[0].sType = st[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -1568,8 +1578,12 @@ VkPipeline Renderer::make_pipeline3d(VkShaderModule frag, int kind, bool gpu, Vk
     memset(&rs, 0, sizeof(rs));
     rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = VK_CULL_MODE_NONE;   // culled by the glue, on the CPU
+    rs.cullMode = VK_CULL_MODE_NONE;   // culled by the glue, on the CPU (or drop: 1 the counter-clockwise faces, 2 the clockwise)
     rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    if (drop) {
+        rs.cullMode = VK_CULL_MODE_BACK_BIT;
+        rs.frontFace = drop == 1 ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
+    }
     rs.lineWidth = 1.0f;
     VkPipelineMultisampleStateCreateInfo ms;
     memset(&ms, 0, sizeof(ms));
@@ -1795,11 +1809,16 @@ bool Renderer::init_meshes() {
     if (!(pipes_mesh_[6] = make_pipeline3d(meshpremul_frag_, 1, true))) return false;
     if (!(pipes_mesh_[7] = make_pipeline3d(mesh_frag_, 7, true))) return false;
     if (!(pipes_mesh_[8] = make_pipeline3d(mesh_frag_, 8, true))) return false;
+    if (!(pipes_mesh_[9] = make_pipeline3d(meshcut_frag_, 9, true))) return false;
+    memset(pipes_mesh_cull_, 0, sizeof(pipes_mesh_cull_));
+    for (int d = 0; d < 2; ++d)
+        for (int k : { 0, 2, 9 })
+            if (!(pipes_mesh_cull_[d][k] = make_pipeline3d(k == 0 ? mesh_frag_ : meshcut_frag_, k, true, VK_NULL_HANDLE, d + 1))) return false;
     mesh_flat_vert_ = module(u360_mesh_flat_vert_spirv, U360_MESH_FLAT_VERT_SPIRV_BYTES);
     mesh_push_vert_ = module(u360_mesh_push_vert_spirv, U360_MESH_PUSH_VERT_SPIRV_BYTES);
     if (!mesh_flat_vert_ || !mesh_push_vert_) return false;
-    for (int k = 0; k < 9; ++k) {
-        VkShaderModule fr = k == 2 ? meshcut_frag_ : k == 4 ? meshsdf_frag_ : k == 6 ? meshpremul_frag_ : mesh_frag_;
+    for (int k = 0; k < 10; ++k) {
+        VkShaderModule fr = k == 2 || k == 9 ? meshcut_frag_ : k == 4 ? meshsdf_frag_ : k == 6 ? meshpremul_frag_ : mesh_frag_;
         int kind = k == 4 || k == 6 ? 1 : k;
         if (!(pipes_mesh_flat_[k] = make_pipeline3d(fr, kind, true, mesh_flat_vert_))) return false;
         if (!(pipes_mesh_push_[k] = make_pipeline3d(fr, kind, true, mesh_push_vert_))) return false;
@@ -1886,7 +1905,7 @@ void Renderer::meshes_for(const u360_frame* f) {
         bool full = false;
         for (unsigned i = 0; i < f->item_count; ++i) {
             const u360_item& it = f->items[i];
-            if (!it.mesh || it.mode < 40 || it.mode > 48 || !on_view_[i]) continue;
+            if (!it.mesh || mode3d(it.mode) < 0 || !on_view_[i]) continue;
             if (mesh_ready(it.mesh - 1) == 0) full = true;
         }
         if (!full) return;
@@ -3242,12 +3261,12 @@ void Renderer::frame(const u360_frame* f) {
     {
         size_t need = 0;
         for (unsigned i = 0; i < f->item_count; ++i)
-            if (f->items[i].mode < 40 || f->items[i].mode > 48) need += f->items[i].count;   // 3D items have their own ring
+            if (mode3d(f->items[i].mode) < 0) need += f->items[i].count;   // 3D items have their own ring
         if (need > cap) {
             size_t wanted = need;
             std::vector<unsigned> big;
             for (unsigned i = 0; i < f->item_count; ++i)
-                if (f->items[i].count >= 3000 && (f->items[i].mode < 40 || f->items[i].mode > 48)) big.push_back(f->items[i].count);
+                if (f->items[i].count >= 3000 && mode3d(f->items[i].mode) < 0) big.push_back(f->items[i].count);
             std::sort(big.begin(), big.end());
             while (need > cap && !big.empty()) {
                 need -= big.back();
@@ -3415,9 +3434,9 @@ void Renderer::frame(const u360_frame* f) {
                 if (it.texture >= 0 && it.texture < U360_RT_BASE) draw_without(it.texture, t);
                 continue;
             }
-            VkDescriptorSet tset = it.filter && it.texture >= 0 ? variant_set(t, it.filter) : t->set;
+            VkDescriptorSet tset = (it.filter & 7) && it.texture >= 0 ? variant_set(t, it.filter & 7) : t->set;
             unsigned mode = it.mode;
-            if (mode >= 40 && mode <= 48 && it.mesh) {
+            if (mode3d(mode) >= 0 && it.mesh) {
                 // a resident mesh: its constants into the frame's uniform ring, its copy bound, drawn by index
                 const u360_mesh3d* m = NULL;
                 if (!gpu_meshes_ || !f->blocks3d || it.block >= f->block3d_count || it.env >= f->env3d_count) continue;
@@ -3442,7 +3461,12 @@ void Renderer::frame(const u360_frame* f) {
                 vkCmdBindVertexBuffers(cmd, 0, 1, &mb, &vo);
                 vkCmdBindIndexBuffer(cmd, mb, r.ioff, VK_INDEX_TYPE_UINT32);
                 vbs = 2;
-                VkPipeline pm = (mesh_test_ == 1 ? pipes_mesh_flat_ : mesh_test_ == 2 ? pipes_mesh_push_ : pipes_mesh_)[mode - 40];
+                VkPipeline pm = (mesh_test_ == 1 ? pipes_mesh_flat_ : mesh_test_ == 2 ? pipes_mesh_push_ : pipes_mesh_)[mode3d(mode)];
+                if (unsigned cv = (it.filter >> 4) & 3u) {
+                    // Unity's back faces (cull 1) are counter-clockwise in the framebuffer on the screen, clockwise in a render texture
+                    bool drop_ccw = (cv == 1) == (cur_target == 0);
+                    if (VkPipeline pc = pipes_mesh_cull_[drop_ccw ? 0 : 1][mode3d(mode)]) pm = pc;
+                }
                 if (pm != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pm); bound = pm; }
                 use_layout(mesh_layout_);
                 if (mesh_test_ == 2)
@@ -3457,7 +3481,7 @@ void Renderer::frame(const u360_frame* f) {
                 if (mode == 40 || mode == 42 || mode == 45 || mode == 47) stencil_dirty = true;   // wrote depth: the next camera's depth clear is needed
                 continue;
             }
-            if (mode >= 40 && mode <= 48) {
+            if (mode3d(mode) >= 0) {
                 if (it.mesh || !f->vertices3d || it.first + it.count > f->vertex3d_count) continue;
                 if (used3d + it.count > cap3d) {
                     if (!overflow_logged_) logf("vk: 3D vertex ring full (%u vertices)", (unsigned)cap3d);
@@ -3470,7 +3494,7 @@ void Renderer::frame(const u360_frame* f) {
                     vkCmdBindVertexBuffers(cmd, 0, 1, &vbuf3d_, &base3d);
                     vbs = 1;
                 }
-                VkPipeline p3 = pipes3d_[mode - 40];
+                VkPipeline p3 = pipes3d_[mode3d(mode)];
                 if (p3 != bound) { vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p3); bound = p3; }
                 use_layout(pipe_layout_);
                 if (tset != bound_set) {

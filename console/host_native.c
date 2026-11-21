@@ -322,6 +322,30 @@ void u360_plat_draw(const u360_frame* f) {
     }
     views_seen = f->view_count;
     draw_items = draw_vertices = draw_vertices3d = draw_meshes3d = 0;
+    /* U360_TRACE_3D=<frame>[,<frame>...]: that frame's CPU-path 3D items (their first vertex in clip space), by view */
+    {
+        static const char* t3 = (const char*)-1;
+        if (t3 == (const char*)-1) t3 = getenv("U360_TRACE_3D");
+        if (t3) {
+            char key[24];
+            const char* hit;
+            snprintf(key, sizeof key, "%ld", frame_no);
+            hit = strstr(t3, key);
+            if (hit && (hit == t3 || hit[-1] == ',') && (hit[strlen(key)] == 0 || hit[strlen(key)] == ','))
+                for (v = 0; v < f->view_count; v++)
+                    for (i = f->views[v].first_item; i < f->views[v].first_item + f->views[v].items && i < f->item_count; i++) {
+                        const u360_item* it = &f->items[i];
+                        if (it->mode < 40 || it->mode > 50 || it->mesh) continue;
+                        if (it->first + it->count > f->vertex3d_count || it->count == 0) continue;
+                        {
+                            const u360_vertex3d* q = &f->vertices3d[it->first];
+                            fprintf(stderr, "TRACE3D frame %ld view %u target %u item %u mode %u count %u tex %d v0 (%.3f %.3f %.3f %.3f) col %u %u %u %u\n",
+                                    frame_no, v, f->views[v].target, i, it->mode, it->count, it->texture, q->x / q->w, q->y / q->w, q->z / q->w, q->w,
+                                    q->color[0], q->color[1], q->color[2], q->color[3]);
+                        }
+                    }
+        }
+    }
     if (dump_file && dump_every > 0 && frame_no % dump_every == 0) {
         unsigned head[5];
         head[0] = (unsigned)frame_no;
@@ -356,7 +380,7 @@ void u360_plat_draw(const u360_frame* f) {
         if (view->first_item + view->items > f->item_count) { bad_lists++; return; }
         for (i = view->first_item; i < view->first_item + view->items; i++) {
             const u360_item* it = &f->items[i];
-            if (it->mode >= 40 && it->mode <= 48 && it->mesh) {   /* a GPU mesh draw: its index range and blocks */
+            if (((it->mode >= 40 && it->mode <= 48) || it->mode == 50) && it->mesh) {   /* a GPU mesh draw: its index range and blocks */
                 const u360_mesh3d* m = u360_mesh3d_at(it->mesh - 1);
                 if (!m || it->count % 3 != 0 || it->first + it->count > m->ni || it->block >= f->block3d_count || it->env >= f->env3d_count) {
                     bad_lists++;
@@ -366,7 +390,7 @@ void u360_plat_draw(const u360_frame* f) {
                 draw_meshes3d++;
                 continue;
             }
-            if (it->mode >= 40 && it->mode <= 48) {   /* 3D items index the clip-space vertices */
+            if ((it->mode >= 40 && it->mode <= 48) || it->mode == 50) {   /* 3D items index the clip-space vertices */
                 if (it->count % 3 != 0 || it->first + it->count > f->vertex3d_count) { bad_lists++; return; }
                 draw_items++;
                 draw_vertices3d += it->count;

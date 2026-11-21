@@ -152,7 +152,31 @@ namespace Clover360.Player
             return slot.Id;
         }
 
-        static readonly int cutoffId3 = ShaderProps.Id("_Cutoff");
+        static readonly int cutoffId3 = ShaderProps.Id("_Cutoff"), cutoutThresholdId = ShaderProps.Id("_CutoutThreshold");
+
+        static readonly Dictionary<Shader, bool> ps1Shaders = new Dictionary<Shader, bool>();
+        static bool IsPs1(MaterialState ms)
+        {
+            var sh = ms?.Shader;
+            if (sh == null) return false;
+            if (!ps1Shaders.TryGetValue(sh, out bool ps1)) ps1Shaders[sh] = ps1 = (Objects.Of(sh)?.Name ?? "").StartsWith("PSXEffects/PS1Shader", StringComparison.Ordinal);
+            return ps1;
+        }
+
+        /// <summary>
+        /// The alpha below which a cut-out material's texels are dropped: Unity's _Cutoff, but PS1Shader's CUTOUT drops
+        /// alpha at or below _CutoutThreshold (its pixel shader: discard if threshold >= alpha; Mat Alarm's 0 drops only
+        /// the clear texels), half a step up so the console's "below" test matches.
+        /// </summary>
+        public static float Cutoff(MaterialState ms)
+        {
+            if (ms == null) return 0.5f;
+            if (IsPs1(ms) && ms.Floats.TryGetValue(cutoutThresholdId, out var th)) return th + 0.5f / 255f;
+            return ms.Floats.TryGetValue(cutoffId3, out var co) ? co : 0.5f;
+        }
+
+        /// <summary>A PS1Shader material whose ZWrite [_ZWrite] is off (its pass takes ZWrite from the property).</summary>
+        public static bool NoDepthWrite(MaterialState ms) => IsPs1(ms) && ms.Floats.TryGetValue(zWriteId, out var z) && z < 0.5f;
         static readonly Dictionary<Shader, int> shaderKind = new Dictionary<Shader, int>();
 
         /// <summary>1 lit, 8 additive (per shader name).</summary>
@@ -233,6 +257,9 @@ namespace Clover360.Player
             if (d.Pass == 1) flags = 4096;   // Quick Outline's mask: the stencil marked, nothing drawn (mode 47)
             if (d.Pass == 2) flags = 8192;   // its fill: on top where the mask is not, blended, both faces (mode 48)
             if (d.Kind == 5) flags &= ~1;   // a line: unlit (its quads carry no normals)
+            // an opaque PS1Shader material not writing depth (_ZWrite 0, Mat Alarm): mode 50; the siren's bulb and reflector,
+            // drawn after its dome, show over it (rp08: the dome was solid orange)
+            if ((flags & 12) == 0 && (d.Kind == 0 || d.Kind == 3) && d.Pass == 0 && NoDepthWrite(ms)) flags |= 16384;
             if (d.Texture != null && Icalls.PointFiltered(d.Texture)) flags |= 64;   // sampled nearest (u360_item.filter)
             // meshes' and canvas meshes' textures repeat as their wrap modes say (Unity's default): the alarm siren's dome took
             // one texel of its atlas through the console's clamping samplers, the LED line's scanlines (a RawImage of uv
@@ -240,7 +267,7 @@ namespace Clover360.Player
             if (d.Texture != null && d.Kind != 1 && d.Kind != 4 && (flags & 32) == 0) flags |= Icalls.RepeatBits(d.Texture) << 7;   // 128 U, 256 V
             var mvp = vp * d.World;
             a[0] = 0; a[1] = 0; a[2] = 0; a[3] = tex;
-            f[5] = ms != null && ms.Floats.TryGetValue(cutoffId3, out var co) ? co : 0.5f;
+            f[5] = Cutoff(ms);
             // column-major, as Matrix4x4 lays out its fields (m00 m10 m20 m30 m01 ...): copied whole
             *(Matrix4x4*)(f + 6) = mvp;
             var w = d.World;
@@ -334,10 +361,29 @@ namespace Clover360.Player
                 foreach (var d in v.Transparent) Draw3D(d, vp, m);
                 masks.Clear();
                 lastMaterial = null;
+                // the camera's UI; with meshes under its canvases (View.OverUi): the items behind them, the meshes (the same
+                // view again, nothing cleared: its depth kept), then the items in front
+                bool split = v.OverUi.Count > 0;
                 foreach (var rv in ui)
                 {
                     if (!ReferenceEquals(rv.Camera, cam)) continue;
-                    foreach (var it in rv.Items) if (it.Kind == "ui" || it.Kind == "mask") HostItem(it, a);
+                    foreach (var it in rv.Items)
+                        if (it.Kind == "mask" || (it.Kind == "ui" && (!split || it.ZDepth > v.OverUiDepth))) HostItem(it, a);
+                }
+                if (split)
+                {
+                    ((uint*)vh)[4] = 0u;
+                    DrawView(vh);
+                    Env(v, env);
+                    foreach (var d in v.OverUi) Draw3D(d, vp, m);
+                    DrawView(vh);
+                    masks.Clear();
+                    lastMaterial = null;
+                    foreach (var rv in ui)
+                    {
+                        if (!ReferenceEquals(rv.Camera, cam)) continue;
+                        foreach (var it in rv.Items) if (it.Kind == "ui" && it.ZDepth <= v.OverUiDepth) HostItem(it, a);
+                    }
                 }
             }
             foreach (var rv in ui)

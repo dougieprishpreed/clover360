@@ -147,14 +147,22 @@ namespace Clover360.Player
                 }
                 // the camera's UI on top, in its target's pixels (as the console host sends them)
                 float fullW = v.Target != null ? Icalls.RtWidth(v.Target) : Icalls.ScreenWidth, fullH = v.Target != null ? Icalls.RtHeight(v.Target) : Icalls.ScreenHeight;
+                bool split = v.OverUi.Count > 0;
                 foreach (var rv in uiViews)
                     if (ReferenceEquals(rv.Camera, v.Camera))
                         foreach (var it in rv.Items)
-                            if (it.Kind == "ui")
+                            if (it.Kind == "ui" && (!split || it.ZDepth > v.OverUiDepth))
                             {
                                 if (traceItems) Console.WriteLine($"PREVIEW   camera item {it.Name} tex={it.Texture?.GetType().Name}:{it.Texture?.name} {(it.Texture != null ? Icalls.TextureWidth(it.Texture) + "x" + Icalls.TextureHeight(it.Texture) : "")} shader={(MaterialState.Of(it.Material)?.Shader is Shader sh ? Objects.Of(sh)?.Name : "-")} verts={it.Screen?.Length}");
                                 RasterItem(it, fullW, fullH);
                             }
+                // meshes under the camera's canvases, then its UI in front of them (Scene3D.View.OverUi)
+                foreach (var d in v.OverUi) Raster(v, d, false);
+                if (split)
+                    foreach (var rv in uiViews)
+                        if (ReferenceEquals(rv.Camera, v.Camera))
+                            foreach (var it in rv.Items)
+                                if (it.Kind == "ui" && it.ZDepth <= v.OverUiDepth) RasterItem(it, fullW, fullH);
                 if (traceCam != null && v.Camera.Name == traceCam)
                     foreach (var d in v.Opaque.Concat(v.Transparent))
                         Console.WriteLine($"PREVIEW    draw {d.Name} kind={d.Kind} indices={(d.Triangles != null ? d.Triangles.Length : d.Mesh != null && d.SubMesh < d.Mesh.SubMeshes.Count ? d.Mesh.SubMeshes[d.SubMesh].Length : 0)} queue={d.Queue} shader={(d.Mat?.Shader != null ? Objects.Of(d.Mat.Shader)?.Name : "-")} tex={d.Texture?.name} color={d.Color} kw={string.Join(" ", d.Mat?.Keywords ?? new List<string>())} at={(Vector3)d.World.GetColumn(3)} seq={d.Sequence}");
@@ -172,7 +180,7 @@ namespace Clover360.Player
                 }
                 if (Environment.GetEnvironmentVariable("U360_TRACE_DRAWS") == "2")
                     foreach (var d in v.Transparent)
-                        Console.WriteLine($"ORDER {v.Camera.Name}: {(d.Renderer != null ? d.Renderer.gameObject.name : d.Name)} | {d.Material?.name} | kind {d.Kind} queue {d.Queue} dist {Math.Sqrt(d.Distance):0.00} centered {d.Centered} {d.Center} pivot {(Vector3)d.World.GetColumn(3)}");
+                        Console.WriteLine($"ORDER {v.Camera.Name}: {(d.Renderer != null ? d.Renderer.gameObject.name : d.Name)} | {d.Material?.name} | kind {d.Kind} layer {d.SortLayer} order {d.SortOrder} queue {d.Queue} dist {Math.Sqrt(d.Distance):0.00} centered {d.Centered} {d.Center} pivot {(Vector3)d.World.GetColumn(3)}");
                 Console.WriteLine($"PREVIEW  camera {v.Camera.Name} depth={v.Camera.Depth} target={(v.Target == null ? "screen" : v.Target.name + " " + tw + "x" + th)} clear={v.Clear} bg={v.Background} mask={v.Camera.CullingMask:X} ortho={v.Camera.Ortho} fov={v.Camera.Fov} near={v.Camera.Near} far={v.Camera.Far} opaque={v.Opaque.Count} transparent={v.Transparent.Count} lights={v.Lights.Count} pixels={drawnPixels} eye={v.Eye}");
                 if (v.Target != null)
                 {
@@ -282,7 +290,8 @@ namespace Clover360.Player
             noDepth = canvasNoDepth && d.Kind == 2 || d.Pass != 0;   // Quick Outline's passes ignore depth
             outlinePass = d.Pass;
             sdf3d = shader.StartsWith("TextMeshPro/Distance", StringComparison.Ordinal) || shader.StartsWith("TextMeshPro/Mobile/Distance", StringComparison.Ordinal);
-            float cutoff = d.Mat != null && d.Mat.Floats.TryGetValue(cutoffId, out var co) ? co : 0.5f;
+            float cutoff = ConsoleHost.Cutoff(d.Mat);
+            opaqueNoDepth = !blend && (d.Kind == 0 || d.Kind == 3) && d.Pass == 0 && ConsoleHost.NoDepthWrite(d.Mat);   // the console's mode 50
             // as the console draws them: an outline hull without its front faces, a blended material with _ZWrite 1 writing depth
             cullSign = d.Kind == 4 && d.Pass == 0 ? CullFrontSign : 0;
             if ((d.Kind == 0 || d.Kind == 3) && d.Pass == 0 && d.Mat != null && d.Mat.Keywords.Contains("BFC") && d.Mat.Floats.TryGetValue(culId, out var cul))
@@ -361,7 +370,7 @@ namespace Clover360.Player
         /// <summary>U360_PREVIEW_CULL_SIGN (1 or -1): which screen winding an outline hull drops (the front faces).</summary>
         static readonly int CullFrontSign = int.TryParse(Environment.GetEnvironmentVariable("U360_PREVIEW_CULL_SIGN"), out int cs) ? cs : -1;
         static int cullSign, outlinePass;
-        static bool blendDepth, premulTex;
+        static bool blendDepth, premulTex, opaqueNoDepth;
         static byte[] sten = Array.Empty<byte>();
 
         static void Tri(V a, V b, V c, Tex tex, bool blend, bool cutout, float cutoff, bool sprite)
@@ -414,7 +423,7 @@ namespace Clover360.Player
                     }
                     else
                     {
-                        col[o] = r; col[o + 1] = g; col[o + 2] = bl; col[o + 3] = 1f; dep[i] = z; drawnPixels++;
+                        col[o] = r; col[o + 1] = g; col[o + 2] = bl; col[o + 3] = 1f; if (!opaqueNoDepth) dep[i] = z; drawnPixels++;
                     }
                 }
         }

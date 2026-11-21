@@ -64,12 +64,14 @@ namespace Unity360.Engine
         /// <summary>The spawn this object is part of, when U360_TRACE_SPAWN names it (SpawnTrace); null otherwise.</summary>
         public object Spawn;
         /// <summary>Part of a prefab asset: never awake, updated or found as a scene object.</summary>
-        public bool IsAsset { get => isAsset; set { if (isAsset != value) { isAsset = value; ActiveVersion++; } } }
+        public bool IsAsset { get => isAsset; set { if (isAsset != value) { isAsset = value; ActiveVersion++; AssetVersion++; } } }
         /// <summary>Part of a scene still being built over frames (SceneBuild.Building): inactive until it activates.</summary>
         public bool Building { get => building; set { if (building != value) { building = value; ActiveVersion++; } } }
 
         /// <summary>Changes when any GameObject's ActiveSelf, IsAsset or Building changes.</summary>
         public static int ActiveVersion;
+        /// <summary>Changes when any GameObject's IsAsset changes (Scene3D's list of scene renderers).</summary>
+        public static int AssetVersion;
         // ActiveInHierarchy's answer while no flag above and no parent changed (it walked up the
         // hierarchy at every ask: per sprite drawn, behaviour updated and collider queried).
         bool activeCached;

@@ -90,6 +90,8 @@ namespace Unity360.Engine
             public Color Tint = Color.white;
             public int Layer, Order;
             public float Depth;
+            /// <summary>A camera canvas's item: its transform's distance along the camera (Scene3D.View.OverUi's split).</summary>
+            public float ZDepth;
             public int Sequence;
             public string Kind = "sprite";
             public int GoLayer;
@@ -136,7 +138,7 @@ namespace Unity360.Engine
             if (pooled == pool.Count) pool.Add(new Item());
             var it = pool[pooled++];
             it.BaseName = ""; it.Suffix = null; it.SpriteName = null; it.Texture = null; it.Material = null; it.Screen = null; it.Local = null; it.Uv = null; it.Colors = null;
-            it.Triangles = null; it.Tint = Color.white; it.Layer = it.Order = 0; it.Depth = 0; it.Sequence = 0; it.Kind = "sprite"; it.GoLayer = 0;
+            it.Triangles = null; it.Tint = Color.white; it.Layer = it.Order = 0; it.Depth = 0; it.ZDepth = 0; it.Sequence = 0; it.Kind = "sprite"; it.GoLayer = 0;
             it.Stencil = null; it.SpriteStencil = 0; it.Effect = -1; it.Tex2 = null; it.Key = 0;
             return it;
         }
@@ -1158,6 +1160,16 @@ namespace Unity360.Engine
                 v.Sort(drawOrder);
         }
 
+        sealed class ScreenCache
+        {
+            public MeshData Mesh; public int Version = -1; public bool Has; public Matrix4x4 Mtx, PV; public Rect Pixel;
+            public Vector2[] Screen, Uv;
+        }
+
+        static bool Same(in Matrix4x4 a, in Matrix4x4 b) =>
+            a.m00 == b.m00 && a.m01 == b.m01 && a.m02 == b.m02 && a.m03 == b.m03 && a.m10 == b.m10 && a.m11 == b.m11 && a.m12 == b.m12 && a.m13 == b.m13
+            && a.m20 == b.m20 && a.m21 == b.m21 && a.m22 == b.m22 && a.m23 == b.m23 && a.m30 == b.m30 && a.m31 == b.m31 && a.m32 == b.m32 && a.m33 == b.m33;
+
         static Vector2 ToScreen(in CamXform xf, Vector3 world)
         {
             if (!xf.Has) return new Vector2(world.x, world.y);
@@ -1397,12 +1409,25 @@ namespace Unity360.Engine
                         if (cull && Off(xf, mtx, cr.MeshMin, cr.MeshMax, view) && !WritesStencil(cr)) continue;
                         // The first item made here owns the arrays; the renderer's other submeshes and pops share them.
                         var owner = NewItem();
-                        var screen = owner.ScreenOf(mesh.Vertices.Length);
-                        for (int i = 0; i < screen.Length; i++) screen[i] = ToScreen(xf, mtx.MultiplyPoint3x4(mesh.Vertices[i]));
-                        var uv = owner.UvOf(screen.Length);
+                        float zd = cam != null ? xf.Viewport((Vector3)mtx.GetColumn(3)).z : 0f;
+                        // the screen vertices and uvs kept from the last frame while the mesh, its matrix and the camera are
+                        // the same (they were made for every canvas mesh every frame: 9% of a slot frame in host_native, rp08);
+                        // the arrays are the renderer's own, read only by the hosts
+                        var sc = cr.ScreenCache as ScreenCache;
+                        if (sc == null) cr.ScreenCache = sc = new ScreenCache();
+                        if (!ReferenceEquals(sc.Mesh, mesh) || sc.Version != mesh.Version || sc.Has != xf.Has || !Same(sc.Mtx, mtx) || !Same(sc.PV, xf.ProjView)
+                            || sc.Pixel != xf.Pixel || sc.Screen == null || sc.Screen.Length != mesh.Vertices.Length)
+                        {
+                            int nv = mesh.Vertices.Length;
+                            if (sc.Screen == null || sc.Screen.Length != nv) { sc.Screen = new Vector2[nv]; sc.Uv = new Vector2[nv]; }
+                            for (int i = 0; i < nv; i++) sc.Screen[i] = ToScreen(xf, mtx.MultiplyPoint3x4(mesh.Vertices[i]));
+                            var uv0c = mesh.Uv[0];
+                            for (int i = 0; i < nv; i++) sc.Uv[i] = uv0c != null && i < uv0c.Length ? new Vector2(uv0c[i].x, uv0c[i].y) : Vector2.zero;
+                            sc.Mesh = mesh; sc.Version = mesh.Version; sc.Has = xf.Has; sc.Mtx = mtx; sc.PV = xf.ProjView; sc.Pixel = xf.Pixel;
+                        }
+                        var screen = sc.Screen;
+                        var uv = sc.Uv;
                         bool ownerUsed = false;
-                        var uv0 = mesh.Uv[0];
-                        for (int i = 0; i < uv.Length; i++) uv[i] = uv0 != null && i < uv0.Length ? new Vector2(uv0[i].x, uv0[i].y) : Vector2.zero;
                         var tint = cr.Color; tint.a *= cr.InheritedAlpha;
                         for (int sm = 0; sm < mesh.SubMeshes.Count; sm++)
                         {
@@ -1423,7 +1448,7 @@ namespace Unity360.Engine
                             var it = ownerUsed ? NewItem() : owner;
                             ownerUsed = true;
                             it.BaseName = go.Name; it.Texture = tex; it.Material = mat; it.Screen = screen; it.Uv = uv; it.Colors = mesh.Colors;
-                            it.Triangles = mesh.SubMeshes[sm]; it.Tint = tint; it.Layer = layer; it.Order = order; it.Depth = d; it.Kind = "ui";
+                            it.Triangles = mesh.SubMeshes[sm]; it.Tint = tint; it.Layer = layer; it.Order = order; it.Depth = d; it.ZDepth = zd; it.Kind = "ui";
                             it.GoLayer = go.Layer; it.Stencil = StencilOf(mat);
                             list.Add(it);
                         }
@@ -1434,7 +1459,7 @@ namespace Unity360.Engine
                                 var it = ownerUsed ? NewItem() : owner;
                                 ownerUsed = true;
                                 it.BaseName = go.Name; it.Suffix = " (pop)"; it.Texture = cr.Texture; it.Material = pm; it.Screen = screen; it.Uv = uv;
-                                it.Colors = mesh.Colors; it.Triangles = mesh.SubMeshes[0]; it.Tint = tint; it.Layer = layer; it.Order = order; it.Depth = d;
+                                it.Colors = mesh.Colors; it.Triangles = mesh.SubMeshes[0]; it.Tint = tint; it.Layer = layer; it.Order = order; it.Depth = d; it.ZDepth = zd;
                                 it.Kind = "ui"; it.GoLayer = go.Layer; it.Stencil = StencilOf(pm);
                                 (pops ??= new List<Item>()).Add(it);
                             }

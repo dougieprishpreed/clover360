@@ -400,18 +400,56 @@ the double lever pull with charm triggers, one cyan square of three, the Start r
 (retail close-up wanted; its dome UVs sit on an opaque orange block of Texture_AlarmSiren), the deposit icon.
 Texture tiling (_MainTex_ST) is still ignored (only the cables use it, x64).
 
-## Next (after rp07)
+## Eighth round (rp08, 2026-11-20; retail shots work/retail/rp08_*.jpg, PC checks in work/rp08)
 
-1. Console checks of rp07: the slot screen (orange frame, dividers, red glows, cyan squares, "+N" pop-ups, TOTAL's
-   yellow/red text, the LED line readable), the ticket sign at every distance, the alarm's dome, the hover outline,
-   the deposit counter, charm unlocks visible, the title's 3D room, Auto Mode (View at the slot; Settings > Others).
-2. Cloverclocked (the user's choice of which): speed options (double spin speed, exponential pattern speed, no 66/666
+User report (retail Steam shots): the alarm is see-through (its inner bulb and reflector show), the phone call's
+handset bright red, scoring squares on every scoring icon (rainbow cycling), no "Start round!" under the end of round's
+"1 ROUND LEFT" memo, and a charm trigger (the toy train sliding in from the right) comes before a single lever pull.
+Then frame rate before Cloverclocked.
+
+Done:
+- One-bone skinning (SkinWeights.OneBone): bone indices with no weight channel read as weight 1 (UI.cs mesh decode);
+  such meshes were drawn unposed. The alarm siren's idle pose scales its light capsule to 0: its orange light covered
+  the dome. Any other one-bone skinned mesh was unposed too.
+- PS1Shader ZWrite [_ZWrite] 0 on an opaque/cut-out material: console mode 50 (depth tested, not written, meshcut.frag;
+  pipelines index 9, main.cpp mode3d()); preview the same. Only Mat Alarm (siren) in the room. PS1Shader's CUTOUT drops
+  alpha <= _CutoutThreshold (its DXBC: discard if threshold >= a), not _Cutoff: ConsoleHost.Cutoff (+0.5/255).
+- Opaque draws under a camera's ScreenSpaceCamera canvas (the phone call's handset, Mesh_Cornetta) drawn amid the UI by
+  depth: Scene3D.View.OverUi/OverUiDepth, RenderList.Item.ZDepth; UI items farther first, the meshes (same view again,
+  nothing cleared), then the nearer items. The phone UI's BackShadow glow and 50% black Background drew over it.
+- AnimatorClipInfo.clip (InstanceIDToAnimationClipPPtr icall): PowerupTriggerAnimController.MeshSet threw on the
+  console (9 times in rp07's log) for animated charms (toy train): the trigger animation never played; the likely cause
+  of the lever pulled, the charm, the lever again. PC: U360_DEBUG_TRIGGER=frame:Identifier plays one.
+- Transparent sort as Unity: sorting layer, order in layer, queue, then distance; orthographic cameras by view depth
+  (the slot screen's camera: the scoring squares, LineRenderers, sorted by straight distance came under other columns'
+  draws: one of three shown). host_native showed three distinct square draws reaching the C (TRACE3D).
+- Frame rate (host_native sampled in slot play, U360_GUEST_ENV=U360_DEBUG_GAMBLE): DrawFrame3D 51% (Draw3D 26%: the CPU
+  path's vertex3d 15.5%, its pow() 9%; Scene3D.Build 24.5%: Live 5.4%), PlayerLoop 38%, RenderList 10.5% (canvas walk
+  9.5%). Changes: BFC-culled meshes (modes 40/42/50) on the GPU path with culling pipelines (pipes_mesh_cull_: cull in
+  u360_item.filter bits 4-5; Unity's back faces counter-clockwise on the screen, clockwise in render textures, as the
+  vertex shader flips y only for the screen); Scene3D keeps the scene's mesh renderers (not assets) between frames
+  (NGameObject.AssetVersion); RenderList keeps each canvas renderer's screen vertices while its mesh, matrix and camera
+  stay (NCanvasRenderer.ScreenCache).
+- Debug: U360_DEBUG_PHONE / U360_DEBUG_PHONE_UI (phone call), U360_TRACE_PROMPT (PC), console log "PROMPT on/off"
+  lines with what decides the guide (CloverFixes.PromptTrace), U360_TRACE_LINES LINEDRAW lines, host_native
+  U360_TRACE_3D=frame (CPU-path 3D items), mat: inspector prints scale in tree:.
+
+Not reproduced: "Start round!" over the end-of-round memo (PC: no prompt through the same sequence; the console log's
+PROMPT lines will say). Seen on PC: the slot's brown column dividers break around each symbol row (not the shadows).
+
+## Next (after rp08)
+
+1. Console checks of rp08: the alarm (mottled red dome, inner reflector), the phone call's handset bright, scoring
+   squares on every scoring icon, the train sliding in before one lever pull, BFC objects (the GPU culling: inside-out
+   would mean the winding guess is wrong: main.cpp drop_ccw), the log's PROMPT lines around the end-of-round memo, FPS.
+2. Cloverclocked, once play is in good shape (user: "All, each switchable"): speed options (double spin speed, exponential pattern speed, no 66/666
    slowdown, no pre-jackpot pauses), auto-collect interest, auto-flip memory cards, ATM "deposit what still buys max
    spins" (a pad button), auto red button, cutscene skips; experimental transition speeds 5-16 would need
    CloverPlusPlus's camera clamp. Settings: more menu lines need a page of their own (MainMenuScript's menuIndex) or
    clover360_mods.ini.
-3. Logo intros: convert the two VideoClips to frames at build time and stream them into the RT the RawImages show.
+3. The slot's column dividers breaking around each row (PC preview; not the shadow sprites).
 4. Linear-space blending (gamma render targets in xsdk/vulkan4xenon), or per-case looks if it stays gamma.
-5. Frame: TextAnimator's per-frame TMP vertex updates, TMP rebuilds from CrtTextEffect, Scene3D/Draw3D, a render
-   thread for the Vulkan record/submit/present (~6.6 ms of the console's game thread).
+5. Frame (host_native slot play after rp08: PlayerLoop ~50% (behaviours 17%, animators 9%, UI.WillRender/TMP 7%),
+   Scene3D.Build ~28% (Gather 11%, Live 5%), RenderList ~11% (canvas walk 9.7%), Draw3D 9.5%): TextAnimator's
+   per-frame TMP updates, a render thread for the Vulkan record/submit/present.
 6. Gaps: PSXEffects colour depth + dither, PPv2 ambient occlusion/bloom/chromatic aberration, particles, shadows.

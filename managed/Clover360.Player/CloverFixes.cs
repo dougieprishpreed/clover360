@@ -22,6 +22,30 @@ namespace Clover360.Player
                 if (!string.IsNullOrEmpty(Platform.SaveRoot)) Clover360.Fixes.ModSettings.Load(System.IO.Path.Combine(Platform.SaveRoot, "clover360_mods.ini"));
             }
             AutoMode();
+            PromptTrace();
+        }
+
+        static bool promptWas;
+
+        /// <summary>
+        /// A log line each time the prompt guide (the bottom "Start round!" box) comes up or goes, with what decides it: the
+        /// guide's type, the game phase, the active menu and its hovered element, the memo and the dialogue. rp07: "Start round"
+        /// stayed up through the end of a round on the console (the memo "1 round left" showing), not seen on the PC.
+        /// </summary>
+        static void PromptTrace()
+        {
+            bool on;
+            try { on = PromptGuideScript.IsEnabled(); } catch { return; }
+            if (on == promptWas) return;
+            promptWas = on;
+            try
+            {
+                var menu = DiegeticMenuController.ActiveMenu;
+                Console.WriteLine($"PROMPT {(on ? "on" : "off")}: {PromptGuideScript.GetGuideType()} phase {GameplayMaster.GetGamePhase()} menu {(menu != null ? menu.name : "-")} "
+                    + $"hovered {(menu != null && menu.HoveredElement != null ? menu.HoveredElement.name : "-")} running {(menu != null && menu.IsRunning())} "
+                    + $"memo {MemoScript.IsEnabled()} dialogue {DialogueScript.IsEnabled()} aim {AimCrossScript.IsEnabled()} camera {CameraController.GetPositionKind()}");
+            }
+            catch (Exception e) { Console.WriteLine("PROMPT " + (on ? "on" : "off") + ": " + e.GetType().Name); }
         }
 
         static bool modsLoaded, autoWanted, redWasFlashing;

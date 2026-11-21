@@ -92,7 +92,8 @@ typedef struct u360_item {
      * u360_frame.vertices3d), first/count its index range; block its draw's constants in u360_frame.blocks3d
      * (U360_BLOCK3D floats), env its view's lights and fog in u360_frame.envs3d (U360_ENV3D floats) */
     unsigned mesh, block, env;
-    /* 1: sample the texture's nearest texel (its FilterMode.Point: most of CloverPit's, the PS1 look), 0 bilinear */
+    /* bit 0: sample the texture's nearest texel (its FilterMode.Point: most of CloverPit's, the PS1 look), else bilinear;
+     * bits 1-2 its U and V repeat; bits 4-5 (GPU mesh items) the faces culled: 1 back, 2 front (Unity's winding) */
     unsigned filter;
 } u360_item;
 

@@ -306,10 +306,13 @@ namespace Unity360.Engine
                 Centered = false; Pass = 0;
                 Mesh = null; SubMesh = 0; World = default; Material = null; Mat = null; Texture = null; Color = Color.white;
                 Queue = 0; Distance = 0f; Kind = 0; Vertices = null; Uv = null; Colors = null; Triangles = null; Renderer = null;
-                Skin = null; Name = null; Sequence = 0;
+                Skin = null; Name = null; Sequence = 0; SortLayer = SortOrder = 0;
             }
             /// <summary>Canvas meshes: hierarchy order within their canvas (drawn back to front by canvas, then in order).</summary>
             public int Sequence;
+            /// <summary>Transparent draws: the renderer's sorting layer (its index in the tag manager's order) and order in
+            /// layer, which Unity sorts by before the queue and the distance (canvas meshes: the default layer, 0).</summary>
+            public int SortLayer, SortOrder;
         }
 
         public sealed class View
@@ -321,6 +324,14 @@ namespace Unity360.Engine
             public CameraClearFlags Clear;
             public Color Background;
             public readonly List<Draw> Opaque = new List<Draw>(), Transparent = new List<Draw>();
+            /// <summary>
+            /// Opaque draws under one of this camera's screen-space canvases, drawn amid the camera's UI: Unity draws them
+            /// first (queue 2000) and the canvas items behind them (queue 3000, ZTest LEqual) then fail where they cover. Hosts
+            /// drawing the UI without depth draw the items farther than OverUiDepth (RenderList.Item.ZDepth), then these, then
+            /// the rest. The phone call's handset was darkened by the phone UI's shadow and dimming images (rp08).
+            /// </summary>
+            public readonly List<Draw> OverUi = new List<Draw>();
+            public float OverUiDepth;
             public readonly List<NLight> Lights = new List<NLight>();
             public Vector3 Eye;
         }
@@ -374,13 +385,29 @@ namespace Unity360.Engine
             return q;
         }
 
+        static int defaultLayer = -1;
+        static readonly List<NMeshRenderer> sceneMeshes = new List<NMeshRenderer>();
+        static int sceneMeshesCount = -1, sceneMeshesAssets = -1;
+        static bool sceneMeshesDead;
+
         static void Add(View v, Draw d)
         {
             // Unity sorts transparent renderers by their bounds' centres: by pivots, the ticket machine's wall shadow (a
             // transparent quad behind it) came in front of the machine from up close, a dark blob over it (rp06).
             Vector3 c = d.Centered ? d.Center : (Vector3)d.World.GetColumn(3);
-            d.Distance = (c - v.Eye).sqrMagnitude;
-            (d.Queue >= 2500 ? v.Transparent : v.Opaque).Add(d);
+            // an orthographic camera sorts along its view (Unity's TransparencySortMode.Default): the slot screen's camera,
+            // whose scoring squares sorted by their straight distance came under the next columns' glows (one of three
+            // shown, rp08)
+            if (v.Camera != null && v.Camera.Ortho) { float z = v.ViewM.MultiplyPoint3x4(c).z; d.Distance = z * z; }
+            else d.Distance = (c - v.Eye).sqrMagnitude;
+            if (d.Queue >= 2500)
+            {
+                if (d.Renderer != null && Objects.Of(d.Renderer) is NRenderer nr) { d.SortLayer = SortingLayers.Index(nr.SortingLayerID); d.SortOrder = nr.SortingOrder; }
+                else if (canvasLayer >= 0) { d.SortLayer = canvasLayer; d.SortOrder = canvasOrder; }
+                else d.SortLayer = defaultLayer >= 0 ? defaultLayer : (defaultLayer = SortingLayers.Index(0));
+                v.Transparent.Add(d);
+            }
+            else v.Opaque.Add(d);
         }
 
         /// <summary>
@@ -408,7 +435,10 @@ namespace Unity360.Engine
         static readonly List<NSpriteRenderer> liveSprites = new List<NSpriteRenderer>();
         static readonly List<NCanvas> liveCanvases = new List<NCanvas>();
         static readonly Comparison<NCamera> byDepth = (a, b) => a.Depth.CompareTo(b.Depth);
-        static readonly Comparison<Draw> transparentOrder = (a, b) => a.Queue != b.Queue ? a.Queue.CompareTo(b.Queue) : a.Distance != b.Distance ? b.Distance.CompareTo(a.Distance) : a.Sequence.CompareTo(b.Sequence);
+        // Unity's order for transparent renderers: sorting layer, order in layer, render queue, then farther first
+        static readonly Comparison<Draw> transparentOrder = (a, b) => a.SortLayer != b.SortLayer ? a.SortLayer.CompareTo(b.SortLayer)
+            : a.SortOrder != b.SortOrder ? a.SortOrder.CompareTo(b.SortOrder)
+            : a.Queue != b.Queue ? a.Queue.CompareTo(b.Queue) : a.Distance != b.Distance ? b.Distance.CompareTo(a.Distance) : a.Sequence.CompareTo(b.Sequence);
         static readonly Comparison<Draw> opaqueOrder = (a, b) => a.Queue.CompareTo(b.Queue);
 
         static Draw NewDraw()
@@ -434,12 +464,31 @@ namespace Unity360.Engine
             cams.Sort(byDepth);
             // What any camera could see, worked out once (it was per camera, over every asset's renderer too).
             liveMeshes.Clear();
-            foreach (var r in Typed.MeshRenderers) if (Live(r)) liveMeshes.Add(r);
+            // the scene's mesh renderers (prefab assets' left out), listed again only when renderers come or go or an
+            // object stops or starts being an asset: the scan over every renderer, assets too, was 5% of a slot frame
+            var all = Typed.MeshRenderers;
+            if (all.Count != sceneMeshesCount || NGameObject.AssetVersion != sceneMeshesAssets || sceneMeshesDead)
+            {
+                sceneMeshes.Clear();
+                foreach (var r in all) if (!r.Destroyed && r.GameObject != null && !r.GameObject.IsAsset) sceneMeshes.Add(r);
+                sceneMeshesCount = all.Count; sceneMeshesAssets = NGameObject.AssetVersion; sceneMeshesDead = false;
+            }
+            for (int i = 0; i < sceneMeshes.Count; i++)
+            {
+                var r = sceneMeshes[i];
+                if (r.Destroyed) { sceneMeshesDead = true; continue; }
+                if (Live(r)) liveMeshes.Add(r);
+            }
             foreach (var r in skinned) if (Live(r)) liveMeshes.Add(r);
             foreach (var r in lines) if (Live(r) && r.Positions.Length >= 2) liveMeshes.Add(r);
             liveSprites.Clear();
             foreach (var r in Typed.SpriteRenderers) if (r.Sprite != null && Live(r)) liveSprites.Add(r);
+            screenCanvases.Clear();
             liveCanvases.Clear();
+            foreach (var cv in Typed.Canvases)
+                if (cv.Mode == RenderMode.ScreenSpaceCamera && cv.WorldCamera != null && !cv.Destroyed && cv.Enabled && cv.GameObject != null
+                    && !cv.GameObject.IsAsset && cv.GameObject.ActiveInHierarchy)
+                    screenCanvases.Add((cv, Objects.Of(cv.WorldCamera)));
             foreach (var cv in Typed.Canvases)
                 if (cv.Mode == RenderMode.WorldSpace && !cv.Destroyed && cv.Enabled && cv.GameObject != null && cv.GameObject.ActiveInHierarchy && !cv.GameObject.IsAsset
                     && IsRootCanvas(cv))
@@ -452,7 +501,7 @@ namespace Unity360.Engine
                 else { v = new View(); viewPool.Add(v); }
                 v.Camera = cam; v.ViewM = cam.WorldToCamera; v.Proj = cam.Projection; v.VP = v.Proj * v.ViewM; v.Pixel = cam.PixelRect; v.Target = cam.Target;
                 v.Clear = cam.ClearFlags; v.Background = cam.Background; v.Eye = cam.GameObject.Transform.Position;
-                v.Opaque.Clear(); v.Transparent.Clear(); v.Lights.Clear();
+                v.Opaque.Clear(); v.Transparent.Clear(); v.OverUi.Clear(); v.Lights.Clear();
                 foreach (var l in NLight.All)
                     if (!l.Destroyed && l.Enabled && l.GameObject.ActiveInHierarchy && !l.GameObject.IsAsset && (l.CullingMask & cam.CullingMask) != 0) v.Lights.Add(l);
                 int mask = cam.CullingMask;
@@ -462,9 +511,50 @@ namespace Unity360.Engine
                     if ((mask & (1 << cv.GameObject.Layer)) != 0) GatherCanvas(v, cv);
                 v.Transparent.Sort(transparentOrder);
                 v.Opaque.Sort(opaqueOrder);
+                SplitOverUi(v);
                 views.Add(v);
             }
             return views;
+        }
+
+        static readonly List<NCanvas> camCanvases = new List<NCanvas>();
+        // this frame's live ScreenSpaceCamera canvases and their cameras (listed once a Build, not per view)
+        static readonly List<(NCanvas, NObject)> screenCanvases = new List<(NCanvas, NObject)>();
+
+        /// <summary>View.OverUi: the opaque draws under the camera's own screen-space canvases, moved there in their order;
+        /// OverUiDepth the nearest of their bounds' centres along the camera.</summary>
+        static void SplitOverUi(View v)
+        {
+            if (v.Opaque.Count == 0 || screenCanvases.Count == 0) return;
+            camCanvases.Clear();
+            foreach (var (cv, cam) in screenCanvases) if (ReferenceEquals(cam, v.Camera)) camCanvases.Add(cv);
+            if (camCanvases.Count == 0) return;
+            int w = 0;
+            v.OverUiDepth = float.MaxValue;
+            for (int i = 0; i < v.Opaque.Count; i++)
+            {
+                var d = v.Opaque[i];
+                if (OverCanvas(v, d, out float depth)) { v.OverUi.Add(d); v.OverUiDepth = Math.Min(v.OverUiDepth, depth); }
+                else v.Opaque[w++] = d;
+            }
+            v.Opaque.RemoveRange(w, v.Opaque.Count - w);
+        }
+
+        static bool OverCanvas(View v, Draw d, out float depth)
+        {
+            depth = 0f;
+            if (d.Renderer == null || d.Kind == 1 || d.Kind == 2 || d.Pass != 0) return false;
+            var go = (Objects.Of(d.Renderer) as NComponent)?.GameObject;
+            if (go == null) return false;
+            var center = d.Centered ? d.Center : (Vector3)d.World.GetColumn(3);
+            depth = -v.ViewM.MultiplyPoint3x4(center).z;   // camera space looks down -z
+            foreach (var cv in camCanvases)
+            {
+                var ct = cv.GameObject.Transform;
+                for (var t = go.Transform.Parent; t != null; t = t.Parent)
+                    if (ReferenceEquals(t, ct)) return true;
+            }
+            return false;
         }
 
         public static readonly List<NSkinnedMeshRenderer> skinned = new List<NSkinnedMeshRenderer>();
@@ -636,6 +726,8 @@ namespace Unity360.Engine
         /// width and colour taken along its length. Its quads face the camera (Alignment View) or lie across the
         /// transform's Z axis (TransformZ). Kind 5, world-space vertices, each material drawn.
         /// </summary>
+        static readonly bool traceLines = Environment.GetEnvironmentVariable("U360_TRACE_LINES") == "1";
+
         static void GatherLine(View v, NLineRenderer r)
         {
             int n = r.Positions.Length;
@@ -658,7 +750,10 @@ namespace Unity360.Engine
             for (int i = 0; i < r.WidthValues.Length; i++) maxW = Math.Max(maxW, Math.Abs(r.WidthValues[i]));
             maxW = (r.WidthValues.Length == 0 ? 1f : maxW) * Math.Abs(r.WidthMultiplier);
             var bounds = new Bounds((lo + hi) * 0.5f, hi - lo + Vector3.one * maxW);
-            if (Culled(v.VP, Matrix4x4.identity, bounds)) { CulledDraws++; return; }
+            bool culled = Culled(v.VP, Matrix4x4.identity, bounds);
+            if (traceLines && Clock.FrameCount % 30 == 0)
+                Log.Line($"LINEDRAW f{Clock.FrameCount} {r.GameObject.Name} cam {v.Camera.Name} slot {views.Count & 7} strip {System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s)} at {s.W[0]} culled {culled}");
+            if (culled) { CulledDraws++; return; }
             Vector3 forward = tr.Rotation * Vector3.forward;
             Vector3 Axis(Vector3 at) => r.Alignment == 1 ? forward : (v.Eye - at).normalized;
             Vector3 Side(Vector3 dir, Vector3 at) { var c = Vector3.Cross(dir, Axis(at)); float m = c.magnitude; return m > 1e-8f ? c / m : Vector3.zero; }
@@ -768,8 +863,12 @@ namespace Unity360.Engine
             var root = cv.GameObject.Transform;
             float dist = (root.Position - v.Eye).sqrMagnitude;
             clipDepth = 0;
+            canvasLayer = SortingLayers.Index(cv.SortingLayerID); canvasOrder = cv.SortingOrder;   // its meshes sort as the canvas
             WalkCanvas(v, root, root, dist);
+            canvasLayer = -1;
         }
+
+        static int canvasLayer = -1, canvasOrder;
 
         // A canvas mesh's uv0 as Vector2s, kept while its mesh data and version stay (they were copied every frame).
         sealed class CanvasUv { public MeshData Mesh; public int Version = -1; public Vector2[] Uv; }
