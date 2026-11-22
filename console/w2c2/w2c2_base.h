@@ -1421,8 +1421,28 @@ static W2C2_INLINE void writeSwapU64(void* address, WasmMemoryAddress offset, U6
 
 DEFINE_LOAD32(i32_load, U32, U32, U32)
 DEFINE_LOAD64(i64_load, U64, U64, U64)
+#if defined(U360_LHS_SIM) && WASM_ENDIAN == WASM_LITTLE_ENDIAN
+/* host_native_lhs (tools/build_console.py --lhs-sim): every f32/f64 load and store of the wasm memory stalls the
+ * pipeline (lfence), as the console's do (a byte-reversed word moved to a float register through memory: a
+ * load-hit-store, ~40 cycles of an in-order core). Its profile ranks the managed code as the console pays for it. */
+#include <immintrin.h>
+#define DEFINE_LOAD_STALL(name, t1)                                       \
+    static W2C2_INLINE t1 name##_b(U8* data, WasmMemoryAddress addr) {    \
+        t1 result;                                                        \
+        memcpy(&result, &data[addr], sizeof(t1));                         \
+        _mm_lfence();                                                     \
+        return result;                                                    \
+    }                                                                     \
+    static W2C2_INLINE t1 name(wasmMemory* mem, WasmMemoryAddress addr) { \
+        wasmMemoryCheckRange(mem, addr, sizeof(t1));                      \
+        return name##_b(mem->data, addr);                                 \
+    }
+DEFINE_LOAD_STALL(f32_load, F32)
+DEFINE_LOAD_STALL(f64_load, F64)
+#else
 DEFINE_LOAD32(f32_load, F32, F32, F32)
 DEFINE_LOAD64(f64_load, F64, F64, F64)
+#endif
 DEFINE_LOAD8(i32_load8_s, I8, I32, U32)
 DEFINE_LOAD8(i64_load8_s, I8, I64, U64)
 DEFINE_LOAD8(i32_load8_u, U8, U32, U32)
@@ -1435,8 +1455,22 @@ DEFINE_LOAD32(i64_load32_s, I32, I64, U64)
 DEFINE_LOAD32(i64_load32_u, U32, U64, U64)
 DEFINE_STORE32(i32_store, U32, U32)
 DEFINE_STORE64(i64_store, U64, U64)
+#if defined(U360_LHS_SIM) && WASM_ENDIAN == WASM_LITTLE_ENDIAN
+#define DEFINE_STORE_STALL(name, t1)                                                  \
+    static W2C2_INLINE void name##_b(U8* data, WasmMemoryAddress addr, t1 value) {    \
+        _mm_lfence();                                                                 \
+        memcpy(&data[addr], &value, sizeof(t1));                                      \
+    }                                                                                 \
+    static W2C2_INLINE void name(wasmMemory* mem, WasmMemoryAddress addr, t1 value) { \
+        wasmMemoryCheckRange(mem, addr, sizeof(t1));                                  \
+        name##_b(mem->data, addr, value);                                             \
+    }
+DEFINE_STORE_STALL(f32_store, F32)
+DEFINE_STORE_STALL(f64_store, F64)
+#else
 DEFINE_STORE32(f32_store, F32, F32)
 DEFINE_STORE64(f64_store, F64, F64)
+#endif
 DEFINE_STORE8(i32_store8, U8, U32)
 DEFINE_STORE16(i32_store16, U16, U32)
 DEFINE_STORE8(i64_store8, U8, U64)

@@ -149,6 +149,9 @@ namespace Clover360.Player
             if (slot.Version != Clock.FrameCount)
             {
                 slot.Version = Clock.FrameCount;
+                var last0 = lastPose.GetValue(slot, _ => new LastPose());
+                // no bone (nor the renderer) moved since the pose the slot holds: nothing to make or compare
+                if (!d.Skin.BonesMoved() && last0.Mesh == md.Id && last0.MeshVersion == md.Version) return slot.Id;
                 int nb = d.Skin.SkinMatrices(md, ref skinMats);
                 // The same bones as the pose the slot holds (the reels' idle symbols, still charms): its vertices stay
                 // (mesh_skin was 4% of host_native's room frame). A new source mesh version poses again.
@@ -283,7 +286,8 @@ namespace Clover360.Player
             // one texel of its atlas through the console's clamping samplers, the LED line's scanlines (a RawImage of uv
             // height 2) one row over the letters' tops (rp06); sprites stay clamped (sprite pages)
             if (d.Texture != null && d.Kind != 1 && d.Kind != 4 && (flags & 32) == 0) flags |= Icalls.RepeatBits(d.Texture) << 7;   // 128 U, 256 V
-            var mvp = d.HasMvp ? d.Mvp : vp * d.World;
+            Matrix4x4 mvp;
+            if (d.HasMvp) mvp = d.Mvp; else MathX.Mul(in vp, in d.World, out mvp);
             a[0] = 0; a[1] = 0; a[2] = 0; a[3] = tex;
             f[5] = Cutoff(ms);
             // column-major, as Matrix4x4 lays out its fields (m00 m10 m20 m30 m01 ...): copied whole

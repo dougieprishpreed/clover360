@@ -81,9 +81,17 @@ namespace Unity360.Engine
         {
             var c = Cam6(self);
             if (c == null) { ret = default; return; }
+            // the last ray of this camera again while its transform, lens and the point stay: every running diegetic menu
+            // element asks for the same aim ray each frame (2.6% of a room frame in host_native_lhs, rp10)
+            var tr = c.GameObject?.Transform;
+            int ver = tr?.WorldVersion ?? -1;
+            float aspect = c.Aspect;
+            if (c.RayVer == ver && c.RayPos == pos && c.RayFov == c.Fov && c.RayNear == c.Near && c.RayAspect == aspect && c.RayOrtho == c.Ortho && c.RaySize == c.OrthoSize && ver >= 0)
+            { ret = c.RayLast; return; }
             var a = c.ViewportToWorld(new Vector3(pos.x, pos.y, c.Near));
             var b = c.ViewportToWorld(new Vector3(pos.x, pos.y, c.Near + 1f));
             ret = new Ray(a, (b - a).normalized);
+            c.RayVer = ver; c.RayPos = pos; c.RayFov = c.Fov; c.RayNear = c.Near; c.RayAspect = aspect; c.RayOrtho = c.Ortho; c.RaySize = c.OrthoSize; c.RayLast = ret;
         }
         public static void UnityEngine_Camera__ScreenPointToRay_Injected(IntPtr self, ref Vector2 pos, Camera.MonoOrStereoscopicEye eye, out Ray ret)
         {

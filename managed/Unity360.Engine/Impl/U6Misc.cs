@@ -127,8 +127,6 @@ namespace Unity360.Engine
         public static IntPtr UnityEngine_Event__Internal_Create(int displayIndex) => (IntPtr)NativeMemory.AllocZeroed(64);
         public static void UnityEngine_Event__Internal_Destroy(IntPtr ptr) { if (ptr != IntPtr.Zero) NativeMemory.Free((void*)ptr); }
 
-        public static void UnityEngine_ParticleSystem__Play_Injected(IntPtr self, bool withChildren) { }
-        public static void UnityEngine_ParticleSystem__Stop_Injected(IntPtr self, bool withChildren, ParticleSystemStopBehavior stopBehavior) { }
 
         public static void UnityEngine_Shader__SetGlobalBufferImpl_Injected(int name, IntPtr value) { }
         public static IntPtr UnityEngine_ComputeBuffer__InitBuffer(int count, int stride, ComputeBufferType type, ComputeBufferMode usage) => (IntPtr)NativeMemory.AllocZeroed(16);

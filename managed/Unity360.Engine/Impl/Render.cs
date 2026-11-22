@@ -18,6 +18,8 @@ namespace Unity360.Engine
         public Rect Rect = new Rect(0, 0, 1, 1);
         public float Near = 0.3f, Far = 1000f, Fov = 60f, OrthoSize = 5f, Depth;
         public bool Ortho;
+        // ViewportPointToRay's last answer and what it was worked out from
+        internal int RayVer = -1; internal Vector2 RayPos; internal float RayFov, RayNear, RayAspect, RaySize; internal bool RayOrtho; internal Ray RayLast;
         public int CullingMask = -1;
         public RenderTexture Target;
         public float? AspectOverride;

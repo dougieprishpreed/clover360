@@ -195,6 +195,7 @@ namespace Unity360.Engine
             Atlases.Flush();
             P(5); RunStarts();
             ForEach(lateUpdates, 2);
+            Particles.Step();
             CustomLoop.Run(CustomLoop.PreLateUpdate, true);
             CustomLoop.Run(CustomLoop.PostLateUpdate, false);
             P(6); UI.WillRender();

@@ -298,7 +298,9 @@ namespace Clover360.Player
             int censusAt = int.TryParse(Environment.GetEnvironmentVariable("U360_HEAP_CENSUS_AT"), out int ca) ? ca : -1;
             for (int f = 1; f <= frames && !Icalls.QuitRequested; f++)
             {
+                if (tmpWatch != null && PlayerLoop.AnimationStep == null) PlayerLoop.AnimationStep = () => TmpWatch("after Update");
                 PlayerLoop.Frame(f >= stepFrom ? step : 1f / 60f);
+                if (tmpWatch != null) TmpWatch("after frame");
                 CloverFixes.PerFrame();
                 if (debugLook != null) DebugLook(f);
                 // U360_DEBUG_DEPOSIT=frame: from then on, 10 coins deposited every 60 frames (the ATM's counter, rp06)
@@ -369,6 +371,11 @@ namespace Clover360.Player
                 }
                 if (report > 0 && f % report == 0)
                     Console.WriteLine($"FRAME {f} t={UnityEngine.Time.time:0.00} scene={Unity360.Engine.Scenes.Active?.Name} objects={Objects.LiveCount} exceptions={Exceptions.Count} missing={Icall.MissingCount}");
+                    if (f % 300 == 0 && Environment.GetEnvironmentVariable("U360_TRACE_ANIM") == "1")
+                    {
+                        Console.WriteLine($"ANIM f{f}: animators updated {Animators.Updated / 300.0:0.#}, curves {Animators.Sampled / 300.0:0}, writes {Animators.Written / 300.0:0} a frame");
+                        Animators.Updated = Animators.Sampled = Animators.Written = 0;
+                    }
                     if (Environment.GetEnvironmentVariable("U360_OBJECTS_AT") == f.ToString())
                         foreach (var o in Objects.Live()) Console.WriteLine($"OBJ {o.GetType().Name} {o.Name}");
             }
@@ -446,6 +453,25 @@ namespace Clover360.Player
                                 var rb = sk.RootBone != null ? Objects.Of(sk.RootBone) as NTransform : null;
                                 Console.WriteLine($"LOOK skinned {g.Name}: bounds {sk.LocalBounds.center} ext {sk.LocalBounds.extents}; renderer pos {g.Transform.Position} scale {g.Transform.LossyScale}; root {(rb == null ? "none" : rb.GameObject.Name + " pos " + rb.Position + " rot " + rb.Rotation.eulerAngles + " lossy " + rb.LossyScale)}");
                             }
+        }
+
+        // U360_DEBUG_TMPWATCH=name (PC): that TextMesh Pro object's dirty flags and inputs after Update and after the frame,
+        // logged when one changes (what makes it regenerate every frame)
+        static readonly string tmpWatch = Environment.GetEnvironmentVariable("U360_DEBUG_TMPWATCH");
+        static readonly Dictionary<string, string> tmpWatchLast = new Dictionary<string, string>();
+        static void TmpWatch(string when)
+        {
+            if (Unity360.Engine.Clock.FrameCount < 1200 || Unity360.Engine.Clock.FrameCount > 1210) return;
+            foreach (var g in Typed.GameObjects)
+            {
+                if (g.IsAsset || !g.ActiveInHierarchy || g.Name != tmpWatch || !(g.Managed is UnityEngine.GameObject go)) continue;
+                var t = go.GetComponent<TMPro.TextMeshProUGUI>();
+                if (t == null) continue;
+                var bf = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.FlattenHierarchy;
+                object F(string n) { for (var ty = t.GetType(); ty != null; ty = ty.BaseType) { var fi = ty.GetField(n, bf | System.Reflection.BindingFlags.DeclaredOnly); if (fi != null) return fi.GetValue(t); } return "?"; }
+                var comps = string.Join(",", System.Linq.Enumerable.Select(go.GetComponents<UnityEngine.Component>(), c => c.GetType().Name));
+                Console.WriteLine($"TMPWATCH f{Unity360.Engine.Clock.FrameCount} {when}: props={F("m_havePropertiesChanged")} layout={F("m_isLayoutDirty")} verts={F("m_VertsDirty")} mat={F("m_isMaterialDirty")} color={F("m_fontColor")} size={F("m_fontSize")} text='{F("m_text")}' rect={t.rectTransform.rect} lossy={t.rectTransform.lossyScale} prevLossy={F("m_previousLossyScaleY")} anim={F("m_isUsingLegacyAnimationComponent")} cr={t.canvasRenderer.GetAlpha()} v0={(t.mesh != null && t.mesh.colors32.Length > 0 ? t.mesh.colors32[0].ToString() + " " + t.mesh.colors32[t.mesh.colors32.Length - 1] : "-")} comps={comps}");
+            }
         }
 
         static void DebugGamble(int f)

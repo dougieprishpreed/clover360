@@ -479,13 +479,56 @@ Not done: the ATM scanlines (a 32 px repeat 10x down the screen, aliasing withou
 fallback); pause menu papers (no retail reference); the bet menu highlight blink (script order suspected); the slot's
 column dividers breaking per row.
 
-## Next (after rp09)
+## Tenth console run (rp10, 2026-11-22; log and shot in work/rp10, the prefab dumps in work/rp10/fx)
 
-1. Console checks of rp09: slot-play FPS (FRAMES, HOST render thread lines), memory over a long session (HEAP trimmed
-   lines, textures), no stall at the bet / pause menu, one lever pull with charms, the purse and other charms, flicker,
-   the videos, the "Start round!" prompt.
-1b. Performance, next: animators (Apply/Accumulate/Sample ~13%), TextAnimator/TMP rebuilds, the canvas walk, Scene3D
-   Gather's LocalToWorld copies; a locked 30 with present pacing; then 60.
+User report: ATM screen, pause menu and bet highlight fine now; the scoring tokens missing (Steam shot: small coin
+symbols thrown from each scoring symbol, alternating colour like the outline squares); the table polaroids sometimes
+black; performance paramount. Should textures be shrunk for 720p? Log: slot play 52-62 ms a frame (update 11-12,
+animators 6-7.5, ui 4-5.6, list 5-6.5, submit 20-23; the render thread waited 0 ms; GPU 9.6 ms).
+
+Done:
+- Particle systems (Impl/Particles.cs; there were none): main module, emission (rate, bursts), shape (sphere, hemisphere,
+  cone/volume, box, circle, edge, rectangle), size/rotation/colour/velocity/force over lifetime, texture sheet (grid and
+  sprites), billboards as one kind-5 draw a system a view (quads kept at a capacity, unused ones degenerate), mesh
+  particles as kind-0 draws, Play/Stop/Pause/Clear/IsAlive/Emit/isPlaying/particleCount/main.loop/GetMeshes. Modules
+  are parsed at the first Play (the room has 1,471 systems). Unity's culling modes: a looping system out of every view is
+  not simulated (the room's clouds, dust, charm shines: 2,200 particles -> 175, 8 of 9 systems paused). The scoring
+  tokens are SlotMachineScript's "Effect Small Coin/Slot Stars/Coins" prefabs (a 2-sprite flipbook, 8 cycles a life).
+  U360_TRACE_PARTICLES=1 logs plays and a live census every 300 frames.
+- Off-screen skinned animators (Animators.OffScreenSkinned, U360_ANIM_OFFSCREEN=0 off): an AlwaysAnimate animator whose
+  renderers are all skinned and none drawn last frame moves its states on but samples/writes nothing; one a view draws
+  this frame is posed right after Scene3D.Build (PoseNewlySeen), before the host poses the meshes. 216 reel symbols, ~20 on
+  screen: curves sampled a frame 12,900 -> 3,000.
+- host_native_lhs (build_console.py --lhs-sim, w2c2_base.h U360_LHS_SIM): f32/f64 accesses of the wasm memory lfence-stall,
+  so its profile ranks code as the console pays for it (plain host_native put animators/list at 60-70x).
+- From its profile: MathX.Mul/MulAffine (in-place, Unity's sum order) for world matrices, mvps, skin matrices; Culled from
+  the box's centre and half axes (92 multiplies, not 192); skinned culling kept per view slot (CullSlots.Frame/Center);
+  PoseOnHost asks the bones' WorldVersions before making any matrix (NSkinnedMeshRenderer.BonesMoved); NTransform.WorldRef.
+- TextMesh Pro: CrtTextEffect set text.alpha every frame and any colour change rebuilds the whole text: 7 room texts plus
+  their TextAnimators (~25 full rebuilds a frame -> ~0). Clover360.Fixes replaces CrtTextEffect.OnEnable/Update: the same
+  timers and alpha through the canvas renderers (text and TMP_SubMeshUI); the slot's LED line keeps the game's way
+  (TopTextUpdate sets its colour again each frame, overwriting the flicker). U360_CRT_ALPHA=1: the game's way for all.
+  Animated script fields holding the animated value are neither written nor told (OnDidApplyAnimationProperties).
+- Raycasts: the ray cache holds until the physics sync (autoSyncTransforms off: Physics3D.SyncMoves at the fixed step and
+  SyncTransforms), not each collider move; Camera.ViewportPointToRay kept per camera while nothing changes.
+- PC tools: U360_TRACE_ANIM=1/2 (ANIM counts, ANIMCENSUS by object/clip), U360_TRACE_SETMESH=@count / @stack:NAME,
+  U360_DEBUG_TMPWATCH=name; the CONSOLE line has animators updated/curves/writes.
+- Stalled-float model (host_native_lhs) slot frame 4.7 -> 3.8 ms; plain host_native exact under CHECK3D.
+
+Polaroids (01): the crosshair one is Mat Fogli Foto 2 (Texture_Decor_Foglio-Foto2, a dark photo of figures with a torn
+corner), OPAQUE. PS1Shader's variants (all 3,120 pixel programs disassembled): OPAQUE discards only by draw distance,
+TRANSPARENT alpha <= 0, CUTOUT alpha <= _CutoutThreshold. The torn corner's texels are (0,0,0,0): black in the original
+too. No console-only fault found; asked the user for a Steam shot of it.
+
+Not done: GPU skinning (meshX5Fskin + SkinMatrices ~8% of the lhs profile); EventSystem mouse raycasts (3%); world canvas
+walk (3%).
+
+## Next (after rp10)
+
+1. Console checks of rp10: slot-play frame time (FRAMES; CONSOLE animators line), the scoring tokens/stars/coins, the
+   board/alarm texts' flicker, charms' and room particles, no wrong symbol pose as reels scroll in.
+1b. Performance, next: GPU skinning (bones in a UBO, weights in the GPU copy), the EventSystem's mouse raycast, the world
+   canvas walk, Scene3D.Gather's LocalToWorld; a locked 30 (present every second vblank) once frames are under 33 ms.
 2. Cloverclocked, once play is in good shape (user: "All, each switchable"): speed options (double spin speed, exponential pattern speed, no 66/666
    slowdown, no pre-jackpot pauses), auto-collect interest, auto-flip memory cards, ATM "deposit what still buys max
    spins" (a pad button), auto red button, cutscene skips; experimental transition speeds 5-16 would need

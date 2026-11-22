@@ -453,6 +453,15 @@ namespace Unity360.Engine
 
         /// <summary>Bumped when a collider moves (NTransform.Invalidate), changes, or turns on or off.</summary>
         public static int Moved, Version;
+        /// <summary>
+        /// Moved as the queries see it: with autoSyncTransforms off (CloverPit's PhysicsManager), Unity moves colliders into
+        /// its physics scene at the simulation step and Physics.SyncTransforms, not at each transform write; the ray cache
+        /// then holds through a frame's Update (each running diegetic menu element casts the same aim ray while the reels'
+        /// symbols move: 4% of a slot frame in host_native_lhs, rp10).
+        /// </summary>
+        static int syncedMoved;
+        static int MovedForQueries => AutoSyncTransforms ? Moved : syncedMoved;
+        public static void SyncMoves() => syncedMoved = Moved;
         /// <summary>Bumped when rigidbodies come or go (colliders find theirs again).</summary>
         public static int BodiesVersion;
         public static void Changed() => Version++;
@@ -575,10 +584,10 @@ namespace Unity360.Engine
             if (dl < 1e-12f || float.IsNaN(dl)) return Array.Empty<RaycastHit>();
             d /= dl;
             if (float.IsNaN(maxT) || maxT < 0f) return Array.Empty<RaycastHit>();
-            if (cacheFrame != Clock.FrameCount || cacheVersion != Version || cacheMoved != Moved || cacheActive != NGameObject.ActiveVersion)
+            if (cacheFrame != Clock.FrameCount || cacheVersion != Version || cacheMoved != MovedForQueries || cacheActive != NGameObject.ActiveVersion)
             {
                 rayCache.Clear();
-                cacheFrame = Clock.FrameCount; cacheVersion = Version; cacheMoved = Moved; cacheActive = NGameObject.ActiveVersion;
+                cacheFrame = Clock.FrameCount; cacheVersion = Version; cacheMoved = MovedForQueries; cacheActive = NGameObject.ActiveVersion;
             }
             var key = new RayKey { O = o, D = d, Max = maxT, Mask = mask, Q = (int)q };
             Rays++;
@@ -745,6 +754,7 @@ namespace Unity360.Engine
 
         public static void Step(float dt)
         {
+            SyncMoves();
             if (Mode != SimulationMode.FixedUpdate || dt <= 0f) return;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             SweepOncePerFrame();
@@ -939,7 +949,7 @@ namespace Unity360.Engine
         public static void UnityEngine_Physics__set_queriesHitBackfaces(bool value) { Physics3D.QueriesHitBackfaces = value; Physics3D.Changed(); }
         public static bool UnityEngine_Physics__get_autoSyncTransforms() => Physics3D.AutoSyncTransforms;
         public static void UnityEngine_Physics__set_autoSyncTransforms(bool value) => Physics3D.AutoSyncTransforms = value;
-        public static void UnityEngine_Physics__SyncTransforms() { }
+        public static void UnityEngine_Physics__SyncTransforms() => Physics3D.SyncMoves();
         public static bool UnityEngine_Physics__get_reuseCollisionCallbacks() => Physics3D.ReuseCallbacks;
         public static void UnityEngine_Physics__set_reuseCollisionCallbacks(bool value) => Physics3D.ReuseCallbacks = value;
         public static bool UnityEngine_Physics__get_invokeCollisionCallbacks() => Physics3D.InvokeCallbacks;

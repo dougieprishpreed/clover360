@@ -215,6 +215,26 @@ namespace Unity360.Engine
         public static void L_UnityEngine_CanvasRenderer__SetAlphaTexture(CanvasRenderer self, Texture texture) { var r = CR(self); if (r != null) r.AlphaTexture = texture; }
 
         static readonly string traceSetMesh = Environment.GetEnvironmentVariable("U360_TRACE_SETMESH");
+        // U360_TRACE_SETMESH=@count (PC): canvas mesh uploads per object, and how many came from TextMesh Pro's full
+        // regeneration (GenerateTextMesh on the stack), every 300 frames
+        static readonly Dictionary<string, int[]> setMeshCounts = new Dictionary<string, int[]>();
+        static int setMeshFrame, stacksShown;
+        static void CountSetMesh(string name)
+        {
+            if (!setMeshCounts.TryGetValue(name, out var c)) setMeshCounts[name] = c = new int[2];
+            c[0]++;
+            if (new System.Diagnostics.StackTrace().ToString().Contains("GenerateTextMesh")) c[1]++;
+            if (Clock.FrameCount / 300 != setMeshFrame)
+            {
+                setMeshFrame = Clock.FrameCount / 300;
+                var l = new List<KeyValuePair<string, int[]>>(setMeshCounts);
+                l.Sort((a, b) => b.Value[0].CompareTo(a.Value[0]));
+                var sb = new System.Text.StringBuilder($"SETMESHES f{Clock.FrameCount}:");
+                for (int i = 0; i < l.Count && i < 20; i++) sb.Append($" {l[i].Key} {l[i].Value[0]}/{l[i].Value[1]};");
+                Log.Line(sb.ToString());
+                setMeshCounts.Clear();
+            }
+        }
 
         public static void L_UnityEngine_CanvasRenderer__SetMesh(CanvasRenderer self, Mesh mesh)
         {
@@ -222,7 +242,10 @@ namespace Unity360.Engine
             if (r == null) return;
             var src = MeshData.Of(mesh);
             r.Mesh = src == null ? null : src.CopyInto(r.Mesh);
-            if (traceSetMesh != null && r.Name.Contains(traceSetMesh))
+            if (traceSetMesh == "@count") CountSetMesh(r.Name);
+            else if (traceSetMesh != null && traceSetMesh.StartsWith("@stack:") && r.Name == traceSetMesh.Substring(7) && Clock.FrameCount > 1300 && stacksShown < 3)
+            { stacksShown++; Log.Line($"SETMESH stack {r.Name} f{Clock.FrameCount}: {new System.Diagnostics.StackTrace()}"); }
+            else if (traceSetMesh != null && r.Name.Contains(traceSetMesh))
                 Log.Line($"SETMESH {r.Name}: src verts {src?.Vertices.Length} uv0 {(src?.Uv[0] == null ? "null" : src.Uv[0].Length + " first " + src.Uv[0][0] + " third " + (src.Uv[0].Length > 2 ? src.Uv[0][2].ToString() : ""))}; copy uv0 {(r.Mesh?.Uv[0] == null ? "null" : r.Mesh.Uv[0][0].ToString())} frame {Clock.FrameCount}");
             if (r.Mesh != null && r.Mesh.Vertices.Length > 0)
             {

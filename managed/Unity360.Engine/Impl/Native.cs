@@ -157,7 +157,8 @@ namespace Unity360.Engine
                 if (!worldValid)
                 {
                     var local = MathX.TRS(LocalPosition, LocalRotation, LocalScale);
-                    world = Parent == null ? local : Parent.LocalToWorld * local;
+                    if (Parent == null) world = local;
+                    else MathX.MulAffine(in Parent.WorldRef, in local, out world);
                     worldValid = true;
                 }
                 return world;
@@ -170,6 +171,16 @@ namespace Unity360.Engine
         // same bits as before.
         Matrix4x4 inverse;
         int inverseVersion = -1;
+
+        /// <summary>The world matrix in place (LocalToWorld without the copy of its 16 floats).</summary>
+        public ref readonly Matrix4x4 WorldRef
+        {
+            get
+            {
+                if (!worldValid) { var _ = LocalToWorld; }
+                return ref world;
+            }
+        }
 
         public Matrix4x4 WorldToLocal
         {
@@ -333,6 +344,60 @@ namespace Unity360.Engine
     /// <summary>Unity math that the player implements natively.</summary>
     public static class MathX
     {
+        /// <summary>
+        /// a x b as Unity's Matrix4x4 operator computes it (each sum in its order), its operands read in place and the
+        /// result written once: the operator's copies of both 64-byte structs and of its result were each float a
+        /// load-hit-store on the console (Matrix4x4.op_Multiply, 11% of a slot frame in host_native_lhs, rp10).
+        /// </summary>
+        public static void Mul(in Matrix4x4 a, in Matrix4x4 b, out Matrix4x4 r)
+        {
+            float a00 = a.m00, a01 = a.m01, a02 = a.m02, a03 = a.m03, a10 = a.m10, a11 = a.m11, a12 = a.m12, a13 = a.m13;
+            float a20 = a.m20, a21 = a.m21, a22 = a.m22, a23 = a.m23, a30 = a.m30, a31 = a.m31, a32 = a.m32, a33 = a.m33;
+            float b00 = b.m00, b01 = b.m01, b02 = b.m02, b03 = b.m03, b10 = b.m10, b11 = b.m11, b12 = b.m12, b13 = b.m13;
+            float b20 = b.m20, b21 = b.m21, b22 = b.m22, b23 = b.m23, b30 = b.m30, b31 = b.m31, b32 = b.m32, b33 = b.m33;
+            r.m00 = a00 * b00 + a01 * b10 + a02 * b20 + a03 * b30;
+            r.m01 = a00 * b01 + a01 * b11 + a02 * b21 + a03 * b31;
+            r.m02 = a00 * b02 + a01 * b12 + a02 * b22 + a03 * b32;
+            r.m03 = a00 * b03 + a01 * b13 + a02 * b23 + a03 * b33;
+            r.m10 = a10 * b00 + a11 * b10 + a12 * b20 + a13 * b30;
+            r.m11 = a10 * b01 + a11 * b11 + a12 * b21 + a13 * b31;
+            r.m12 = a10 * b02 + a11 * b12 + a12 * b22 + a13 * b32;
+            r.m13 = a10 * b03 + a11 * b13 + a12 * b23 + a13 * b33;
+            r.m20 = a20 * b00 + a21 * b10 + a22 * b20 + a23 * b30;
+            r.m21 = a20 * b01 + a21 * b11 + a22 * b21 + a23 * b31;
+            r.m22 = a20 * b02 + a21 * b12 + a22 * b22 + a23 * b32;
+            r.m23 = a20 * b03 + a21 * b13 + a22 * b23 + a23 * b33;
+            r.m30 = a30 * b00 + a31 * b10 + a32 * b20 + a33 * b30;
+            r.m31 = a30 * b01 + a31 * b11 + a32 * b21 + a33 * b31;
+            r.m32 = a30 * b02 + a31 * b12 + a32 * b22 + a33 * b32;
+            r.m33 = a30 * b03 + a31 * b13 + a32 * b23 + a33 * b33;
+        }
+
+        /// <summary>
+        /// a x b for two affine matrices (bottom rows 0 0 0 1: transforms' TRS chains): the terms of the bottom rows
+        /// left out (each a zero added, or a times one), the same values as Mul's.
+        /// </summary>
+        public static void MulAffine(in Matrix4x4 a, in Matrix4x4 b, out Matrix4x4 r)
+        {
+            float a00 = a.m00, a01 = a.m01, a02 = a.m02, a03 = a.m03, a10 = a.m10, a11 = a.m11, a12 = a.m12, a13 = a.m13;
+            float a20 = a.m20, a21 = a.m21, a22 = a.m22, a23 = a.m23;
+            float b00 = b.m00, b01 = b.m01, b02 = b.m02, b03 = b.m03, b10 = b.m10, b11 = b.m11, b12 = b.m12, b13 = b.m13;
+            float b20 = b.m20, b21 = b.m21, b22 = b.m22, b23 = b.m23;
+            r.m00 = a00 * b00 + a01 * b10 + a02 * b20;
+            r.m01 = a00 * b01 + a01 * b11 + a02 * b21;
+            r.m02 = a00 * b02 + a01 * b12 + a02 * b22;
+            r.m03 = a00 * b03 + a01 * b13 + a02 * b23 + a03;
+            r.m10 = a10 * b00 + a11 * b10 + a12 * b20;
+            r.m11 = a10 * b01 + a11 * b11 + a12 * b21;
+            r.m12 = a10 * b02 + a11 * b12 + a12 * b22;
+            r.m13 = a10 * b03 + a11 * b13 + a12 * b23 + a13;
+            r.m20 = a20 * b00 + a21 * b10 + a22 * b20;
+            r.m21 = a20 * b01 + a21 * b11 + a22 * b21;
+            r.m22 = a20 * b02 + a21 * b12 + a22 * b22;
+            r.m23 = a20 * b03 + a21 * b13 + a22 * b23 + a23;
+            r.m30 = 0f; r.m31 = 0f; r.m32 = 0f; r.m33 = 1f;
+        }
+
         public static Matrix4x4 TRS(Vector3 p, Quaternion q, Vector3 s)
         {
             float x = q.x * 2f, y = q.y * 2f, z = q.z * 2f;

@@ -99,7 +99,9 @@ namespace Unity360.Engine
             for (int i = 0; i < nb; i++)
             {
                 var bt = i < Bones.Length ? Objects.Of(Bones[i]) as NTransform : null;
-                var k = bt == null ? Matrix4x4.identity : toLocal * bt.LocalToWorld * md.BindPoses[i];
+                Matrix4x4 k;
+                if (bt == null) k = Matrix4x4.identity;
+                else { MathX.MulAffine(in toLocal, in bt.WorldRef, out var tw); MathX.Mul(in tw, in md.BindPoses[i], out k); }
                 int o = i * 12;
                 m[o] = k.m00; m[o + 1] = k.m01; m[o + 2] = k.m02; m[o + 3] = k.m03;
                 m[o + 4] = k.m10; m[o + 5] = k.m11; m[o + 6] = k.m12; m[o + 7] = k.m13;
@@ -114,6 +116,27 @@ namespace Unity360.Engine
         /// frame's pose was made, and a hovered skinned object (the ringing phone) stopped moving on the console (rp07).
         /// </summary>
         public MeshData PosedSlot => hostSlot ??= new MeshData();
+
+        // the bones' and its own world matrices' change counters at the last pose (BonesMoved)
+        int[] boneVers = Array.Empty<int>();
+        int selfVer = -1;
+
+        /// <summary>Whether a bone's or its own world matrix was let go since the last call (no bone moved: the pose
+        /// stands; a host poses again only then). Ints only: the reels' idle symbols' bone matrices were made and compared
+        /// float by float every frame.</summary>
+        public bool BonesMoved()
+        {
+            bool moved = false;
+            if (boneVers.Length != Bones.Length) { boneVers = new int[Bones.Length]; moved = true; }
+            var own = GameObject.Transform;
+            if (own.WorldVersion != selfVer) { selfVer = own.WorldVersion; moved = true; }
+            for (int i = 0; i < Bones.Length; i++)
+            {
+                int v = Objects.Of(Bones[i]) is NTransform bt ? bt.WorldVersion : -1;
+                if (boneVers[i] != v) { boneVers[i] = v; moved = true; }
+            }
+            return moved;
+        }
         MeshData hostSlot;
 
         public MeshData Posed()
@@ -269,7 +292,7 @@ namespace Unity360.Engine
     /// the meshes, skinned meshes, sprites and world-space canvas meshes it sees, opaque first
     /// (front to back is not needed: depth test), then transparent back to front.
     /// </summary>
-    public static class Scene3D
+    public static partial class Scene3D
     {
         public sealed class Draw
         {
@@ -430,6 +453,8 @@ namespace Unity360.Engine
             public readonly MeshData[] Md = new MeshData[8];
             public readonly bool[] Culled = new bool[8];
             public readonly Matrix4x4[] Mvp = new Matrix4x4[8];
+            public readonly Vector3[] Center = new Vector3[8];
+            public readonly NTransform[] Frame = new NTransform[8];
         }
         // each view slot's camera transform: a stamp that changes when its view-projection does
         static readonly Matrix4x4[] slotVp = new Matrix4x4[8];
@@ -549,6 +574,13 @@ namespace Unity360.Engine
             }
             foreach (var r in activeSkinned.Of(skinned)) if (!r.Destroyed && r.Enabled) liveMeshes.Add(r);
             foreach (var r in activeLines.Of(lines)) if (!r.Destroyed && r.Enabled && r.Positions.Length >= 2) liveMeshes.Add(r);
+            // the playing particle systems' renderers (Particles.Live: few, not the room's every system)
+            foreach (var ps in Particles.Live)
+                if (ps.Count > 0 && !ps.Destroyed && ps.GameObject != null && ps.GameObject.ActiveInHierarchy)
+                {
+                    var pr = ps.Renderer;
+                    if (pr != null && !pr.Destroyed && pr.Enabled) liveMeshes.Add(pr);
+                }
             liveSprites.Clear();
             foreach (var r in activeSprites.Of(Typed.SpriteRenderers)) if (!r.Destroyed && r.Enabled && r.Sprite != null) liveSprites.Add(r);
             screenCanvases.Clear();
@@ -586,6 +618,7 @@ namespace Unity360.Engine
                 SplitOverUi(v);
                 views.Add(v);
             }
+            if (EveryFrame) Animators.PoseNewlySeen();
             return views;
         }
 
@@ -639,6 +672,7 @@ namespace Unity360.Engine
         {
             if (debugHide != null && Array.IndexOf(debugHide, r.GameObject.Name) >= 0) return;
             if (r is NLineRenderer line) { GatherLine(v, line); return; }
+            if (r is NParticleSystemRenderer pr) { GatherParticles(v, pr); return; }
             MeshData md;
             int kind = 0;
             NSkinnedMeshRenderer skin = null;
@@ -673,7 +707,7 @@ namespace Unity360.Engine
                 if (cs == null) r.CullCache = cs = new CullSlots();
                 if (cs.WorldVer[slot] != tr0.WorldVersion || cs.VpStamp[slot] != vpStamp[slot] || !ReferenceEquals(cs.Md[slot], md) || cs.MdVer[slot] != md.Version)
                 {
-                    cs.Mvp[slot] = v.VP * world;
+                    MathX.Mul(in v.VP, in world, out cs.Mvp[slot]);
                     cs.Culled[slot] = Culled(v.VP, world, md.Bounds);
                     cs.WorldVer[slot] = tr0.WorldVersion; cs.VpStamp[slot] = vpStamp[slot]; cs.Md[slot] = md; cs.MdVer[slot] = md.Version;
                 }
@@ -688,9 +722,20 @@ namespace Unity360.Engine
             if (kind == 0 && md.Bounds.extents != Vector3.zero) { centered = true; center = world.MultiplyPoint3x4(md.Bounds.center); }
             if (kind == 3 && r is NSkinnedMeshRenderer skr && skr.LocalBounds.extents != Vector3.zero)
             {
-                var frame = skr.RootBone != null && Objects.Of(skr.RootBone) is NTransform rb ? rb.LocalToWorld : world;
-                if (Culled(v.VP, frame, skr.LocalBounds)) { CulledDraws++; return; }
-                centered = true; center = frame.MultiplyPoint3x4(skr.LocalBounds.center);
+                var ft = skr.RootBone != null && Objects.Of(skr.RootBone) is NTransform rb ? rb : tr0;
+                // kept per view slot while the frame's world matrix and the camera stay (the reels' symbols at rest)
+                int slot = views.Count & 7;
+                var cs = r.CullCache as CullSlots;
+                if (cs == null) r.CullCache = cs = new CullSlots();
+                if (cs.WorldVer[slot] != ft.WorldVersion || cs.VpStamp[slot] != vpStamp[slot] || cs.Md[slot] != null || cs.MdVer[slot] != -2 || !ReferenceEquals(cs.Frame[slot], ft))
+                {
+                    ref readonly var frame = ref ft.WorldRef;
+                    cs.Culled[slot] = Culled(v.VP, frame, skr.LocalBounds);
+                    cs.Center[slot] = frame.MultiplyPoint3x4(skr.LocalBounds.center);
+                    cs.WorldVer[slot] = ft.WorldVersion; cs.VpStamp[slot] = vpStamp[slot]; cs.Md[slot] = null; cs.MdVer[slot] = -2; cs.Frame[slot] = ft;
+                }
+                if (cs.Culled[slot]) { CulledDraws++; return; }
+                centered = true; center = cs.Center[slot];
             }
             r.VisibleFrame = Clock.FrameCount;
             // Unity draws a renderer's materials beyond its submeshes on its last submesh (Quick Outline adds its mask and fill
@@ -1147,20 +1192,44 @@ namespace Unity360.Engine
         /// Whether a box (local bounds under a world matrix) lies wholly outside one of the camera's
         /// frustum planes: its 8 corners in clip space, all beyond the same side.
         /// </summary>
+        /// <summary>
+        /// Whether the box (in world's space) is wholly outside one of the view's clip planes. Its centre and half axes
+        /// go to clip space once each and the corners are their sums: the view-projection times world product and eight
+        /// corners through it (192 multiplies, each operand a load-hit-store on the console) were 4.5% of a slot frame
+        /// (host_native_lhs, rp10).
+        /// </summary>
         static bool Culled(in Matrix4x4 vp, in Matrix4x4 world, Bounds b)
         {
             var e = b.extents;
             if (e.x == 0f && e.y == 0f && e.z == 0f) return false;   // bounds not known
-            var m = vp * world;
-            int outL = 0, outR = 0, outB = 0, outT = 0, outN = 0, outF = 0;
             var c = b.center;
+            float w00 = world.m00, w01 = world.m01, w02 = world.m02, w03 = world.m03, w10 = world.m10, w11 = world.m11, w12 = world.m12, w13 = world.m13;
+            float w20 = world.m20, w21 = world.m21, w22 = world.m22, w23 = world.m23, w30 = world.m30, w31 = world.m31, w32 = world.m32, w33 = world.m33;
+            // world space: the centre (w 1) and the three half axes (w 0)
+            float px = w00 * c.x + w01 * c.y + w02 * c.z + w03, py = w10 * c.x + w11 * c.y + w12 * c.z + w13;
+            float pz = w20 * c.x + w21 * c.y + w22 * c.z + w23, pw = w30 * c.x + w31 * c.y + w32 * c.z + w33;
+            float ax = w00 * e.x, ay = w10 * e.x, az = w20 * e.x, aw = w30 * e.x;
+            float bx = w01 * e.y, by = w11 * e.y, bz = w21 * e.y, bw = w31 * e.y;
+            float qx = w02 * e.z, qy = w12 * e.z, qz = w22 * e.z, qw = w32 * e.z;
+            float v00 = vp.m00, v01 = vp.m01, v02 = vp.m02, v03 = vp.m03, v10 = vp.m10, v11 = vp.m11, v12 = vp.m12, v13 = vp.m13;
+            float v20 = vp.m20, v21 = vp.m21, v22 = vp.m22, v23 = vp.m23, v30 = vp.m30, v31 = vp.m31, v32 = vp.m32, v33 = vp.m33;
+            // clip space
+            float c0 = v00 * px + v01 * py + v02 * pz + v03 * pw, c1 = v10 * px + v11 * py + v12 * pz + v13 * pw;
+            float c2 = v20 * px + v21 * py + v22 * pz + v23 * pw, c3 = v30 * px + v31 * py + v32 * pz + v33 * pw;
+            float a0 = v00 * ax + v01 * ay + v02 * az + v03 * aw, a1 = v10 * ax + v11 * ay + v12 * az + v13 * aw;
+            float a2 = v20 * ax + v21 * ay + v22 * az + v23 * aw, a3 = v30 * ax + v31 * ay + v32 * az + v33 * aw;
+            float b0 = v00 * bx + v01 * by + v02 * bz + v03 * bw, b1 = v10 * bx + v11 * by + v12 * bz + v13 * bw;
+            float b2 = v20 * bx + v21 * by + v22 * bz + v23 * bw, b3 = v30 * bx + v31 * by + v32 * bz + v33 * bw;
+            float d0 = v00 * qx + v01 * qy + v02 * qz + v03 * qw, d1 = v10 * qx + v11 * qy + v12 * qz + v13 * qw;
+            float d2 = v20 * qx + v21 * qy + v22 * qz + v23 * qw, d3 = v30 * qx + v31 * qy + v32 * qz + v33 * qw;
+            int outL = 0, outR = 0, outB = 0, outT = 0, outN = 0, outF = 0;
             for (int i = 0; i < 8; i++)
             {
-                float x = c.x + ((i & 1) != 0 ? e.x : -e.x), y = c.y + ((i & 2) != 0 ? e.y : -e.y), z = c.z + ((i & 4) != 0 ? e.z : -e.z);
-                float cx = m.m00 * x + m.m01 * y + m.m02 * z + m.m03;
-                float cy = m.m10 * x + m.m11 * y + m.m12 * z + m.m13;
-                float cz = m.m20 * x + m.m21 * y + m.m22 * z + m.m23;
-                float cw = m.m30 * x + m.m31 * y + m.m32 * z + m.m33;
+                float sa = (i & 1) != 0 ? 1f : -1f, sb = (i & 2) != 0 ? 1f : -1f, sd = (i & 4) != 0 ? 1f : -1f;
+                float cx = c0 + sa * a0 + sb * b0 + sd * d0;
+                float cy = c1 + sa * a1 + sb * b1 + sd * d1;
+                float cz = c2 + sa * a2 + sb * b2 + sd * d2;
+                float cw = c3 + sa * a3 + sb * b3 + sd * d3;
                 if (cx < -cw) outL++;
                 if (cx > cw) outR++;
                 if (cy < -cw) outB++;

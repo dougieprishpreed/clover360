@@ -280,5 +280,60 @@ namespace Clover360.Fixes
                 Panik.CameraGame.Shake(1f);
             }
         }
+
+        // ---- CrtTextEffect: the CRT flicker through the canvas renderers' alpha ----
+
+        sealed class CrtState
+        {
+            public float Wave, Flicker;
+            public UnityEngine.CanvasRenderer[] Subs = Array.Empty<UnityEngine.CanvasRenderer>();
+            public int SubsChildren = -1;
+        }
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<CrtTextEffect, CrtState> crt =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<CrtTextEffect, CrtState>();
+
+        static readonly bool crtTextAlpha = Environment.GetEnvironmentVariable("U360_CRT_ALPHA") == "1";
+
+        /// <summary>CrtTextEffect.OnEnable: the game's two timers start from the clock it reads (kept here).</summary>
+        [Replaces("CrtTextEffect", "OnEnable")]
+        public static void CrtTextEffect_OnEnable(CrtTextEffect self)
+        {
+            var st = crt.GetValue(self, _ => new CrtState());
+            st.Wave = st.Flicker = self.pausable ? Panik.Tick.PassedTimePausable : Panik.Tick.PassedTime;
+        }
+
+        /// <summary>
+        /// CrtTextEffect.Update: the game's wave and flicker alpha (the same timers and formula), shown through the text's
+        /// canvas renderer and its sprite sub-meshes' (the same factor on every vertex) with the text's own alpha held at 1.
+        /// The game set TextMeshPro's alpha every frame, and a colour change makes TextMesh Pro build the text's whole mesh
+        /// again: the room's board, LED and alarm texts were 7 full text builds a frame (rp10).
+        /// </summary>
+        [Replaces("CrtTextEffect", "Update")]
+        public static void CrtTextEffect_Update(CrtTextEffect self)
+        {
+            if (!Panik.Tick.IsGameRunning && self.pausable) return;
+            var st = crt.GetValue(self, _ => new CrtState());
+            st.Wave += 360f * Panik.Tick.Time;
+            st.Flicker += Panik.Tick.Time;
+            bool off = Panik.Util.AngleSin(UnityEngine.Mathf.Repeat(st.Flicker * 180f, 360f)) > 0.975f;
+            float alpha = 0.9f + Panik.Util.AngleSin(UnityEngine.Mathf.Repeat(st.Wave, 360f)) * 0.1f;
+            if (off) alpha = 0f;
+            var text = self.text;
+            if (text == null) return;
+            // the game's way for the slot's LED line, whose colour SlotMachineScript.TopTextUpdate sets again every frame
+            // (after this, it overwrote the flicker's alpha: the line showed no flicker), and with U360_CRT_ALPHA=1
+            if (crtTextAlpha || (SlotMachineScript.instance != null && ReferenceEquals(text, SlotMachineScript.instance.ledTextTop))) { text.alpha = alpha; return; }
+            if (text.alpha != 1f) text.alpha = 1f;   // (once; again only after another script set its colour)
+            text.canvasRenderer.SetAlpha(alpha);
+            var tr = text.transform;
+            if (st.SubsChildren != tr.childCount)
+            {
+                st.SubsChildren = tr.childCount;
+                var subs = text.GetComponentsInChildren<TMPro.TMP_SubMeshUI>(true);
+                st.Subs = new UnityEngine.CanvasRenderer[subs.Length];
+                for (int i = 0; i < subs.Length; i++) st.Subs[i] = subs[i].canvasRenderer;
+            }
+            for (int i = 0; i < st.Subs.Length; i++) if (st.Subs[i] != null) st.Subs[i].SetAlpha(alpha);
+        }
     }
 }

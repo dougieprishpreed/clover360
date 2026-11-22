@@ -33,6 +33,9 @@ namespace Unity360.Engine
         float denseBegin, denseRate; int denseFrames; float[] dense = new float[0];
         float[] constants = new float[0];
         public int CurveCount => streamedCount + denseCount + constCount;
+        /// <summary>Its curves are all constants (a pose held, not moved).</summary>
+        public bool Still => streamedCount == 0 && denseCount == 0;
+        internal string Kinds => $"streamed {streamedCount} dense {denseCount} const {constCount}";
 
         public struct Binding
         {
@@ -709,6 +712,27 @@ namespace Unity360.Engine
         int cullRenderersAt = -1, cullCreatedAt = -1;
 
         /// <summary>One of the renderers under it was drawn last frame (or it has none, so it never culls).</summary>
+        /// <summary>Its renderers are all skinned meshes (posed from its bones when drawn: Animators.OffScreenSkinned).</summary>
+        internal bool OnlySkinned()
+        {
+            SeenLastFrame();   // the renderer list kept up to date
+            if (cullRenderers.Count == 0) return false;
+            foreach (var r in cullRenderers) if (!(r is NSkinnedMeshRenderer)) return false;
+            return true;
+        }
+
+        /// <summary>One of its renderers was drawn this frame (Scene3D.Build just ran).</summary>
+        internal bool SeenThisFrame()
+        {
+            if (cullRenderers == null) return false;
+            int f = Clock.FrameCount;
+            foreach (var r in cullRenderers) if (!r.Destroyed && r.VisibleFrame == f) return true;
+            return false;
+        }
+
+        /// <summary>Animators.PoseNewlySeen: the pose its step left out, written now.</summary>
+        internal void PoseNow() { if (Initialized) Apply(); }
+
         internal bool SeenLastFrame()
         {
             if (cullRenderers == null || cullRenderersAt != NTransform.HierarchyVersion || cullCreatedAt != NRenderer.Created)
@@ -1113,6 +1137,15 @@ namespace Unity360.Engine
 
         int updateDepth;
 
+        /// <summary>U360_TRACE_ANIM=2: what an animator plays now (its object, layer 0's state's clip and its curves' kinds).</summary>
+        internal string CensusKey()
+        {
+            if (!Initialized || Layers.Length == 0 || Layers[0].Current == null) return GameObject?.Name + " | -";
+            var st = StateAt(0, Layers[0].Current.State);
+            var clip = st != null ? ClipAt(0, st) : null;
+            return $"{GameObject?.Name} | {clip?.Name ?? "-"} | {(clip == null ? "-" : clip.Kinds)} | layers {Layers.Length} next {(Layers[0].Next != null)}";
+        }
+
         public void Update(float dt)
         {
             if (!Initialized) { Rebind(false); if (!Initialized) return; }
@@ -1336,6 +1369,29 @@ namespace Unity360.Engine
             public Action<float> Set;
             public Action<UObject> SetObj;
             public NBehaviour Notify;   // gets OnDidApplyAnimationProperties after a write
+            /// <summary>A script field's value now (Same: an unchanged value is neither written nor told).</summary>
+            public Func<float> Get;
+            public Func<UObject> GetObj;
+        }
+
+        /// <summary>
+        /// A script target that holds the animated value already. Unity writes and tells the script each frame; TextMesh
+        /// Pro then makes its whole text mesh again (OnDidApplyAnimationProperties: the room's board, LED and alarm texts,
+        /// 15 regenerations a frame, the biggest part of the canvas rebuilds' 12% of a slot frame, rp10). The same value
+        /// makes the same mesh, so nothing is written or told.
+        /// </summary>
+        static bool Same(Target tg)
+        {
+            if (tg.Notify == null) return false;
+            if (tg.SetObj != null) return tg.GetObj != null && ReferenceEquals(tg.GetObj(), tg.Obj);
+            if (tg.Get == null) return false;
+            float now = tg.Get(), v = tg.Value[0];
+            if (tg.Field != null)
+            {
+                var ft = tg.Field.FieldType;
+                return ft == typeof(float) ? now == v : ft == typeof(int) ? (int)now == (int)Math.Round(v) : (now > 0.5f) == (v > 0.5f);
+            }
+            return now == v;
         }
 
         static readonly string[] subNames = { "x", "y", "z", "w" }, colorNames = { "r", "g", "b", "a" };
@@ -1353,12 +1409,14 @@ namespace Unity360.Engine
                     {
                         tg.DefaultObj = f.GetValue(obj) as UObject;
                         tg.SetObj = o => { if (o == null || ft.IsInstanceOfType(o)) f.SetValue(obj, o); };
+                        tg.GetObj = () => f.GetValue(obj) as UObject;
                         return true;
                     }
                     if (ft == typeof(float) || ft == typeof(int) || ft == typeof(bool))
                     {
                         tg.Field = f;
                         tg.Default[0] = Convert.ToSingle(f.GetValue(obj));
+                        tg.Get = () => Convert.ToSingle(f.GetValue(obj));
                         return true;
                     }
                 }
@@ -1370,6 +1428,7 @@ namespace Unity360.Engine
                     int idx = k;
                     tg.Default[0] = Component(f.GetValue(obj), idx);
                     tg.Set = v => f.SetValue(obj, WithComponent(f.GetValue(obj), idx, v));
+                    tg.Get = () => Component(f.GetValue(obj), idx);
                     return true;
                 }
             }
@@ -1630,6 +1689,7 @@ namespace Unity360.Engine
                     for (int k = 0; k < b.CurveCount; k++)
                     {
                         float v = clip.Sample(b.FirstCurve + k, t);
+                        Animators.Sampled++;
                         tg.Value[k] = tg.Written ? tg.Value[k] + (v - tg.Value[k]) * weight : v;
                     }
                 }
@@ -1668,7 +1728,9 @@ namespace Unity360.Engine
                         Array.Copy(tg.Default, tg.Value, 4);
                         tg.Obj = tg.DefaultObj;
                     }
+                    if (Same(tg)) continue;
                     applyDepth++;
+                    Animators.Written++;
                     try { Write(tg); } finally { applyDepth--; }
                     if (tg.Notify != null && !notify.Contains(tg.Notify)) notify.Add(tg.Notify);
                 }
@@ -1916,8 +1978,52 @@ namespace Unity360.Engine
 
         /// <summary>Animators culled (not updated or not written) since the hosts last read it.</summary>
         public static int CulledLast;
+        /// <summary>Counted since the last reset (the console's CONSOLE line): animators updated, curves sampled, targets written.</summary>
+        public static int Updated, Sampled, Written;
+
+        static readonly bool traceCensus = Environment.GetEnvironmentVariable("U360_TRACE_ANIM") == "2";
+
+        /// <summary>
+        /// An AlwaysAnimate animator whose renderers are all skinned meshes, none drawn last frame, moves its states on but
+        /// samples and writes nothing (as CullUpdateTransforms does); if a view draws one of them this frame, its pose is
+        /// written right after the views are built (PoseNewlySeen), before the host poses the meshes from the bones. The
+        /// slot's 216 reel symbols (20 on screen) sampled 12,900 curves and wrote 3,870 bones a frame: 7 ms of the console's
+        /// slot frame (rp10). U360_ANIM_OFFSCREEN=0: every animator written, as before.
+        /// </summary>
+        public static bool OffScreenSkinned = Environment.GetEnvironmentVariable("U360_ANIM_OFFSCREEN") != "0";
+        static readonly List<NAnimator> skippedPoses = new List<NAnimator>();
+
+        /// <summary>After Scene3D.Build: the skipped animators a view drew after all, posed now.</summary>
+        public static void PoseNewlySeen()
+        {
+            for (int i = 0; i < skippedPoses.Count; i++)
+            {
+                var a = skippedPoses[i];
+                if (!a.Destroyed && a.GameObject != null && a.GameObject.ActiveInHierarchy && a.SeenThisFrame()) { a.PoseNow(); PosedLate++; }
+            }
+            skippedPoses.Clear();
+        }
+        public static int PosedLate;
+        static Dictionary<string, int> census;
 
         public static void Step()
+        {
+            census = traceCensus && Clock.FrameCount % 600 == 300 ? new Dictionary<string, int>() : null;
+            skippedPoses.Clear();
+            try { StepAll(); }
+            finally
+            {
+                if (census != null)
+                {
+                    var keys = new List<KeyValuePair<string, int>>(census);
+                    keys.Sort((x, y) => y.Value.CompareTo(x.Value));
+                    foreach (var kv in keys) Log.Line($"ANIMCENSUS f{Clock.FrameCount} x{kv.Value}: {kv.Key}");
+                    census = null;
+                }
+            }
+        }
+
+        static void StepAll()
         {
             all.RemoveAll(a => { if (a.Destroyed) { set.Remove(a); return true; } return false; });
             int count = all.Count;
@@ -1938,7 +2044,15 @@ namespace Unity360.Engine
                     a.SkipWrite = true;
                     CulledLast++;
                 }
+                else if (OffScreenSkinned && Scene3D.EveryFrame && a.OnlySkinned() && !a.SeenLastFrame())
+                {
+                    a.SkipWrite = true;
+                    skippedPoses.Add(a);
+                    CulledLast++;
+                }
                 a.Update(dt);
+                Updated++;
+                if (census != null) { string k = a.CensusKey(); census[k] = census.TryGetValue(k, out int cn) ? cn + 1 : 1; }
                 if (!a.Destroyed) a.ReadAheadNext();
             }
             System.Buffers.ArrayPool<NAnimator>.Shared.Return(batch, true);

@@ -506,11 +506,11 @@ namespace Clover360.Player
                 Array.Clear(PlayerLoop.PhaseMs);
                 Array.Clear(PlayerLoop.PhaseBytes);
                 if (n % 600 == 0)
-                    Console.WriteLine($"CONSOLE frame {n} scene={Unity360.Engine.Scenes.Active?.Name} heap {GC.GetTotalMemory(false) >> 20} MB exceptions {Exceptions.Count}; animators culled {Animators.CulledLast / 600.0:0.#} a frame; "
+                    Console.WriteLine($"CONSOLE frame {n} scene={Unity360.Engine.Scenes.Active?.Name} heap {GC.GetTotalMemory(false) >> 20} MB exceptions {Exceptions.Count}; animators culled {Animators.CulledLast / 600.0:0.#} a frame (updated {Animators.Updated / 600.0:0.#}, curves {Animators.Sampled / 600.0:0}, writes {Animators.Written / 600.0:0}); "
                         + $"GCs {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (gen0/1/2), paused {(long)GC.GetTotalPauseDuration().TotalMilliseconds} ms in all; "
                         + $"converted files {ChobFile.LoadedFiles} ({ChobFile.LoadedBytes >> 20} MB, objects read {ChobFile.ObjectReads} ({ChobFile.ObjectBytes >> 20} MB) in {ChobFile.BlockReads} block reads)"
                         + $", trees dropped {ChobObject.TreesDropped}, parsed again {ChobObject.TreesReparsed}");
-                if (n % 600 == 0) Animators.CulledLast = 0;
+                if (n % 600 == 0) Animators.CulledLast = Animators.Updated = Animators.Sampled = Animators.Written = 0;
             }
             return 0;
         }

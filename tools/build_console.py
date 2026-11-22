@@ -39,8 +39,11 @@ def run(cmd, **kw):
 def stage_native(a):
     if not os.path.exists(os.path.join(CDIR, "player.h")):
         sys.exit("no translated player: run tools/build_managed.py --stage wasm,c")
+    # --lhs-sim: host_native_lhs, its float loads and stores of the wasm memory stalled as the console's (w2c2_base.h
+    # U360_LHS_SIM): a profile that ranks code as the console pays for it (objects of its own)
+    lhs = getattr(a, "lhs_sim", False)
     build = os.path.join(OUT, "native")
-    objdir = os.path.join(build, "obj")
+    objdir = os.path.join(build, "obj_lhs" if lhs else "obj")
     os.makedirs(objdir, exist_ok=True)
     rt = os.path.join(SPIRE, "runtime")
     plat = "srt_plat_win32.c" if os.name == "nt" else "srt_plat_posix.c"
@@ -55,7 +58,7 @@ def stage_native(a):
     cc = a.cc or next((c for c in ("clang", "gcc", "cc") if shutil.which(c)), None)
     if not cc:
         sys.exit("no C compiler (clang or gcc)")
-    exe = os.path.join(build, "host_native" + (".exe" if os.name == "nt" else ""))
+    exe = os.path.join(build, ("host_native_lhs" if lhs else "host_native") + (".exe" if os.name == "nt" else ""))
 
     # The console's own headers (u360_host.h's records, u360_draw3d.inc) are part of every source's input: an
     # object older than one of them is rebuilt too (a stale host_native.o read the draw list with an old stride).
@@ -67,6 +70,7 @@ def stage_native(a):
                                                            os.path.getmtime(__file__) if src.endswith("srt_plat_win32.c") else 0):
             return obj
         cmd = [cc, "-c", "-O" + a.opt, "-w", "-DW2C2_HOST_MEMORY", "-DU360_HOST_NATIVE", "-D_CRT_SECURE_NO_WARNINGS", "-fno-strict-aliasing"] + \
+              (["-DU360_LHS_SIM"] if lhs else []) + \
               ["-I" + i for i in incs] + ["-o", obj, src]
         if os.path.basename(src) == "srt_plat_win32.c":
             # host_native.c counts the runtime's file calls as the console's main.cpp does (its --wrap there)
@@ -111,6 +115,7 @@ def main():
     ap.add_argument("--stage", default="native")
     ap.add_argument("--opt", default="1")
     ap.add_argument("--jobs", type=int, default=2)
+    ap.add_argument("--lhs-sim", action="store_true", help="native stage: host_native_lhs, float accesses stalled as the console's")
     ap.add_argument("--cc")
     ap.add_argument("--test64", action="store_true",
                     help="xsdk stage: the 64-bit test build (clover360_test.xex: its own log, Test64 logging every "
