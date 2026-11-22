@@ -296,7 +296,7 @@ namespace Clover360.Player
             cullSign = d.Kind == 4 && d.Pass == 0 ? CullFrontSign : 0;
             if ((d.Kind == 0 || d.Kind == 3) && d.Pass == 0 && d.Mat != null && d.Mat.Keywords.Contains("BFC") && d.Mat.Floats.TryGetValue(culId, out var cul))
                 cullSign = cul >= 1.5f ? -CullFrontSign : cul >= 0.5f ? CullFrontSign : 0;   // the material's Cull [_Cul] (2 back)
-            blendDepth = blend && d.Kind != 1 && d.Kind != 2 && d.Mat != null && d.Mat.Floats.TryGetValue(zWriteId, out var zw) && zw >= 0.5f;
+            blendDepth = blend && d.Kind != 1 && d.Kind != 2 && ConsoleHost.BlendWritesDepth(d.Mat);
             premulTex = blend && d.Kind == 2 && d.Texture is RenderTexture && !sdf3d;   // the console's mode 46
             var mvp = v.Proj * v.ViewM * d.World;
             var vs = new V[pos.Length];

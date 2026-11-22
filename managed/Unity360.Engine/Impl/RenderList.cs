@@ -212,12 +212,20 @@ namespace Unity360.Engine
             public bool Has, Ortho;
             public Matrix4x4 View, Proj, ProjView;
             public Rect Pixel;
+            /// <summary>Changes when the camera's view, projection or pixel rect does (canvas items' ScreenCache key).</summary>
+            public int Stamp;
+            sealed class Last { public Matrix4x4 View, Proj; public Rect Pixel; public int Stamp; }
+            static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NCamera, Last> lasts = new System.Runtime.CompilerServices.ConditionalWeakTable<NCamera, Last>();
+            static int stamps;
             public static CamXform Of(NCamera cam)
             {
                 if (cam == null) return default;
                 var x = new CamXform { Has = true, View = cam.WorldToCamera, Proj = cam.Projection, Pixel = cam.PixelRect };
                 x.ProjView = x.Proj * x.View;
                 x.Ortho = x.Proj.m30 == 0f && x.Proj.m31 == 0f && x.Proj.m32 == 0f && x.Proj.m33 == 1f;
+                var l = lasts.GetValue(cam, _ => new Last { Stamp = -1 });
+                if (l.Stamp < 0 || !Same(l.View, x.View) || !Same(l.Proj, x.Proj) || l.Pixel != x.Pixel) { l.View = x.View; l.Proj = x.Proj; l.Pixel = x.Pixel; l.Stamp = ++stamps; }
+                x.Stamp = l.Stamp;
                 return x;
             }
             public Vector3 Viewport(Vector3 p)
@@ -1162,7 +1170,9 @@ namespace Unity360.Engine
 
         sealed class ScreenCache
         {
-            public MeshData Mesh; public int Version = -1; public bool Has; public Matrix4x4 Mtx, PV; public Rect Pixel;
+            public MeshData Mesh; public int Version = -1; public bool Has;
+            public NTransform T; public int WorldVer = -1, Stamp = -1; public Vector3 Min, Max;
+            public bool Off; public float Zd;
             public Vector2[] Screen, Uv;
         }
 
@@ -1403,28 +1413,47 @@ namespace Unity360.Engine
                         // 6,700 vertices transformed a frame.
                         if ((alpha == 0f || cr.Color.a == 0f) && !WritesStencil(cr)) continue;
                         var mesh = cr.Mesh;
-                        var mtx = t.LocalToWorld;
-                        // Wholly off the view: nothing to draw. The credits scroll 330 lines of text
-                        // (25,600 vertices), a few on screen: 50 ms of the console's list a frame.
-                        if (cull && Off(xf, mtx, cr.MeshMin, cr.MeshMax, view) && !WritesStencil(cr)) continue;
-                        // The first item made here owns the arrays; the renderer's other submeshes and pops share them.
-                        var owner = NewItem();
-                        float zd = cam != null ? xf.Viewport((Vector3)mtx.GetColumn(3)).z : 0f;
-                        // the screen vertices and uvs kept from the last frame while the mesh, its matrix and the camera are
-                        // the same (they were made for every canvas mesh every frame: 9% of a slot frame in host_native, rp08);
-                        // the arrays are the renderer's own, read only by the hosts
+                        // the screen vertices and uvs, the off-view test and the depth kept from the last frame while the
+                        // mesh, its transform (WorldVersion) and the camera (CamXform.Stamp) are the same: ints compared, not
+                        // two matrices a float at a time, and no corners projected (the canvas walk was 6% of a slot frame
+                        // in host_native_lhs, rp10; the screen arrays were made for every canvas mesh every frame before
+                        // rp08). The arrays are the renderer's own, read only by the hosts.
                         var sc = cr.ScreenCache as ScreenCache;
                         if (sc == null) cr.ScreenCache = sc = new ScreenCache();
-                        if (!ReferenceEquals(sc.Mesh, mesh) || sc.Version != mesh.Version || sc.Has != xf.Has || !Same(sc.Mtx, mtx) || !Same(sc.PV, xf.ProjView)
-                            || sc.Pixel != xf.Pixel || sc.Screen == null || sc.Screen.Length != mesh.Vertices.Length)
+                        int nvm = mesh.Vertices.Length;
+                        if (!ReferenceEquals(sc.Mesh, mesh) || sc.Version != mesh.Version || sc.Has != xf.Has || !ReferenceEquals(sc.T, t)
+                            || sc.WorldVer != t.WorldVersion || sc.Stamp != xf.Stamp || sc.Screen == null || sc.Screen.Length != nvm
+                            || sc.Min != cr.MeshMin || sc.Max != cr.MeshMax)
                         {
-                            int nv = mesh.Vertices.Length;
-                            if (sc.Screen == null || sc.Screen.Length != nv) { sc.Screen = new Vector2[nv]; sc.Uv = new Vector2[nv]; }
-                            for (int i = 0; i < nv; i++) sc.Screen[i] = ToScreen(xf, mtx.MultiplyPoint3x4(mesh.Vertices[i]));
-                            var uv0c = mesh.Uv[0];
-                            for (int i = 0; i < nv; i++) sc.Uv[i] = uv0c != null && i < uv0c.Length ? new Vector2(uv0c[i].x, uv0c[i].y) : Vector2.zero;
-                            sc.Mesh = mesh; sc.Version = mesh.Version; sc.Has = xf.Has; sc.Mtx = mtx; sc.PV = xf.ProjView; sc.Pixel = xf.Pixel;
+                            var mtx = t.LocalToWorld;
+                            if (sc.Screen == null || sc.Screen.Length != nvm) { sc.Screen = new Vector2[nvm]; sc.Uv = new Vector2[nvm]; }
+                            // Wholly off the view: nothing to draw. The credits scroll 330 lines of text
+                            // (25,600 vertices), a few on screen: 50 ms of the console's list a frame.
+                            sc.Off = cull && Off(xf, mtx, cr.MeshMin, cr.MeshMax, view);
+                            sc.Zd = cam != null ? xf.Viewport((Vector3)mtx.GetColumn(3)).z : 0f;
+                            if (!sc.Off)
+                            {
+                                for (int i = 0; i < nvm; i++) sc.Screen[i] = ToScreen(xf, mtx.MultiplyPoint3x4(mesh.Vertices[i]));
+                                var uv0c = mesh.Uv[0];
+                                for (int i = 0; i < nvm; i++) sc.Uv[i] = uv0c != null && i < uv0c.Length ? new Vector2(uv0c[i].x, uv0c[i].y) : Vector2.zero;
+                            }
+                            sc.Mesh = mesh; sc.Version = mesh.Version; sc.Has = xf.Has; sc.T = t; sc.WorldVer = t.WorldVersion; sc.Stamp = xf.Stamp;
+                            sc.Min = cr.MeshMin; sc.Max = cr.MeshMax;
+                            // (an off-view mesh's arrays aren't made: it comes on the view only through a change of the key)
                         }
+                        bool off = sc.Off;
+                        if (off && !WritesStencil(cr)) continue;
+                        if (off)
+                        {
+                            // a stencil writer off the view still draws: its arrays made now
+                            var mtx = t.LocalToWorld;
+                            for (int i = 0; i < nvm; i++) sc.Screen[i] = ToScreen(xf, mtx.MultiplyPoint3x4(mesh.Vertices[i]));
+                            var uv0c = mesh.Uv[0];
+                            for (int i = 0; i < nvm; i++) sc.Uv[i] = uv0c != null && i < uv0c.Length ? new Vector2(uv0c[i].x, uv0c[i].y) : Vector2.zero;
+                        }
+                        float zd = sc.Zd;
+                        // The first item made here owns the arrays; the renderer's other submeshes and pops share them.
+                        var owner = NewItem();
                         var screen = sc.Screen;
                         var uv = sc.Uv;
                         bool ownerUsed = false;

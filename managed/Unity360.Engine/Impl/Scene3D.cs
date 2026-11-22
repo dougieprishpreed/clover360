@@ -854,6 +854,8 @@ namespace Unity360.Engine
             public readonly List<int> T = new List<int>();
             public Vector3[] Va = Array.Empty<Vector3>(); public Vector2[] Ua = Array.Empty<Vector2>(); public Color32[] Ca = Array.Empty<Color32>(); public int[] Ta = Array.Empty<int>();
             public Vector3[] W = Array.Empty<Vector3>(); public float[] Along = Array.Empty<float>();
+            // what the strip was made for: the transform's world matrix and the view (Scene3D.vpStamp); its culling and box
+            public int WorldVer = -1, VpStamp = -1; public NTransform Tr; public bool Culled, Made; public Bounds Box;
         }
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NLineRenderer, Strip[]> strips = new System.Runtime.CompilerServices.ConditionalWeakTable<NLineRenderer, Strip[]>();
         static readonly Dictionary<Shader, bool> vertexColored = new Dictionary<Shader, bool>();
@@ -871,7 +873,20 @@ namespace Unity360.Engine
             int n = r.Positions.Length;
             var tr = r.GameObject.Transform;
             var list = strips.GetValue(r, _ => new Strip[8]);
-            var s = list[views.Count & 7] ??= new Strip();
+            int slot = views.Count & 7;
+            var s = list[slot] ??= new Strip();
+            // The strip kept while the line's transform and the view stay (no LineRenderer setter is ever called: its
+            // points are serialized; the slot frame and its column dividers were made again every frame, 2% of a slot
+            // frame in host_native_lhs, rp10)
+            if (s.Made && ReferenceEquals(s.Tr, tr) && s.WorldVer == tr.WorldVersion && s.VpStamp == vpStamp[slot] && s.W.Length == n)
+            {
+                if (s.Culled) { CulledDraws++; return; }
+                if (s.Ta.Length == 0) return;
+                r.VisibleFrame = Clock.FrameCount;
+                LineDraws(v, r, s, s.Box);
+                return;
+            }
+            s.Tr = tr; s.WorldVer = tr.WorldVersion; s.VpStamp = vpStamp[slot];
             if (s.W.Length != n) { s.W = new Vector3[n]; s.Along = new float[n + 1]; }
             var l2w = tr.LocalToWorld;
             Vector3 lo = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue), hi = -lo;
@@ -889,6 +904,7 @@ namespace Unity360.Engine
             maxW = (r.WidthValues.Length == 0 ? 1f : maxW) * Math.Abs(r.WidthMultiplier);
             var bounds = new Bounds((lo + hi) * 0.5f, hi - lo + Vector3.one * maxW);
             bool culled = Culled(v.VP, Matrix4x4.identity, bounds);
+            s.Culled = culled; s.Box = bounds; s.Made = true;
             if (traceLines && Clock.FrameCount % 30 == 0)
                 Log.Line($"LINEDRAW f{Clock.FrameCount} {r.GameObject.Name} cam {v.Camera.Name} slot {views.Count & 7} strip {System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s)} at {s.W[0]} culled {culled}");
             if (culled) { CulledDraws++; return; }
@@ -965,10 +981,15 @@ namespace Unity360.Engine
                     Fan(p, dir, -side, h, half, t);
                 }
             }
-            if (s.T.Count == 0) return;
+            if (s.T.Count == 0) { s.Ta = Array.Empty<int>(); return; }
             if (s.Va.Length != s.V.Count) { s.Va = new Vector3[s.V.Count]; s.Ua = new Vector2[s.V.Count]; s.Ca = new Color32[s.V.Count]; }
             if (s.Ta.Length != s.T.Count) s.Ta = new int[s.T.Count];
             s.V.CopyTo(s.Va); s.U.CopyTo(s.Ua); s.C.CopyTo(s.Ca); s.T.CopyTo(s.Ta);
+            LineDraws(v, r, s, bounds);
+        }
+
+        static void LineDraws(View v, NLineRenderer r, Strip s, Bounds bounds)
+        {
             for (int m = 0; m < r.Materials.Length; m++)
             {
                 var mat = r.Materials[m];
@@ -1159,6 +1180,11 @@ namespace Unity360.Engine
                 float alpha = cr.InheritedAlpha;
                 if (alpha <= 0.003f || cr.Color.a <= 0.003f) continue;
                 if (mat == null && cr.Texture == null) continue;   // no material and no texture: Unity draws nothing
+                // out of the view (its mesh's box): not drawn, and not counted as seen (PlayerLoop.OffScreen pauses the
+                // room's poster texts' animators while the camera is on the slot)
+                var mbox = new Bounds((cr.MeshMin + cr.MeshMax) * 0.5f, cr.MeshMax - cr.MeshMin);
+                if (Culled(v.VP, world, mbox)) { CulledDraws++; continue; }
+                cr.DrawnFrame = Clock.FrameCount;
                 if (cr.Clip is Rect rc && n < clips.Length)
                 {
                     // RectMask2D: the rect is in the root canvas's space

@@ -541,6 +541,8 @@ namespace Unity360.Engine
 
     public sealed class NCanvasRenderer : NComponent
     {
+        /// <summary>The last frame a view drew it in the scene (Scene3D.WalkCanvas, a world-space canvas's: not culled).</summary>
+        public int DrawnFrame = int.MinValue / 2;
         public MeshData Mesh;
         public Material[] Materials = new Material[0];
         public Material[] PopMaterials = new Material[0];

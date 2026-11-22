@@ -15,6 +15,9 @@ namespace Unity360.Engine
     {
         public MessageSet Messages;
         public bool Awoken, Started, StartQueued;
+        /// <summary>PlayerLoop.OffScreen: -1 not known yet, 0 always updated, 1 a world-space text's TextAnimator (OffCr its renderer).</summary>
+        internal int OffKind = -1;
+        internal NCanvasRenderer OffCr;
         public readonly List<CoroutineState> Coroutines = new List<CoroutineState>();
         public int TrackSeq;                 // the order the player loop first tracked it in
         public bool InInvokers, CoroutinesDirty;

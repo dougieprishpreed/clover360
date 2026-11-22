@@ -523,12 +523,36 @@ too. No console-only fault found; asked the user for a Steam shot of it.
 Not done: GPU skinning (meshX5Fskin + SkinMatrices ~8% of the lhs profile); EventSystem mouse raycasts (3%); world canvas
 walk (3%).
 
-## Next (after rp10)
+## Eleventh console run (rp11, 2026-11-22; log and shot in work/rp11, Steam charm-table shot in the conversation)
 
-1. Console checks of rp10: slot-play frame time (FRAMES; CONSOLE animators line), the scoring tokens/stars/coins, the
-   board/alarm texts' flicker, charms' and room particles, no wrong symbol pose as reels scroll in.
-1b. Performance, next: GPU skinning (bones in a UBO, weights in the GPU copy), the EventSystem's mouse raycast, the world
-   canvas walk, Scene3D.Gather's LocalToWorld; a locked 30 (present every second vblank) once frames are under 33 ms.
+User report: performance first; the slot symbols' sparkles drew black squares; Steam shot of the charm table (the
+polaroid's torn notch and the paper's corners are black there too: matches); polaroids flicker as the camera moves in
+the original as well. Log: slot play ~47 ms a frame (was ~55): update 11-12, animators 3.8 (was 7), ui 2-2.6 (was 5),
+list 5, submit 20-21; room ~30-37 ms.
+
+Done:
+- Sparkle squares: Mat Shine Particles is Sprites/Default (ZWrite Off fixed) with a stray _ZWrite 1 from an earlier
+  shader: ConsoleHost.BlendWritesDepth honours _ZWrite only for shaders that read it (not Sprites/, UI/, legacy
+  particles, TextMesh Pro); the preview too. MaterialState: m_InvalidKeywords (not declared by the material's shader)
+  left out for Unity's built-in shaders (the sparkles' _ALPHATEST_ON cut them at _Cutoff 1); the game's own shaders keep
+  them (charm modifiers' CUTOUT on Custom/ShaderModdedPowerup, which the port reads).
+- Canvas items (RenderList): ScreenCache keyed by ints (the transform's WorldVersion, CamXform.Stamp), keeping the
+  off-view test and depth too (no matrix compares, no corners projected each frame).
+- Line renderers: their strips kept per view slot while the transform and the view stay (no setter is ever called).
+- World-space canvas renderers culled by their mesh boxes (Scene3D.WalkCanvas); NCanvasRenderer.DrawnFrame.
+- PlayerLoop.OffScreen: a world-space text's TextAnimator not drawn last frame isn't updated (the room's posters
+  behind the slot; U360_TEXT_OFFSCREEN=0 off; "texts paused" on the CONSOLE line).
+- Console DRAW3D line every 300 frames: the submit split (views = Scene3D.Build, opaque, transparent, skinned poses, UI
+  items, the glue's end) and draws by kind; CONSOLE line: rays a frame and how many came from the cache.
+- host_native_lhs: submit 1.8 ms of which Scene3D.Build 1.3-1.4 (Gather 12%, canvases 7%); raycasts still 5% (every
+  collider walked per uncached ray: needs a broad phase if the console's rays line shows misses).
+
+## Next (after rp11)
+
+1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.
+1b. Performance, next: by those lines; candidates: Scene3D.Build's Gather (LocalToWorld copies, per-renderer draws kept
+   while nothing changes), a broad phase for raycasts, GPU skinning, the EventSystem's mouse raycast; a locked 30 once
+   frames are under 33 ms.
 2. Cloverclocked, once play is in good shape (user: "All, each switchable"): speed options (double spin speed, exponential pattern speed, no 66/666
    slowdown, no pre-jackpot pauses), auto-collect interest, auto-flip memory cards, ATM "deposit what still buys max
    spins" (a pad button), auto red button, cutscene skips; experimental transition speeds 5-16 would need

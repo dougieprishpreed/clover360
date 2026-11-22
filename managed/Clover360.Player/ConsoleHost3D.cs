@@ -144,6 +144,13 @@ namespace Clover360.Player
                 fixed (int* bp = bones) fixed (float* wp = weights) MeshWeightsImport(md.Id, n, bp, wp);
                 u.WeightsVersion = md.Version;
             }
+            long tp0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            try { return PoseSlot(d, md); }
+            finally { parts[3] += System.Diagnostics.Stopwatch.GetTimestamp() - tp0; }
+        }
+
+        static int PoseSlot(Scene3D.Draw d, MeshData md)
+        {
             var slot = d.Skin.PosedSlot;
             // once a frame per renderer (its submeshes and cameras draw the same pose); the slot's Version is its frame
             if (slot.Version != Clock.FrameCount)
@@ -194,6 +201,28 @@ namespace Clover360.Player
         }
 
         /// <summary>A PS1Shader material whose ZWrite [_ZWrite] is off (its pass takes ZWrite from the property).</summary>
+        /// <summary>
+        /// A blended material whose shader writes depth by its _ZWrite (Standard, Particles/Standard, PS1Shader: the
+        /// ticket machine's, rp06). Sprites/, UI/, legacy particle and TextMesh Pro shaders have ZWrite Off fixed, whatever
+        /// float a material kept from an earlier shader: the slot symbols' sparkles (Mat Shine Particles, Sprites/Default
+        /// with a stray _ZWrite 1) hid the diamonds behind their quads as black squares (rp11).
+        /// </summary>
+        public static bool BlendWritesDepth(MaterialState ms)
+        {
+            if (ms?.Shader == null || !ms.Floats.TryGetValue(zWriteId, out var zw) || zw < 0.5f) return false;
+            if (!zWriteShaders.TryGetValue(ms.Shader, out bool reads))
+            {
+                string n = Objects.Of(ms.Shader)?.Name ?? "";
+                reads = !(n.StartsWith("Sprites/", StringComparison.Ordinal) || n.StartsWith("UI/", StringComparison.Ordinal)
+                    || n.StartsWith("Legacy Shaders/Particles", StringComparison.Ordinal) || n.StartsWith("Mobile/Particles", StringComparison.Ordinal)
+                    || n.StartsWith("Particles/Alpha", StringComparison.Ordinal) || n.StartsWith("Particles/Additive", StringComparison.Ordinal)
+                    || n.StartsWith("TextMeshPro", StringComparison.Ordinal));
+                zWriteShaders[ms.Shader] = reads;
+            }
+            return reads;
+        }
+        static readonly Dictionary<Shader, bool> zWriteShaders = new Dictionary<Shader, bool>();
+
         public static bool NoDepthWrite(MaterialState ms) => IsPs1(ms) && ms.Floats.TryGetValue(zWriteId, out var z) && z < 0.5f;
         static readonly Dictionary<Shader, int> shaderKind = new Dictionary<Shader, int>();
 
@@ -269,7 +298,7 @@ namespace Clover360.Player
             if (d.Queue >= 2500) flags |= 4;
             // a blended material that writes depth (_ZWrite 1: the ticket machine's): its own mode, else the wall shadow
             // behind it came through it (rp06)
-            if ((flags & 12) == 4 && ms != null && ms.Floats.TryGetValue(zWriteId, out var zw) && zw >= 0.5f) flags |= 512;
+            if ((flags & 12) == 4 && BlendWritesDepth(ms)) flags |= 512;
             if (d.Kind == 1 || d.Kind == 2) flags = (flags & ~(1 | 512)) | 4;   // sprites and canvas meshes: unlit, blended
             // a world-space canvas showing a camera's render texture (the slot screen): its texels premultiplied already
             // (mode 46, meshpremul.frag), as Unity's linear-space render texture comes out of UI/Default
@@ -361,7 +390,10 @@ namespace Clover360.Player
             float* env = stackalloc float[11 + 8 * 12 + 16 + 3];   // the view-projection at 107, the snap anchor at 123 (u360_draw3d.inc)
             int* a = stackalloc int[ItemSlots > 52 ? ItemSlots : 52];
             int* m = stackalloc int[52];
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             var views = Scene3D.Build();
+            long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+            parts[0] += t1 - t0;
             foreach (var v in views)
             {
                 var cam = v.Camera;
@@ -379,19 +411,25 @@ namespace Clover360.Player
                 DrawView(vh);
                 Env(v, env);
                 var vp = v.Proj * v.ViewM;
-                foreach (var d in v.Opaque) Draw3D(d, vp, m);
-                foreach (var d in v.Transparent) Draw3D(d, vp, m);
+                long ta = System.Diagnostics.Stopwatch.GetTimestamp();
+                foreach (var d in v.Opaque) { Draw3D(d, vp, m); kinds[d.Kind]++; }
+                long tb = System.Diagnostics.Stopwatch.GetTimestamp();
+                foreach (var d in v.Transparent) { Draw3D(d, vp, m); kinds[d.Kind]++; }
+                long tc = System.Diagnostics.Stopwatch.GetTimestamp();
+                parts[1] += tb - ta; parts[2] += tc - tb;
                 masks.Clear();
                 lastMaterial = null;
                 // the camera's UI; with meshes under its canvases (View.OverUi): the items behind them, the meshes (the same
                 // view again, nothing cleared: its depth kept), then the items in front
                 bool split = v.OverUi.Count > 0;
+                long td = System.Diagnostics.Stopwatch.GetTimestamp();
                 foreach (var rv in ui)
                 {
                     if (!ReferenceEquals(rv.Camera, cam)) continue;
                     foreach (var it in rv.Items)
-                        if (it.Kind == "mask" || (it.Kind == "ui" && (!split || it.ZDepth > v.OverUiDepth))) HostItem(it, a);
+                        if (it.Kind == "mask" || (it.Kind == "ui" && (!split || it.ZDepth > v.OverUiDepth))) { HostItem(it, a); uiItems++; }
                 }
+                parts[4] += System.Diagnostics.Stopwatch.GetTimestamp() - td;
                 if (split)
                 {
                     ((uint*)vh)[4] = 0u;
@@ -423,10 +461,33 @@ namespace Clover360.Player
                 masks.Clear();
                 lastMaterial = null;
                 ScreenOverlay = rv.Target == null;
-                foreach (var it in rv.Items) HostItem(it, a);
+                long te = System.Diagnostics.Stopwatch.GetTimestamp();
+                foreach (var it in rv.Items) { HostItem(it, a); uiItems++; }
+                parts[4] += System.Diagnostics.Stopwatch.GetTimestamp() - te;
                 ScreenOverlay = false;
             }
+            long tf = System.Diagnostics.Stopwatch.GetTimestamp();
             DrawEnd();
+            long tg = System.Diagnostics.Stopwatch.GetTimestamp();
+            parts[5] += tg - tf;
+            parts[6] += tg - t0;
+            DrawPartsLine();
+        }
+
+        // The console log's DRAW3D line: where the frame's draw list went (the FRAMES line's "submit"), every 300 frames:
+        // the views (Scene3D.Build), the opaque and transparent draws (the skinned poses among them), the UI items, the
+        // C glue's end of frame.
+        static readonly long[] parts = new long[8];
+        static readonly int[] kinds = new int[8];
+        static int uiItems, partsFrames;
+        static void DrawPartsLine()
+        {
+            if (++partsFrames < 300) return;
+            double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency / partsFrames;
+            Console.WriteLine($"DRAW3D last {partsFrames} frames: {parts[6] * k:0.0} ms/frame: views {parts[0] * k:0.0}, opaque {parts[1] * k:0.0}, transparent {parts[2] * k:0.0} "
+                + $"(skinned poses {parts[3] * k:0.0}), ui items {parts[4] * k:0.0}, end {parts[5] * k:0.0}; a frame {kinds[0] / (double)partsFrames:0} meshes, {kinds[3] / (double)partsFrames:0} skinned, "
+                + $"{kinds[2] / (double)partsFrames:0} canvas, {kinds[1] / (double)partsFrames:0} sprites, {kinds[5] / (double)partsFrames:0} lines/particles, {uiItems / (double)partsFrames:0} ui items");
+            Array.Clear(parts); Array.Clear(kinds); uiItems = 0; partsFrames = 0;
         }
     }
 }

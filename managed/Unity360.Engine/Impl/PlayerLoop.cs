@@ -376,6 +376,7 @@ namespace Unity360.Engine
                 {
                     var b = list[i];
                     if (!b.Started || !Behaviours.ActiveAndEnabled(b)) continue;
+                    if (message == 1 && b.OffKind != 0 && OffScreen(b)) { TextsPaused++; continue; }
                     var m = message == 0 ? b.Messages.FixedUpdate : message == 1 ? b.Messages.Update : b.Messages.LateUpdate;
                     Behaviours.Send(b, m);
                 }
@@ -389,6 +390,35 @@ namespace Unity360.Engine
                 }
             }
         }
+
+        /// <summary>
+        /// A world-space text's TextAnimator (Febucci) whose text no view drew last frame is not updated: its letters'
+        /// effects pause while nobody can see them, as an animator culled off screen does, and go on from where they were
+        /// when it is seen again. The room's posters (Symbols, Patterns, Rarity: long texts, every letter waved and its
+        /// mesh sent each frame) behind the slot were most of TextAnimator's 8% of a slot frame (host_native_lhs, rp11).
+        /// Screen-space texts (prompts, counters, dialogue) always update. Hosts that build their views every frame only
+        /// (Scene3D.EveryFrame); U360_TEXT_OFFSCREEN=0 updates them all.
+        /// </summary>
+        static bool OffScreen(NBehaviour b)
+        {
+            if (b.OffKind < 0)
+            {
+                b.OffKind = 0;
+                if (b.Managed != null && b.Managed.GetType().FullName == "Febucci.UI.TextAnimator" && b.GameObject != null && textOffScreen)
+                {
+                    NCanvasRenderer cr = null;
+                    foreach (var c in b.GameObject.Components) if (c is NCanvasRenderer r) { cr = r; break; }
+                    NCanvas root = null;
+                    for (var t = b.GameObject.Transform; t != null; t = t.Parent)
+                        foreach (var c in t.GameObject.Components) if (c is NCanvas cv) root = cv;
+                    if (cr != null && root != null && root.Mode == UnityEngine.RenderMode.WorldSpace) { b.OffKind = 1; b.OffCr = cr; }
+                }
+            }
+            return b.OffKind == 1 && Scene3D.EveryFrame && !b.OffCr.Destroyed && b.OffCr.DrawnFrame < Clock.FrameCount - 1;
+        }
+        static readonly bool textOffScreen = Environment.GetEnvironmentVariable("U360_TEXT_OFFSCREEN") != "0";
+        /// <summary>TextAnimator updates left out (OffScreen), counted for the console's CONSOLE line.</summary>
+        public static int TextsPaused;
 
         public static void RunStarts()
         {

@@ -301,6 +301,17 @@ namespace Clover360.Player
                 if (tmpWatch != null && PlayerLoop.AnimationStep == null) PlayerLoop.AnimationStep = () => TmpWatch("after Update");
                 PlayerLoop.Frame(f >= stepFrom ? step : 1f / 60f);
                 if (tmpWatch != null) TmpWatch("after frame");
+                if (f.ToString() == Environment.GetEnvironmentVariable("U360_DEBUG_TACENSUS"))
+                    foreach (var g in Typed.GameObjects)
+                    {
+                        if (g.IsAsset || !g.ActiveInHierarchy || !(g.Managed is UnityEngine.GameObject go)) continue;
+                        var ta = go.GetComponent<Febucci.UI.TextAnimator>();
+                        if (ta == null || !ta.enabled) continue;
+                        string path = g.Name; for (var t = g.Transform.Parent; t != null; t = t.Parent) path = t.GameObject.Name + "/" + path;
+                        var tmp = go.GetComponent<TMPro.TMP_Text>();
+                        var cv = go.GetComponentInParent<UnityEngine.Canvas>();
+                        Console.WriteLine($"TACENSUS {path}: text '{tmp?.text?.Replace((char)10, ' ')}' canvas {cv?.renderMode} cam {cv?.worldCamera?.name} layer {g.Layer} pos {g.Transform.Position}");
+                    }
                 CloverFixes.PerFrame();
                 if (debugLook != null) DebugLook(f);
                 // U360_DEBUG_DEPOSIT=frame: from then on, 10 coins deposited every 60 frames (the ATM's counter, rp06)

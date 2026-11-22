@@ -919,7 +919,17 @@ namespace Unity360.Engine
             foreach (var k in (Tree.Str(t, "m_ShaderKeywords") ?? "").Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries)) Keywords.Add(k);
             // Unity 2021+: the material's keywords as two lists
             foreach (var k in Tree.List(t, "m_ValidKeywords")) if (k is string ks && !Keywords.Contains(ks)) Keywords.Add(ks);
-            foreach (var k in Tree.List(t, "m_InvalidKeywords")) if (k is string ks && !Keywords.Contains(ks)) Keywords.Add(ks);
+            // m_InvalidKeywords: ones the material's shader doesn't declare (kept from an earlier shader). Unity's built-in
+            // shaders, drawn here by their names, never see them: the slot's sparkles (Sprites/Default) carried a stray
+            // _ALPHATEST_ON and were cut at _Cutoff 1 (rp11). The game's own shaders keep them (the port reads their looks
+            // partly from these: the charm modifiers' CUTOUT).
+            string shaderName = Shader != null ? Objects.Of(Shader)?.Name ?? "" : "";
+            bool builtin = shaderName.StartsWith("Sprites/", StringComparison.Ordinal) || shaderName.StartsWith("UI/", StringComparison.Ordinal)
+                || shaderName.StartsWith("Particles/", StringComparison.Ordinal) || shaderName.StartsWith("Legacy Shaders/", StringComparison.Ordinal)
+                || shaderName.StartsWith("Unlit/", StringComparison.Ordinal) || shaderName.StartsWith("Standard", StringComparison.Ordinal)
+                || shaderName.StartsWith("TextMeshPro", StringComparison.Ordinal) || shaderName.StartsWith("Mobile/", StringComparison.Ordinal);
+            if (!builtin)
+                foreach (var k in Tree.List(t, "m_InvalidKeywords")) if (k is string ks && !Keywords.Contains(ks)) Keywords.Add(ks);
             foreach (var e in Tree.List(Tree.Get(t, "m_SavedProperties"), "m_Ints"))
                 if (e is List<object> p && p.Count == 2 && p[0] is string name)
                     Floats[ShaderProps.Id(name)] = p[1] switch { long l => l, int i => i, float f => f, _ => 0f };
