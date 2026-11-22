@@ -22,7 +22,56 @@ namespace Clover360.Player
                 if (!string.IsNullOrEmpty(Platform.SaveRoot)) Clover360.Fixes.ModSettings.Load(System.IO.Path.Combine(Platform.SaveRoot, "clover360_mods.ini"));
             }
             AutoMode();
+            HeapTrim();
+            PromptHold();
             PromptTrace();
+        }
+
+        /// <summary>
+        /// The prompt guide's "Start round!" (slot_Play) only while the main menu runs: its show test asks only that the
+        /// menu's hovered element is the slot machine, which it still is from the round's start through the end of a round's
+        /// cutscenes. The game set the type once on the console as the slot menu closed (its hover refresh) and kept the
+        /// box up over the tickets, the interest and the "1 round left" memo (rp08/rp09 logs: running False, phase cutscene);
+        /// never shown so on the PC game. After the game's update, before the frame is drawn.
+        /// </summary>
+        static void PromptHold()
+        {
+            try
+            {
+                if (!PromptGuideScript.IsEnabled() || PromptGuideScript.GetGuideType() != PromptGuideScript.GuideType.slot_Play) return;
+                var menu = DiegeticMenuController.ActiveMenu;
+                if (menu == null || !menu.IsRunning()) PromptGuideScript.ForceClose(false);
+            }
+            catch (Exception) { }
+        }
+
+        static GameplayMaster.GamePhase phaseWas = GameplayMaster.GamePhase.Undefined;
+        static long heapAfterFull = -1;
+        static int fullsSeen = -1;
+
+        /// <summary>
+        /// A full, compacting collection when a round's gambling ends (the camera leaves the slot machine) once the heap
+        /// has grown 24 MB past what the last full collection left. The console's GC (1 MB gen0) ran a full collection
+        /// about every 30,000 frames: the heap reached 143 MB of mostly dead objects, the player's memory 158 -> 207 MB, and
+        /// textures could no longer load ("no memory, drawn without it": things vanished after long play, rp09).
+        /// </summary>
+        static void HeapTrim()
+        {
+            int fulls = GC.CollectionCount(2);
+            if (fulls != fullsSeen) { fullsSeen = fulls; heapAfterFull = GC.GetTotalMemory(false); }
+            GameplayMaster.GamePhase phase;
+            try { phase = GameplayMaster.GetGamePhase(); } catch { return; }
+            bool leftGambling = phaseWas == GameplayMaster.GamePhase.gambling && phase != GameplayMaster.GamePhase.gambling;
+            phaseWas = phase;
+            if (!leftGambling) return;
+            long heap = GC.GetTotalMemory(false);
+            if (heapAfterFull < 0 || heap - heapAfterFull < 24L << 20) return;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            fullsSeen = GC.CollectionCount(2);
+            heapAfterFull = GC.GetTotalMemory(false);
+            Console.WriteLine($"HEAP trimmed at a round's end: {heap >> 20} -> {heapAfterFull >> 20} MB in {sw.ElapsedMilliseconds} ms");
         }
 
         static bool promptWas;

@@ -138,7 +138,7 @@ extern int u360_gpu_meshes;
 /* A GPU mesh draw's constants (u360_mesh.vert's Draw block): 16 the model-view-projection (column-major, the
  * camera's rect folded in), 12 the world matrix's rows 0-2, 4 the tint, 4 params (lit, additive, the blend alpha,
  * 1 when the mesh has no normals). */
-#define U360_BLOCK3D 36
+#define U360_BLOCK3D 44   /* + 36-39 TextMesh Pro: edge, sharpness/255 in quarter steps, uv offset; 40 the underlay (vertex rgb white) */
 /* A view's lights and fog for those draws (the Env block): ambient rgb + fog mode (0 off, 1 linear, 2 exp,
  * 3 exp2); fog a, b (linear: f = a w + b), density, 0; fog colour rgb, 0; snap grid, 1 / grid, 0, 0; 8 light
  * positions (xyz, w 1 directional: xyz towards it); 8 light colours (rgb, w range). */
@@ -164,6 +164,9 @@ typedef struct u360_frame {
 
 /* The frame's draw list (valid during the call). */
 void u360_plat_draw(const u360_frame* frame);
+/* Waits until the platform has done with the last frame handed to u360_plat_draw (a render thread may still be
+ * drawing it): before the glue changes what a frame reads in place (its meshes). */
+void u360_plat_render_wait(void);
 /* The locked 30 (ConsoleHost.LockedThirty): whether the platform draws a frame in between this one and the next (on:
  * the game asks; 0: it doesn't, or it was turned off), and that frame: the one just drawn with each item's vertices
  * moved by shifts (x, y per item, in pixels: half the item's move since the last frame), drawn at the vblank between

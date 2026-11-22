@@ -72,6 +72,8 @@ double g_report_logic_ms = 0, g_report_worst_ms = 0;
 void host_report();
 char g_texload_what[80] = "start";
 extern pthread_mutex_t g_gpu_lock;   // the renderer's (below)
+double g_rt_wait_ms = 0;   // the game's thread waiting for the render thread (u360_plat_render_wait; the HOST line)
+unsigned g_rt_waits = 0;
 volatile unsigned g_frames_seen = 0;
 volatile bool g_player_started = false;
 // The runtime's file calls (srt_plat_*, wrapped below): counts, bytes, time.
@@ -3735,6 +3737,10 @@ void Renderer::frame(const u360_frame* f) {
              (unsigned)(host_vertices_ / 300), host_items_ / 300, u360_remap_misses(), without_items_, rt_resumes_ / 300.0);
         without_items_ = 0;
         rt_resumes_ = 0;
+        logf("HOST render thread frames %u-%u: the game waited for it %.1f ms/frame (%u times)", frame_no_ - 299, frame_no_,
+             g_rt_wait_ms / 300, g_rt_waits);
+        g_rt_wait_ms = 0;
+        g_rt_waits = 0;
         // The GPU's own time (time stamps on every 4th frame), the passes and the pixels the items cover.
         double gf = host_gpu_frames_ ? host_gpu_frames_ : 1;
         logf("GPU frames %u-%u: %.1f ms/frame (render textures %.1f, effects %.1f, screen %.1f; %u frames timed); %.1f passes a frame; "
@@ -4251,19 +4257,102 @@ extern "C" void u360_plat_draw_tween(const u360_frame* n, const float* shifts) {
     g_tw_ready = true;
 }
 
+// ------------------------------------------------------------ the render thread
+//
+// The game's frame list is copied and drawn on a thread of its own (upload, record, submit, the wait for the vblank)
+// while the game makes its next frame: a frame later on the screen, which CloverPit doesn't mind (the user's call,
+// rp09), for the 4-8 ms the renderer took of the game's thread each frame. One frame at most in flight: the next
+// u360_plat_draw, and the glue before it changes a mesh in place (u360_plat_render_wait), wait for it.
+// game:\syncdraw.txt draws on the game's thread as before.
+namespace {
+pthread_mutex_t g_rt_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_rt_cond = PTHREAD_COND_INITIALIZER;
+bool g_rt_busy = false, g_rt_started = false, g_rt_off = false;
+u360_frame g_rt_frame;
+std::vector<u360_view> g_rt_views;
+std::vector<u360_item> g_rt_items;
+std::vector<u360_vertex> g_rt_verts;
+std::vector<u360_vertex3d> g_rt_verts3d;
+std::vector<float> g_rt_blocks, g_rt_envs;
+
+void* render_thread(void*) {
+    xsdk_thread_move(3);   // beside the replay thread (asleep in play), off the game's core (hardware threads 0-1)
+    for (;;) {
+        pthread_mutex_lock(&g_rt_lock);
+        while (!g_rt_busy) pthread_cond_wait(&g_rt_cond, &g_rt_lock);
+        pthread_mutex_unlock(&g_rt_lock);
+        {
+            GpuLock lock;
+            draw_tween_locked();
+            g_renderer->frame(&g_rt_frame);
+            record_loading(&g_rt_frame);
+            g_last_draw_ms = now_ms();
+        }
+        pthread_mutex_lock(&g_rt_lock);
+        g_rt_busy = false;
+        pthread_cond_broadcast(&g_rt_cond);
+        pthread_mutex_unlock(&g_rt_lock);
+    }
+    return NULL;
+}
+
+template <class T>
+const T* rt_copy(std::vector<T>& dst, const T* src, unsigned n) {
+    if (!src || n == 0) { dst.clear(); return NULL; }
+    dst.assign(src, src + n);
+    return &dst[0];
+}
+}  // namespace
+
+extern "C" void u360_plat_render_wait(void) {
+    if (!g_rt_started) return;
+    pthread_mutex_lock(&g_rt_lock);
+    if (g_rt_busy) {
+        double t = now_ms();
+        while (g_rt_busy) pthread_cond_wait(&g_rt_cond, &g_rt_lock);
+        g_rt_wait_ms += now_ms() - t;
+        ++g_rt_waits;
+    }
+    pthread_mutex_unlock(&g_rt_lock);
+}
+
 extern "C" void u360_plat_draw(const u360_frame* f) {
     if (f->loading & 0x40000000u) {   // the hourglass's frame recorded ahead: kept, not drawn
+        u360_plat_render_wait();
         GpuLock lock;
         record_loading(f);
         return;
     }
-    {
+    if (!g_rt_started && !g_rt_off) {
+        FILE* q = fopen("game:/syncdraw.txt", "rb");
+        if (q) { fclose(q); g_rt_off = true; logf("syncdraw.txt: frames drawn on the game's thread"); }
+        else {
+            pthread_t th;
+            if (pthread_create(&th, NULL, render_thread, NULL) == 0) { g_rt_started = true; logf("render thread: frames drawn while the game makes the next"); }
+            else g_rt_off = true;
+        }
+    }
+    if (g_rt_off) {
         GpuLock lock;
         draw_tween_locked();   // the last frame's in-between one, if the replay thread hasn't drawn it yet
         g_renderer->frame(f);
         record_loading(f);
         g_last_draw_ms = now_ms();
+        g_stage = "game";
+        return;
     }
+    u360_plat_render_wait();
+    g_rt_frame = *f;
+    g_rt_frame.views = rt_copy(g_rt_views, f->views, f->view_count);
+    g_rt_frame.items = rt_copy(g_rt_items, f->items, f->item_count);
+    g_rt_frame.vertices = rt_copy(g_rt_verts, f->vertices, f->vertex_count);
+    g_rt_frame.vertices3d = rt_copy(g_rt_verts3d, f->vertices3d, f->vertex3d_count);
+    g_rt_frame.blocks3d = rt_copy(g_rt_blocks, f->blocks3d, f->block3d_count * U360_BLOCK3D);
+    g_rt_frame.envs3d = rt_copy(g_rt_envs, f->envs3d, f->env3d_count * U360_ENV3D);
+    pthread_mutex_lock(&g_rt_lock);
+    g_rt_busy = true;
+    pthread_cond_broadcast(&g_rt_cond);
+    pthread_mutex_unlock(&g_rt_lock);
     g_stage = "game";
 }
 

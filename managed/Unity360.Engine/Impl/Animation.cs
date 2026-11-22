@@ -704,6 +704,30 @@ namespace Unity360.Engine
         public ControllerData Data;
         public AnimatorUpdateMode UpdateMode;
         public AnimatorCullingMode CullingMode;
+        internal bool SkipWrite;
+        List<NRenderer> cullRenderers;
+        int cullRenderersAt = -1, cullCreatedAt = -1;
+
+        /// <summary>One of the renderers under it was drawn last frame (or it has none, so it never culls).</summary>
+        internal bool SeenLastFrame()
+        {
+            if (cullRenderers == null || cullRenderersAt != NTransform.HierarchyVersion || cullCreatedAt != NRenderer.Created)
+            {
+                cullRenderers ??= new List<NRenderer>();
+                cullRenderers.Clear();
+                void Walk(NTransform t)
+                {
+                    foreach (var c in t.GameObject.Components) if (c is NRenderer r) cullRenderers.Add(r);
+                    for (int i = 0; i < t.Children.Count; i++) Walk(t.Children[i]);
+                }
+                if (GameObject != null) Walk(GameObject.Transform);
+                cullRenderersAt = NTransform.HierarchyVersion; cullCreatedAt = NRenderer.Created;
+            }
+            if (cullRenderers.Count == 0) return true;
+            int f = Clock.FrameCount;
+            foreach (var r in cullRenderers) if (!r.Destroyed && r.VisibleFrame >= f - 1) return true;
+            return false;
+        }
         public bool ApplyRootMotion;
         public float Speed = 1f;
         public bool Initialized;
@@ -1126,7 +1150,7 @@ namespace Unity360.Engine
                 }
                 Log.Line(sb.ToString());
             }
-            Apply();
+            if (!SkipWrite) Apply();   // culled (CullUpdateTransforms, off screen): its states move on, nothing written
             for (int li = 0; li < Layers.Length; li++) FireEvents(li);
         }
 
@@ -1689,11 +1713,29 @@ namespace Unity360.Engine
             {
                 case 4:
                     {
+                        // the same value as the transform holds: nothing written, nothing invalidated (an idle state's
+                        // constant pose invalidated every animated transform and all below it each frame: the world matrices,
+                        // the culling and the canvases' screen vertices were all made again, rp09)
                         var tr = tg.Transform;
-                        if (b.Attribute == 1) tr.LocalPosition = new Vector3(v[0], v[1], v[2]);
-                        else if (b.Attribute == 2) tr.LocalRotation = MathX.Normalize(new Quaternion(v[0], v[1], v[2], v[3]));
-                        else if (b.Attribute == 3) tr.LocalScale = new Vector3(v[0], v[1], v[2]);
-                        else if (b.Attribute == 4) tr.LocalRotation = MathX.FromEulerRad(new Vector3(v[0], v[1], v[2]) * Mathf.Deg2Rad);
+                        if (b.Attribute == 1)
+                        {
+                            var nv = new Vector3(v[0], v[1], v[2]);
+                            if (nv.x == tr.LocalPosition.x && nv.y == tr.LocalPosition.y && nv.z == tr.LocalPosition.z) break;
+                            tr.LocalPosition = nv;
+                        }
+                        else if (b.Attribute == 2 || b.Attribute == 4)
+                        {
+                            var q = b.Attribute == 2 ? MathX.Normalize(new Quaternion(v[0], v[1], v[2], v[3])) : MathX.FromEulerRad(new Vector3(v[0], v[1], v[2]) * Mathf.Deg2Rad);
+                            var o = tr.LocalRotation;
+                            if (q.x == o.x && q.y == o.y && q.z == o.z && q.w == o.w) break;
+                            tr.LocalRotation = q;
+                        }
+                        else if (b.Attribute == 3)
+                        {
+                            var nv = new Vector3(v[0], v[1], v[2]);
+                            if (nv.x == tr.LocalScale.x && nv.y == tr.LocalScale.y && nv.z == tr.LocalScale.z) break;
+                            tr.LocalScale = nv;
+                        }
                         tr.Invalidate();
                         break;
                     }
@@ -1872,6 +1914,9 @@ namespace Unity360.Engine
             ClipData.Retain(clips);
         }
 
+        /// <summary>Animators culled (not updated or not written) since the hosts last read it.</summary>
+        public static int CulledLast;
+
         public static void Step()
         {
             all.RemoveAll(a => { if (a.Destroyed) { set.Remove(a); return true; } return false; });
@@ -1884,6 +1929,15 @@ namespace Unity360.Engine
                 if (a.Destroyed || !a.Enabled || a.GameObject == null || !a.GameObject.ActiveInHierarchy) continue;
                 if (a.UpdateMode == AnimatorUpdateMode.Fixed) continue;
                 float dt = a.UpdateMode == AnimatorUpdateMode.UnscaledTime ? Clock.UnscaledDeltaTime : Clock.DeltaTime;
+                // Unity's culling mode: with none of its renderers drawn last frame, CullCompletely doesn't update it,
+                // CullUpdateTransforms updates its states but writes nothing (an animator without renderers always runs)
+                a.SkipWrite = false;
+                if (a.CullingMode != AnimatorCullingMode.AlwaysAnimate && Scene3D.EveryFrame && !a.SeenLastFrame())
+                {
+                    if (a.CullingMode == AnimatorCullingMode.CullCompletely) { CulledLast++; continue; }
+                    a.SkipWrite = true;
+                    CulledLast++;
+                }
                 a.Update(dt);
                 if (!a.Destroyed) a.ReadAheadNext();
             }

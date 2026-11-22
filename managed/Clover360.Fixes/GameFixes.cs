@@ -213,5 +213,72 @@ namespace Clover360.Fixes
             spinsCoins = coins; spinsCost = cost; spinsMax = max; spinsResult = r; spinsCached = true;
             return r;
         }
+
+        // ---- the save's cipher: one pass ----
+
+        /// <summary>
+        /// PlatformDataMaster.EncryptCustom / DecryptCustom: the same output in one pass. The game makes the key's mixed form
+        /// (array2) from the password alone and XORs the whole text with it 8-16 times over, each pass reading the input
+        /// text, not the last pass's result: every pass writes the same characters. On the console the passes through a
+        /// StringBuilder's indexer over a 120 KB save were most of a 400 ms stall at every save (opening the pause menu,
+        /// choosing the bet, rp09).
+        /// </summary>
+        [Replaces("Panik.PlatformDataMaster", "EncryptCustom")]
+        public static string EncryptCustom(string data, string password) => XorCipher(data, password, "Encrypting");
+
+        [Replaces("Panik.PlatformDataMaster", "DecryptCustom")]
+        public static string DecryptCustom(string cryptedData, string password) => XorCipher(cryptedData, password, "Decrypting");
+
+        static string XorCipher(string data, string password, string verb)
+        {
+            if (string.IsNullOrEmpty(data))
+            {
+                UnityEngine.Debug.LogWarning(verb + " empty data. Returning empty string.");
+                return "";
+            }
+            if (string.IsNullOrEmpty(password))
+            {
+                UnityEngine.Debug.LogWarning(verb + " with empty password. Returning empty string.");
+                return "";
+            }
+            char[] key = password.ToCharArray();
+            int n = key.Length;
+            var mixed = new char[n];
+            for (int j = 0; j < n; j++)
+            {
+                int shift = UnityEngine.Mathf.Abs(key[j] % n);
+                int at = UnityEngine.Mathf.FloorToInt(UnityEngine.Mathf.Repeat(j + shift, n));
+                mixed[j] = (char)(key[at] ^ key[j]);
+            }
+            var outc = new char[data.Length];
+            for (int k = 0; k < outc.Length; k++) outc[k] = (char)(data[k] ^ mixed[k % n]);
+            return new string(outc);
+        }
+
+        // ---- the slot machine's auto spin: one lever pull a spin ----
+
+        /// <summary>
+        /// GameplayMaster.FCall_SlotSpinTry: the game's rule, without its auto-spin branch's own lever pull and sound. The
+        /// spin pulls the lever (SlotMachineScript's spin coroutine, after the charms' trigger animations); the auto-spin
+        /// branch (unused by the game, the port's Auto Mode) pulled it first as well: twice whenever a charm triggered
+        /// (the second pull then came after its animation; otherwise it fell inside the first and was not seen).
+        /// </summary>
+        [Replaces("GameplayMaster", "FCall_SlotSpinTry")]
+        public static void FCall_SlotSpinTry(GameplayMaster self, bool calledByAutoSpin)
+        {
+            var slot = SlotMachineScript.instance;
+            if (SlotMachineScript.StateGet() == SlotMachineScript.State.idle && !SlotMachineScript.IsSpinning() && (!slot.IsAutoSpinning() || calledByAutoSpin)
+                && !DialogueScript.IsEnabled() && GameplayData.SpinsLeftGet() > 0)
+            {
+                GameplayData.SpinConsume();
+                GeneralUiScript.CoinsTextForceUpdate();
+                slot.Spin();
+            }
+            else
+            {
+                Panik.Sound.Play3D("SoundMenuError", slot.transform.position + new UnityEngine.Vector3(0f, 1f, 0f), 10f);
+                Panik.CameraGame.Shake(1f);
+            }
+        }
     }
 }

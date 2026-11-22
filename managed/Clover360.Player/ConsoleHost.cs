@@ -506,10 +506,11 @@ namespace Clover360.Player
                 Array.Clear(PlayerLoop.PhaseMs);
                 Array.Clear(PlayerLoop.PhaseBytes);
                 if (n % 600 == 0)
-                    Console.WriteLine($"CONSOLE frame {n} scene={Unity360.Engine.Scenes.Active?.Name} heap {GC.GetTotalMemory(false) >> 20} MB exceptions {Exceptions.Count}; "
+                    Console.WriteLine($"CONSOLE frame {n} scene={Unity360.Engine.Scenes.Active?.Name} heap {GC.GetTotalMemory(false) >> 20} MB exceptions {Exceptions.Count}; animators culled {Animators.CulledLast / 600.0:0.#} a frame; "
                         + $"GCs {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (gen0/1/2), paused {(long)GC.GetTotalPauseDuration().TotalMilliseconds} ms in all; "
                         + $"converted files {ChobFile.LoadedFiles} ({ChobFile.LoadedBytes >> 20} MB, objects read {ChobFile.ObjectReads} ({ChobFile.ObjectBytes >> 20} MB) in {ChobFile.BlockReads} block reads)"
                         + $", trees dropped {ChobObject.TreesDropped}, parsed again {ChobObject.TreesReparsed}");
+                if (n % 600 == 0) Animators.CulledLast = 0;
             }
             return 0;
         }
@@ -582,6 +583,7 @@ namespace Clover360.Player
             Unity360.Engine.SceneLoader.CollectEveryBytes = 32L << 20;   // collections while scenes load (the memory's peak stays)
             RenderList.HostTransforms = !managedDraw;   // sprites' vertices go to the host untransformed
             Scene3D.SkinOnHost = true;   // skinned meshes posed in C (u360_draw3d.inc mesh_skin)
+            Scene3D.EveryFrame = true;   // the views are built every frame: animators cull by their renderers' visibility
             Scene3D.SpritesAsMeshes = true;   // sprites and world-space canvas meshes kept as meshes too (the GPU's path)
             step = "long.Parse and ToString";
             foreach (var s in new[] { "5848540871337674781", "-2592357432173453771", "4294967296", "-4294967296", "2147483648", "-1" })

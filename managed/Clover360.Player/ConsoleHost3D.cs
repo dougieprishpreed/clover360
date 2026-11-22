@@ -54,6 +54,21 @@ namespace Clover360.Player
             return psx;
         }
         static float SnapGrid => Snap >= 0f ? Snap : ShaderProps.Globals.Floats.TryGetValue(snapDetailId, out var g) ? g : 0f;
+        static readonly int vertexInaccuracyId = ShaderProps.Id("_VertexInaccuracy"), camPosFlagId = ShaderProps.Id("_CamPos");
+
+        /// <summary>
+        /// PS1Shader's WORLD_SPACE_SNAPPING grid, cells a unit, as its vertex shader (DXBC) has it: a step of detail / 2048,
+        /// detail the material's _VertexInaccuracy, or the global _VertexSnappingDetail when that is negative (PSXEffects:
+        /// vertexInaccuracy / 2, 32 in the room: 64 cells a unit; 207 of the room's materials ask 16, 24 ask 8). It was the
+        /// global value as cells (32) for every material: twice to eight times coarser (rp09: decals and shadows
+        /// flickering against what they lie on, charms wobbling in the trigger animation). 0: off.
+        /// </summary>
+        static float SnapCells(MaterialState ms)
+        {
+            if (Snap >= 0f) return Snap;
+            float detail = ms != null && ms.Floats.TryGetValue(vertexInaccuracyId, out var mv) && mv >= 0f ? mv : SnapGrid;
+            return detail > 0f ? 2048f / detail : 0f;
+        }
 
         static Uploaded Upload(MeshData d)
         {
@@ -226,6 +241,9 @@ namespace Clover360.Player
                 o[7] = l.Range;
             }
             *(Matrix4x4*)(e + 107) = v.Proj * v.ViewM;   // column-major, as the draws' matrices
+            // the snap grid's anchor: the camera (PSXEffects' camSnapping, _CamPos 1), else the world's origin
+            bool camAnchor = ShaderProps.Globals.Floats.TryGetValue(camPosFlagId, out var cp) && cp > 0.5f;
+            e[123] = camAnchor ? v.Eye.x : 0f; e[124] = camAnchor ? v.Eye.y : 0f; e[125] = camAnchor ? v.Eye.z : 0f;
             DrawEnv(e);
         }
 
@@ -265,7 +283,7 @@ namespace Clover360.Player
             // one texel of its atlas through the console's clamping samplers, the LED line's scanlines (a RawImage of uv
             // height 2) one row over the letters' tops (rp06); sprites stay clamped (sprite pages)
             if (d.Texture != null && d.Kind != 1 && d.Kind != 4 && (flags & 32) == 0) flags |= Icalls.RepeatBits(d.Texture) << 7;   // 128 U, 256 V
-            var mvp = vp * d.World;
+            var mvp = d.HasMvp ? d.Mvp : vp * d.World;
             a[0] = 0; a[1] = 0; a[2] = 0; a[3] = tex;
             f[5] = Cutoff(ms);
             // column-major, as Matrix4x4 lays out its fields (m00 m10 m20 m30 m01 ...): copied whole
@@ -275,7 +293,7 @@ namespace Clover360.Player
             f[26] = w.m10; f[27] = w.m11; f[28] = w.m12; f[29] = w.m13;
             f[30] = w.m20; f[31] = w.m21; f[32] = w.m22; f[33] = w.m23;
             f[34] = d.Color.r; f[35] = d.Color.g; f[36] = d.Color.b; f[37] = d.Color.a;
-            f[38] = (d.Kind == 0 || d.Kind == 3 || d.Kind == 4) && PsxSnapped(ms) ? SnapGrid : 0f;
+            f[38] = (d.Kind == 0 || d.Kind == 3 || d.Kind == 4) && PsxSnapped(ms) ? SnapCells(ms) : 0f;
             a[39] = d.Kind == 4 && d.Pass == 0 ? 2 : 0;   // cull: the old hull's front faces
             // a PS1Shader material culling faces (keyword BFC, Cull [_Cul]: Unity's 1 front, 2 back): the alarm siren's dome
             // hid its light behind its own back faces (rp07)
@@ -336,7 +354,7 @@ namespace Clover360.Player
         static void DrawFrame3D(List<RenderList.View> ui)
         {
             float* vh = stackalloc float[13];
-            float* env = stackalloc float[11 + 8 * 12 + 16];   // the view-projection at 107 (u360_draw3d.inc)
+            float* env = stackalloc float[11 + 8 * 12 + 16 + 3];   // the view-projection at 107, the snap anchor at 123 (u360_draw3d.inc)
             int* a = stackalloc int[ItemSlots > 52 ? ItemSlots : 52];
             int* m = stackalloc int[52];
             var views = Scene3D.Build();

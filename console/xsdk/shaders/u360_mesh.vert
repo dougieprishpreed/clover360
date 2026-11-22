@@ -20,13 +20,15 @@ layout(set = 1, binding = 0) uniform Draw {
     vec4 w0, w1, w2;   // the world matrix's rows 0-2
     vec4 tint;
     vec4 params;       // lit, additive, the blend alpha (mode 42's cutoff), 1 when the mesh has no normals
+    vec4 sdf;          // TextMesh Pro (mode 44, meshsdf.frag): v_blend.r its edge, .g its sharpness; the uv offset (an underlay's)
+    vec4 sdf2;         // x 1: an underlay (the vertex colour's alpha alone)
 } D;
 
 layout(set = 2, binding = 0) uniform Env {
     vec4 ambient;            // rgb, fog mode (0 off, 1 linear, 2 exp, 3 exp2)
     vec4 fog;                // linear: f = x w + y; z density
     vec4 fogColor;
-    vec4 snap;               // grid, 1 / grid (0 off)
+    vec4 snap;               // grid, 1 / grid (0 off), the grid's anchor x and y (z: fogColor.w): the camera
     vec4 lightPos[8];        // xyz, w 1 for a directional light (xyz towards it), else a point light at xyz
     vec4 lightColor[8];      // rgb (colour x intensity), w range
     mat4 vp;                 // the view-projection (the world snap)
@@ -59,8 +61,8 @@ void main() {
     // CloverPit renders in linear colour space: the ambient and the lights come linear (the glue's draw_env), a
     // lit vertex's colour x light goes back to the sRGB-like frame buffer by 1/2.2 (the texture's own value then
     // multiplies it exactly as Unity's linear product would, encoded). Unlit draws keep their colours.
-    vec3 lc = exp2(log2(max(a_color.rgb * light, vec3(1e-6))) * 0.45454545);
-    vec4 c = D.tint * vec4(mix(a_color.rgb, lc, D.params.x), a_color.a);
+    vec3 vrgb = mix(a_color.rgb, vec3(1.0), D.sdf2.x);
+    vec4 c = D.tint * vec4(mix(vrgb, exp2(log2(max(vrgb * light, vec3(1e-6))) * 0.45454545), D.params.x), a_color.a);
 
     float w = clip.w;
     float wf = max(w, 0.0);   // behind the eye exp2 would overflow, and a select passes on the side it drops
@@ -79,12 +81,13 @@ void main() {
     c.rgb = mix(fogged, c.rgb * f, D.params.y);   // additive fades to nothing
 
     float on = step(0.5, E.snap.x);
-    vec3 step3 = floor(wp * E.snap.x + 0.5) * E.snap.y - wp;
+    vec3 ap = wp + vec3(E.snap.z, E.snap.w, E.fogColor.w);   // PS1Shader snaps relative to the camera (camSnapping)
+    vec3 step3 = floor(ap * E.snap.x + 0.5) * E.snap.y - ap;
     clip = clip + (E.vp * vec4(step3, 0.0)) * on;
 
     float flip = T.viewport.y < 0.0 ? -1.0 : 1.0;
     gl_Position = vec4(clip.x, clip.y * flip, (clip.z + clip.w) * 0.5, clip.w);
     v_color = clamp(c, 0.0, 1.0);
-    v_uv = a_uv;
-    v_blend = vec4(1.0, 1.0, 1.0, D.params.z);
+    v_uv = a_uv + D.sdf.zw;
+    v_blend = vec4(D.sdf.x, D.sdf.y, 1.0, D.params.z);
 }

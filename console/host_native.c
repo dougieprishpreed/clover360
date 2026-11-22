@@ -302,6 +302,8 @@ static FILE* dump_file;
 static FILE* dump_keys;   /* <file>.keys: "id key" for each texture as the platform got it */
 static long dump_every;
 
+void u360_plat_render_wait(void) {}
+
 void u360_plat_draw(const u360_frame* f) {
     unsigned v, i;
     if (f->loading & 0x40000000u) {   /* the console keeps these, it doesn't draw them */

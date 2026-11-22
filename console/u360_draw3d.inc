@@ -73,6 +73,7 @@ static struct {
     unsigned lights;
     light3d light[8];
     float vp[16];   /* the view's view-projection, the camera's rect folded in (the world snap) */
+    float anchor[3];   /* the snap grid's origin: the camera (PSXEffects' camSnapping), else 0 */
 } env3d;
 
 const u360_mesh3d* u360_mesh3d_at(unsigned id) {
@@ -103,6 +104,7 @@ static mesh3d* mesh_slot(U32 id) {
 }
 
 void i4_u3609_meshX5Fdata(wasmModuleInstance* inst, U32 id, U32 version, U32 n, U32 pos, U32 nrm, U32 uv, U32 col, U32 ni, U32 idx) {
+    u360_plat_render_wait();   /* the render thread may still read the last frame's meshes */
     mesh3d* m;
     U32 i;
     const U8* s;
@@ -151,6 +153,7 @@ U32 i4_u36012_meshX5Fversion(wasmModuleInstance* inst, U32 id) {
 }
 
 void i4_u36012_meshX5Fweights(wasmModuleInstance* inst, U32 id, U32 n, U32 bones, U32 weights) {
+    u360_plat_render_wait();   /* the render thread may still read the last frame's meshes */
     mesh3d* m;
     const U8 *b, *w;
     U32 i;
@@ -173,6 +176,7 @@ void i4_u36012_meshX5Fweights(wasmModuleInstance* inst, U32 id, U32 n, U32 bones
 
 /* NSkinnedMeshRenderer.Posed's arithmetic, in the same order (a bone's point times its weight, summed bone 0 to 3). */
 void i4_u3609_meshX5Fskin(wasmModuleInstance* inst, U32 dst, U32 src, U32 nbones, U32 mats) {
+    u360_plat_render_wait();   /* the render thread may still read the last frame's meshes */
     static float* sk;
     static unsigned sk_cap;
     const mesh3d* s;
@@ -271,6 +275,7 @@ static int env_block(float snap) {
     e[6] = env3d.fd;
     e[8] = env3d.fr; e[9] = env3d.fg; e[10] = env3d.fb;
     e[12] = snap; e[13] = snap > 0.0f ? 1.0f / snap : 0.0f;
+    e[14] = env3d.anchor[0]; e[15] = env3d.anchor[1]; e[11] = env3d.anchor[2];   /* snap.zw, fogColor.w */
     memcpy(e + 80, env3d.vp, 16 * sizeof(float));
     for (i = 0; i < env3d.lights; i++) {
         const light3d* l = &env3d.light[i];
@@ -309,6 +314,9 @@ void i4_u3608_drawX5Fenv(wasmModuleInstance* inst, U32 args) {
         for (i = 0; i < 16; i++) env3d.vp[i] = lef(p + 428 + 4 * i);
         if (draw_view_count > 0) fold_view_rect(env3d.vp);
     }
+    env3d.anchor[0] = env3d.anchor[1] = env3d.anchor[2] = 0.0f;
+    if (srt_mem_ok(args, 492 + 12))
+        for (i = 0; i < 3; i++) env3d.anchor[i] = lef(p + 492 + 4 * i);
     draw_env_cur = -1;   /* the next GPU draw makes this env's block */
 }
 
@@ -375,8 +383,8 @@ static void vertex3d(u360_vertex3d* o, const float* mvp, const float* w, const f
         float wx = w[0] * x + w[1] * y + w[2] * z + w[3];
         float wy = w[4] * x + w[5] * y + w[6] * z + w[7];
         float wz = w[8] * x + w[9] * y + w[10] * z + w[11];
-        float inv = 1.0f / snap;
-        float dx = (float)floor(wx * snap + 0.5f) * inv - wx, dy = (float)floor(wy * snap + 0.5f) * inv - wy, dz = (float)floor(wz * snap + 0.5f) * inv - wz;
+        float inv = 1.0f / snap, ax = wx + env3d.anchor[0], ay = wy + env3d.anchor[1], az = wz + env3d.anchor[2];
+        float dx = (float)floor(ax * snap + 0.5f) * inv - ax, dy = (float)floor(ay * snap + 0.5f) * inv - ay, dz = (float)floor(az * snap + 0.5f) * inv - az;
         cx += V[0] * dx + V[4] * dy + V[8] * dz;
         cy += V[1] * dx + V[5] * dy + V[9] * dz;
         cz += V[2] * dx + V[6] * dy + V[10] * dz;
@@ -425,6 +433,7 @@ static void gpu_vs_ref(const float* D, const float* E, const float* pos, const f
     {
         /* linear light, its product with the vertex colour encoded by 1/2.2; unlit draws keep their colours */
         float a0 = col ? col[0] / 255.0f : 1.0f, a1 = col ? col[1] / 255.0f : 1.0f, a2 = col ? col[2] / 255.0f : 1.0f;
+        if (D[40] >= 0.5f) a0 = a1 = a2 = 1.0f;   /* an underlay: the vertex colour's alpha alone */
         float e0 = (float)exp2(log2(a0 * lr > 1e-6f ? a0 * lr : 1e-6f) * 0.45454545f);
         float e1 = (float)exp2(log2(a1 * lg > 1e-6f ? a1 * lg : 1e-6f) * 0.45454545f);
         float e2 = (float)exp2(log2(a2 * lb > 1e-6f ? a2 * lb : 1e-6f) * 0.45454545f);
@@ -459,8 +468,9 @@ static void gpu_vs_ref(const float* D, const float* E, const float* pos, const f
         float wx = W[0] * px + W[1] * py + W[2] * pz + W[3];
         float wy = W[4] * px + W[5] * py + W[6] * pz + W[7];
         float wz = W[8] * px + W[9] * py + W[10] * pz + W[11];
-        float dx = (float)floor(wx * E[12] + 0.5f) * E[13] - wx, dy = (float)floor(wy * E[12] + 0.5f) * E[13] - wy;
-        float dz = (float)floor(wz * E[12] + 0.5f) * E[13] - wz;
+        float ax = wx + E[14], ay = wy + E[15], az = wz + E[11];   /* the grid's anchor (the camera) */
+        float dx = (float)floor(ax * E[12] + 0.5f) * E[13] - ax, dy = (float)floor(ay * E[12] + 0.5f) * E[13] - ay;
+        float dz = (float)floor(az * E[12] + 0.5f) * E[13] - az;
         cx += (V[0] * dx + V[4] * dy + V[8] * dz) * s;
         cy += (V[1] * dx + V[5] * dy + V[9] * dz) * s;
         cz += (V[2] * dx + V[6] * dy + V[10] * dz) * s;
@@ -533,7 +543,7 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     if (check3d < 0) check3d = getenv("U360_CHECK3D") && *getenv("U360_CHECK3D") == '1';
 #endif
     /* SDF text's edge and sharpness ride on its vertices (below); culling only for the modes with culling pipelines */
-    if (m && u360_gpu_meshes && mode != 44 && (!cull || mode == 40 || mode == 42 || mode == 50)) {
+    if (m && u360_gpu_meshes && (!cull || mode == 40 || mode == 42 || mode == 50)) {
         /* the GPU's draw: the mesh, its index range and its constants (u360_mesh.vert) */
         float* b;
         int env = env_block(snap);
@@ -546,6 +556,15 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
         b[33] = (flags & 8) ? 1.0f : 0.0f;
         b[34] = mode == 42 || mode == 50 ? unorm8(cutoff) / 255.0f : 1.0f;
         b[35] = m->m.nrm ? 0.0f : 1.0f;
+        /* TextMesh Pro's edge and sharpness (the CPU path's blend bytes, the same quantizing), its uv offset, an underlay */
+        if (mode == 44) {
+            float sq = sdf_scale * 4.0f + 0.5f;
+            b[36] = unorm8(cutoff) / 255.0f;
+            b[37] = (float)(U8)(sq < 1.0f ? 1.0f : sq > 255.0f ? 255.0f : sq) / 255.0f;
+        } else b[36] = b[37] = 1.0f;
+        b[38] = sdf_du; b[39] = sdf_dv;
+        b[40] = (flags & 2048) ? 1.0f : 0.0f;
+        b[41] = b[42] = b[43] = 0.0f;
         it = &draw_items[draw_item_count++];
         memset(it, 0, sizeof(*it));
         it->texture = tex >= 0 ? draw_texture(tex) : -1;

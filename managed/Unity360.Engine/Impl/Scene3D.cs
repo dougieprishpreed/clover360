@@ -276,6 +276,9 @@ namespace Unity360.Engine
             public MeshData Mesh;
             public int SubMesh;
             public Matrix4x4 World;
+            /// <summary>The view's projection x World when HasMvp (kept with the renderer's culling, Scene3D.CullSlots).</summary>
+            public Matrix4x4 Mvp;
+            public bool HasMvp;
             public Material Material;
             public MaterialState Mat;
             public Texture Texture;
@@ -303,7 +306,7 @@ namespace Unity360.Engine
 
             internal void Reset()
             {
-                Centered = false; Pass = 0;
+                Centered = false; Pass = 0; HasMvp = false;
                 Mesh = null; SubMesh = 0; World = default; Material = null; Mat = null; Texture = null; Color = Color.white;
                 Queue = 0; Distance = 0f; Kind = 0; Vertices = null; Uv = null; Colors = null; Triangles = null; Renderer = null;
                 Skin = null; Name = null; Sequence = 0; SortLayer = SortOrder = 0;
@@ -386,9 +389,56 @@ namespace Unity360.Engine
         }
 
         static int defaultLayer = -1;
+
+        /// <summary>
+        /// The renderers of a list whose objects are scene objects and active, listed again only when the list's count,
+        /// an object's activation or the hierarchy changes (each frame then asks only enabled and destroyed). The sprite
+        /// renderers' scan, every pooled one asked its whole hierarchy, was most of 7% of a slot frame (rp09).
+        /// </summary>
+        sealed class ActiveList<T> where T : NRenderer
+        {
+            readonly List<T> active = new List<T>();
+            int count = -1, activeAt = -1, hierAt = -1, assetAt = -1, createdAt = -1;
+            object of;
+            public List<T> Of(List<T> all)
+            {
+                if (all.Count != count || NGameObject.ActiveVersion != activeAt || NTransform.HierarchyVersion != hierAt
+                    || NGameObject.AssetVersion != assetAt || NRenderer.Created != createdAt || !ReferenceEquals(of, all))
+                {
+                    active.Clear();
+                    foreach (var r in all)
+                        if (!r.Destroyed && r.GameObject != null && !r.GameObject.IsAsset && r.GameObject.ActiveInHierarchy) active.Add(r);
+                    count = all.Count; activeAt = NGameObject.ActiveVersion; hierAt = NTransform.HierarchyVersion; assetAt = NGameObject.AssetVersion;
+                    createdAt = NRenderer.Created; of = all;
+                }
+                return active;
+            }
+        }
+        static readonly ActiveList<NSkinnedMeshRenderer> activeSkinned = new ActiveList<NSkinnedMeshRenderer>();
+        static readonly ActiveList<NLineRenderer> activeLines = new ActiveList<NLineRenderer>();
+        static readonly ActiveList<NSpriteRenderer> activeSprites = new ActiveList<NSpriteRenderer>();
+        static Matrix4x4 mvpNow;
+        static bool hasMvpNow;
+
+        static bool SameMatrix(in Matrix4x4 a, in Matrix4x4 b) =>
+            a.m00 == b.m00 && a.m01 == b.m01 && a.m02 == b.m02 && a.m03 == b.m03 && a.m10 == b.m10 && a.m11 == b.m11 && a.m12 == b.m12 && a.m13 == b.m13
+            && a.m20 == b.m20 && a.m21 == b.m21 && a.m22 == b.m22 && a.m23 == b.m23 && a.m30 == b.m30 && a.m31 == b.m31 && a.m32 == b.m32 && a.m33 == b.m33;
+
+        sealed class CullSlots
+        {
+            public readonly int[] WorldVer = { -1, -1, -1, -1, -1, -1, -1, -1 }, VpStamp = new int[8], MdVer = new int[8];
+            public readonly MeshData[] Md = new MeshData[8];
+            public readonly bool[] Culled = new bool[8];
+            public readonly Matrix4x4[] Mvp = new Matrix4x4[8];
+        }
+        // each view slot's camera transform: a stamp that changes when its view-projection does
+        static readonly Matrix4x4[] slotVp = new Matrix4x4[8];
+        static readonly int[] vpStamp = { 1, 1, 1, 1, 1, 1, 1, 1 };
         static readonly List<NMeshRenderer> sceneMeshes = new List<NMeshRenderer>();
         static int sceneMeshesCount = -1, sceneMeshesAssets = -1;
         static bool sceneMeshesDead;
+        static int sceneMeshesBuilt, activeMeshesAt = -1, activeHierAt = -1, activeMeshesOf = -1, sceneMeshesCreated = -1;
+        static readonly List<NMeshRenderer> activeMeshes = new List<NMeshRenderer>();
 
         static void Add(View v, Draw d)
         {
@@ -454,6 +504,10 @@ namespace Unity360.Engine
         static bool Live(NRenderer r) =>
             !r.Destroyed && r.Enabled && r.GameObject != null && !r.GameObject.IsAsset && r.GameObject.ActiveInHierarchy;
 
+        /// <summary>The host builds the views every frame (the console): renderers' VisibleFrame is current, and animators
+        /// cull by it (NAnimator's culling mode).</summary>
+        public static bool EveryFrame;
+
         public static List<View> Build()
         {
             views.Clear();
@@ -467,22 +521,36 @@ namespace Unity360.Engine
             // the scene's mesh renderers (prefab assets' left out), listed again only when renderers come or go or an
             // object stops or starts being an asset: the scan over every renderer, assets too, was 5% of a slot frame
             var all = Typed.MeshRenderers;
-            if (all.Count != sceneMeshesCount || NGameObject.AssetVersion != sceneMeshesAssets || sceneMeshesDead)
+            if (all.Count != sceneMeshesCount || NGameObject.AssetVersion != sceneMeshesAssets || sceneMeshesDead || NRenderer.Created != sceneMeshesCreated)
             {
                 sceneMeshes.Clear();
                 foreach (var r in all) if (!r.Destroyed && r.GameObject != null && !r.GameObject.IsAsset) sceneMeshes.Add(r);
-                sceneMeshesCount = all.Count; sceneMeshesAssets = NGameObject.AssetVersion; sceneMeshesDead = false;
+                sceneMeshesCount = all.Count; sceneMeshesAssets = NGameObject.AssetVersion; sceneMeshesDead = false; sceneMeshesBuilt++;
+                sceneMeshesCreated = NRenderer.Created;
             }
-            for (int i = 0; i < sceneMeshes.Count; i++)
+            // the ones whose objects are active, listed again only when an object's activation or the hierarchy changes
+            // (each frame then asks only enabled and destroyed); the scan was 4% of a slot frame on host_native (rp09)
+            if (activeMeshesAt != NGameObject.ActiveVersion || activeHierAt != NTransform.HierarchyVersion || activeMeshesOf != sceneMeshesBuilt)
             {
-                var r = sceneMeshes[i];
-                if (r.Destroyed) { sceneMeshesDead = true; continue; }
-                if (Live(r)) liveMeshes.Add(r);
+                activeMeshes.Clear();
+                for (int i = 0; i < sceneMeshes.Count; i++)
+                {
+                    var r = sceneMeshes[i];
+                    if (r.Destroyed) { sceneMeshesDead = true; continue; }
+                    if (r.GameObject != null && !r.GameObject.IsAsset && r.GameObject.ActiveInHierarchy) activeMeshes.Add(r);
+                }
+                activeMeshesAt = NGameObject.ActiveVersion; activeHierAt = NTransform.HierarchyVersion; activeMeshesOf = sceneMeshesBuilt;
             }
-            foreach (var r in skinned) if (Live(r)) liveMeshes.Add(r);
-            foreach (var r in lines) if (Live(r) && r.Positions.Length >= 2) liveMeshes.Add(r);
+            for (int i = 0; i < activeMeshes.Count; i++)
+            {
+                var r = activeMeshes[i];
+                if (r.Destroyed) { sceneMeshesDead = true; continue; }
+                if (r.Enabled) liveMeshes.Add(r);
+            }
+            foreach (var r in activeSkinned.Of(skinned)) if (!r.Destroyed && r.Enabled) liveMeshes.Add(r);
+            foreach (var r in activeLines.Of(lines)) if (!r.Destroyed && r.Enabled && r.Positions.Length >= 2) liveMeshes.Add(r);
             liveSprites.Clear();
-            foreach (var r in Typed.SpriteRenderers) if (r.Sprite != null && Live(r)) liveSprites.Add(r);
+            foreach (var r in activeSprites.Of(Typed.SpriteRenderers)) if (!r.Destroyed && r.Enabled && r.Sprite != null) liveSprites.Add(r);
             screenCanvases.Clear();
             liveCanvases.Clear();
             foreach (var cv in Typed.Canvases)
@@ -502,6 +570,10 @@ namespace Unity360.Engine
                 v.Camera = cam; v.ViewM = cam.WorldToCamera; v.Proj = cam.Projection; v.VP = v.Proj * v.ViewM; v.Pixel = cam.PixelRect; v.Target = cam.Target;
                 v.Clear = cam.ClearFlags; v.Background = cam.Background; v.Eye = cam.GameObject.Transform.Position;
                 v.Opaque.Clear(); v.Transparent.Clear(); v.OverUi.Clear(); v.Lights.Clear();
+                {
+                    int slot = views.Count & 7;
+                    if (!SameMatrix(slotVp[slot], v.VP)) { slotVp[slot] = v.VP; vpStamp[slot]++; }
+                }
                 foreach (var l in NLight.All)
                     if (!l.Destroyed && l.Enabled && l.GameObject.ActiveInHierarchy && !l.GameObject.IsAsset && (l.CullingMask & cam.CullingMask) != 0) v.Lights.Add(l);
                 int mask = cam.CullingMask;
@@ -590,8 +662,25 @@ namespace Unity360.Engine
                 md = mf.Data;
             }
             if (md == null || md.Vertices.Length == 0) return;
-            var world = r.GameObject.Transform.LocalToWorld;
-            if (kind == 0 && Culled(v.VP, world, md.Bounds)) { CulledDraws++; return; }
+            var tr0 = r.GameObject.Transform;
+            var world = tr0.LocalToWorld;
+            if (kind == 0)
+            {
+                // the culling kept while the world matrix, the mesh and the camera stay: the room's static meshes against
+                // a still camera (slot play) were culled again every frame (5% of a slot frame on host_native, rp09)
+                int slot = views.Count & 7;
+                var cs = r.CullCache as CullSlots;
+                if (cs == null) r.CullCache = cs = new CullSlots();
+                if (cs.WorldVer[slot] != tr0.WorldVersion || cs.VpStamp[slot] != vpStamp[slot] || !ReferenceEquals(cs.Md[slot], md) || cs.MdVer[slot] != md.Version)
+                {
+                    cs.Mvp[slot] = v.VP * world;
+                    cs.Culled[slot] = Culled(v.VP, world, md.Bounds);
+                    cs.WorldVer[slot] = tr0.WorldVersion; cs.VpStamp[slot] = vpStamp[slot]; cs.Md[slot] = md; cs.MdVer[slot] = md.Version;
+                }
+                if (cs.Culled[slot]) { CulledDraws++; return; }
+                mvpNow = cs.Mvp[slot]; hasMvpNow = true;
+            }
+            else hasMvpNow = false;
             // Skinned meshes by their m_AABB in the root bone's space: the slot's 150 pooled reel symbols and the charms'
             // trigger animations were posed and drawn by every camera every frame (750-1,025 draws a frame in slot play).
             bool centered = false;
@@ -603,9 +692,12 @@ namespace Unity360.Engine
                 if (Culled(v.VP, frame, skr.LocalBounds)) { CulledDraws++; return; }
                 centered = true; center = frame.MultiplyPoint3x4(skr.LocalBounds.center);
             }
+            r.VisibleFrame = Clock.FrameCount;
             // Unity draws a renderer's materials beyond its submeshes on its last submesh (Quick Outline adds its mask and fill
-            // materials so, after a submesh of every triangle).
-            int subs = md.SubMeshes.Count, draws = Math.Max(subs, r.Materials.Length);
+            // materials so, after a submesh of every triangle), and no submesh beyond its materials (charms carry spare
+            // submeshes: Grandma's Purse's third, a coin-textured shell, drawn with its last material fought the purse for
+            // depth and turned it yellow as the camera moved, rp09).
+            int subs = md.SubMeshes.Count, draws = r.Materials.Length;
             for (int s = 0; s < draws; s++)
             {
                 int sub = Math.Min(s, subs - 1);
@@ -633,6 +725,7 @@ namespace Unity360.Engine
                 }
                 var d = NewDraw();
                 d.Mesh = md; d.SubMesh = sub; d.World = world; d.Material = mat; d.Mat = ms; d.Kind = kind; d.Renderer = (Renderer)r.Managed; d.Skin = skin;
+                if (hasMvpNow) { d.Mvp = mvpNow; d.HasMvp = true; }
                 d.Texture = ms != null && ms.Textures.TryGetValue(mainTexId, out var tx) ? tx : null;
                 d.Color = ms != null && ms.Vectors.TryGetValue(colorId, out var col) ? (Color)col : Color.white;
                 d.Queue = QueueOf(ms, mat); d.Name = r.Name;
@@ -754,6 +847,7 @@ namespace Unity360.Engine
             if (traceLines && Clock.FrameCount % 30 == 0)
                 Log.Line($"LINEDRAW f{Clock.FrameCount} {r.GameObject.Name} cam {v.Camera.Name} slot {views.Count & 7} strip {System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s)} at {s.W[0]} culled {culled}");
             if (culled) { CulledDraws++; return; }
+            r.VisibleFrame = Clock.FrameCount;
             Vector3 forward = tr.Rotation * Vector3.forward;
             Vector3 Axis(Vector3 at) => r.Alignment == 1 ? forward : (v.Eye - at).normalized;
             Vector3 Side(Vector3 dir, Vector3 at) { var c = Vector3.Cross(dir, Axis(at)); float m = c.magnitude; return m > 1e-8f ? c / m : Vector3.zero; }
@@ -1124,6 +1218,7 @@ namespace Unity360.Engine
                 if (r.FlipX || r.FlipY) { var c = lb.center; lb.center = new Vector3(r.FlipX ? -c.x : c.x, r.FlipY ? -c.y : c.y, c.z); }
                 if (Culled(v.VP, r.GameObject.Transform.LocalToWorld, lb)) { CulledDraws++; return; }
                 spriteCenter = r.GameObject.Transform.LocalToWorld.MultiplyPoint3x4(lb.center);
+                r.VisibleFrame = Clock.FrameCount;
             }
             var uv = Sprites.RenderUvs(r.Sprite);
             if (SpritesAsMeshes)

@@ -437,11 +437,55 @@ Done:
 Not reproduced: "Start round!" over the end-of-round memo (PC: no prompt through the same sequence; the console log's
 PROMPT lines will say). Seen on PC: the slot's brown column dividers break around each symbol row (not the shadows).
 
-## Next (after rp08)
+## Ninth console run (rp09, 2026-11-21; log, 18 shots and the save in work/rp09, retail ATM shot work/retail/rp09_atm.jpg)
 
-1. Console checks of rp08: the alarm (mottled red dome, inner reflector), the phone call's handset bright, scoring
-   squares on every scoring icon, the train sliding in before one lever pull, BFC objects (the GPU culling: inside-out
-   would mean the winding guess is wrong: main.cpp drop_ccw), the log's PROMPT lines around the end-of-round memo, FPS.
+User report: lighting fine now; coin insert plays; FPS good walking, slot play still slow (log: room ~40 ms, slot 57-69 ms:
+update 11, animators 7.5, ui 5, list 6.5, submit 28-35 of which the C host ~8); the lever pulled twice with charm
+triggers; assets vanishing after long play; ~400 ms stall choosing the bet and opening the pause menu; the bet menu's
+highlight blinking as it opens; flicker of decals/shadows/door handle (02/03/07/11/13/14), the table polaroid without its
+picture (01), part of the computer's keyboard black unless hovered (04), Grandma's Purse / Golden Treasure turning
+yellow (05/06/15/16/18), charms wobbling in their trigger animation (12), pause menu papers jumbled (08/09), the ATM
+screen striped orange (10, Steam clean), "Start round!" over the end of round (17); the logo videos low-res. Goal set:
+locked 60 (else 30 shown at 60), latency acceptable; a deep performance pass before each XEX; trim the 100 MB XEX.
+
+Done:
+- Double lever pull: GameplayMaster.FCall_SlotSpinTry's auto-spin branch (unused by the game; our Auto Mode) pressed the
+  lever and played its sound, then the spin pressed it again after the charms' animations (Clover360.Fixes replaces it).
+- Memory: the console GC (1 MB gen0) ran a full collection every ~30,000 frames: heap 78 -> 143 MB, the player's linear
+  memory 158 -> 207 MB, textures "no memory, drawn without it". CloverFixes.HeapTrim: a full compacting collection when a
+  round's gambling ends, once the heap grew 24 MB past the last full collection's.
+- The save's 400 ms: PlatformDataMaster.EncryptCustom/DecryptCustom XOR'd the 120 KB save 8-16 times through a
+  StringBuilder indexer, every pass the same result: one pass (Clover360.Fixes; old saves load). PC: save 2 ms.
+- "Start round!" during the end of round: shown with the main menu not running (log PROMPT lines: phase cutscene, running
+  False, hovered SlotMachine); CloverFixes.PromptHold closes the slot_Play guide while the menu doesn't run.
+- Submeshes beyond a renderer's materials are not drawn (Unity): Grandma's Purse's third submesh (a coin-textured shell)
+  fought the purse for depth; likely the keyboard and other charms too.
+- PS1 snap exact (the DXBC): step = detail / 2048 (detail: the material's _VertexInaccuracy, else the global
+  _VertexSnappingDetail: 64 cells a unit in the room, 128/256 for 231 materials), anchored at the camera (_CamPos,
+  PSXEffects camSnapping): env floats 14/15/11 (snap.zw, fogColor.w), env args 492. Ours was 32 cells a unit, world-fixed.
+- Logo videos 640x360 at 30 fps, frames XOR'd with the last (a full frame every 30), 27 MB (convert_video.py; the size's
+  bit 31; NVideoPlayer decodes in order).
+- Animator transform writes skipped when the value is the transform's (no Invalidate of everything below).
+- Performance (host_native slot play 2.9 -> 2.0-2.3 ms a frame): culling and the mvp kept per renderer and view while
+  the world matrix, the mesh and the camera stay (CullSlots); active renderer lists kept (ActiveList, NRenderer.Created);
+  TextMesh Pro 3D text on the GPU path (block 36-40: edge, sharpness, uv offset, underlay; U360_BLOCK3D 44);
+  a render thread on the console (main.cpp: the frame list copied, drawn on hardware thread 3 while the game makes the
+  next; u360_plat_render_wait before mesh writes; game:\syncdraw.txt turns it off; HOST render thread lines);
+  Unity's animator culling (all CloverPit's animators AlwaysAnimate: nothing culled); the XEX's rarely-run code at -Os
+  (work/managed/hot_functions.txt from 32,000 host_native samples over boot, room and slot play).
+- Debug: U360_DEBUG_OFF, U360_DEBUG_SAVE, U360_DEBUG_TRIGGER, tree: prints MeshFilter submeshes and all materials.
+
+Not done: the ATM scanlines (a 32 px repeat 10x down the screen, aliasing without mipmaps: needs mips or a minified
+fallback); pause menu papers (no retail reference); the bet menu highlight blink (script order suspected); the slot's
+column dividers breaking per row.
+
+## Next (after rp09)
+
+1. Console checks of rp09: slot-play FPS (FRAMES, HOST render thread lines), memory over a long session (HEAP trimmed
+   lines, textures), no stall at the bet / pause menu, one lever pull with charms, the purse and other charms, flicker,
+   the videos, the "Start round!" prompt.
+1b. Performance, next: animators (Apply/Accumulate/Sample ~13%), TextAnimator/TMP rebuilds, the canvas walk, Scene3D
+   Gather's LocalToWorld copies; a locked 30 with present pacing; then 60.
 2. Cloverclocked, once play is in good shape (user: "All, each switchable"): speed options (double spin speed, exponential pattern speed, no 66/666
    slowdown, no pre-jackpot pauses), auto-collect interest, auto-flip memory cards, ATM "deposit what still buys max
    spins" (a pad button), auto red button, cutscene skips; experimental transition speeds 5-16 would need

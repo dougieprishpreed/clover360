@@ -325,6 +325,24 @@ namespace Clover360.Player
                     Console.WriteLine($"TRIGGER frame {f}: {trgId} powerup {PowerupScript.GetPowerup_Quick(trgId)?.name ?? "null"}");
                     PowerupScript.PlayTriggeredAnimation(trgId);
                 }
+                // U360_DEBUG_OFF=name[;name...]: those GameObjects (GameObject.Find paths or names) switched off each frame
+                if (Environment.GetEnvironmentVariable("U360_DEBUG_OFF") is string offs)
+                    foreach (var nm in offs.Split(';'))
+                        foreach (var g in Typed.GameObjects)
+                            if (!g.IsAsset && g.ActiveSelf && (g.Name == nm || PathHas(g, nm)) && g.Managed is UnityEngine.GameObject ug) ug.SetActive(false);
+                // U360_DEBUG_SAVE=frame: the save's steps timed (JSON, cipher, the whole Data.SaveGame)
+                if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_SAVE"), out int saveAt) && f == saveAt && Panik.Data.GameData.inst != null)
+                {
+                    var ssw = System.Diagnostics.Stopwatch.StartNew();
+                    string js = Panik.PlatformDataMaster.ToJson(Panik.Data.GameData.inst);
+                    long tJson = ssw.ElapsedMilliseconds; ssw.Restart();
+                    string enc = Panik.PlatformDataMaster.EncryptCustom(js, "password1");
+                    long tEnc = ssw.ElapsedMilliseconds; ssw.Restart();
+                    string dec = Panik.PlatformDataMaster.DecryptCustom(enc, "password1");
+                    long tDec = ssw.ElapsedMilliseconds; ssw.Restart();
+                    Panik.Data.SaveGame(Panik.Data.GameSavingReason.endOfRound_AfterInterestsAndTicketsCutscene);
+                    Console.WriteLine($"SAVE json {js.Length} chars {tJson} ms, cipher {tEnc} ms, decipher {tDec} ms (round trip {(dec == js ? "same" : "DIFFERENT")}), SaveGame call {ssw.ElapsedMilliseconds} ms");
+                }
                 // U360_DEBUG_PHONE=frame: the phone picked up at that frame (PhoneScript.StateSet(onIntro): the call's screen)
                 if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_PHONE"), out int phoneAt) && f == phoneAt)
                 {
@@ -573,7 +591,8 @@ namespace Clover360.Player
                         else if (c.Managed is UnityEngine.SpriteRenderer sr) sb.Append($" [SpriteRenderer {(sr.enabled ? "" : "off ")}sprite={(sr.sprite == null ? "(null)" : "'" + sr.sprite.name + "' " + (Objects.Of(sr.sprite) as NAsset)?.Source?.PathId)} color={sr.color} order={sr.sortingOrder} mat={sr.sharedMaterial?.name}]");
                         else if (c.Managed is UnityEngine.Canvas cv) sb.Append($" [Canvas {cv.renderMode} order={cv.sortingOrder} override={cv.overrideSorting}]");
                         else if (c.Managed is UnityEngine.UI.Mask mk) sb.Append($" [Mask show={mk.showMaskGraphic}]");
-                        else if (c.Managed is UnityEngine.MeshRenderer mr) sb.Append($" [MeshRenderer {(mr.enabled ? "" : "off ")}mat={mr.sharedMaterial?.name}]");
+                        else if (c.Managed is UnityEngine.MeshRenderer mr) sb.Append($" [MeshRenderer {(mr.enabled ? "" : "off ")}mats={string.Join(",", System.Linq.Enumerable.Select(mr.sharedMaterials, m => m?.name + "/" + m?.renderQueue))}]");
+                        else if (c.Managed is UnityEngine.MeshFilter mf) sb.Append($" [MeshFilter {mf.sharedMesh?.name} subs={mf.sharedMesh?.subMeshCount} verts={mf.sharedMesh?.vertexCount}]");
                         else if (c.Managed is UnityEngine.SkinnedMeshRenderer smr) sb.Append($" [Skinned {(smr.enabled ? "" : "off ")}mat={smr.sharedMaterial?.name}]");
                         else if (c.Managed is UnityEngine.Renderer orr) sb.Append($" [{orr.GetType().Name} {(orr.enabled ? "" : "off ")}mat={orr.sharedMaterial?.name}]");
                         else if (c.Managed != null && !(c.Managed is UnityEngine.Transform) && !(c.Managed is UnityEngine.CanvasRenderer)) sb.Append($" [{c.Managed.GetType().Name}]");

@@ -89,7 +89,8 @@ def ref(D, E, pos, nrm, col, flip):
         lr += lc[0] * k; lg += lc[1] * k; lb += lc[2] * k
     # linear light: the vertex colour x light encoded by 1/2.2 for a lit draw, the colour as it is unlit
     enc = lambda v: 2.0 ** (math.log2(max(v, 1e-6)) * 0.45454545)
-    c = [D[28 + i] * (col[i] + (enc(col[i] * l) - col[i]) * D[32]) for i, l in enumerate((lr, lg, lb))] + [D[31] * col[3]]
+    vc = [1.0, 1.0, 1.0] if D[40] >= 0.5 else col[:3]   # an underlay: the vertex colour's alpha alone
+    c = [D[28 + i] * (vc[i] + (enc(vc[i] * l) - vc[i]) * D[32]) for i, l in enumerate((lr, lg, lb))] + [D[31] * col[3]]
     wf = max(cw, 0.0)
     fl = E[4] * wf + E[5]
     fe = 2.0 ** (-E[6] * wf * 1.4426950)
@@ -109,9 +110,10 @@ def ref(D, E, pos, nrm, col, flip):
         # the world snap: the world position to the grid, the clip position moved by the view-projection (E 80-95)
         on = 1.0 if E[12] >= 0.5 else 0.0
         V = E[80:96]
-        dx = math.floor(wx * E[12] + 0.5) * E[13] - wx
-        dy = math.floor(wy * E[12] + 0.5) * E[13] - wy
-        dz = math.floor(wz * E[12] + 0.5) * E[13] - wz
+        ax, ay, az = wx + E[14], wy + E[15], wz + E[11]   # the grid's anchor (the camera)
+        dx = math.floor(ax * E[12] + 0.5) * E[13] - ax
+        dy = math.floor(ay * E[12] + 0.5) * E[13] - ay
+        dz = math.floor(az * E[12] + 0.5) * E[13] - az
         cx += (V[0] * dx + V[4] * dy + V[8] * dz) * on
         cy += (V[1] * dx + V[5] * dy + V[9] * dz) * on
         cz += (V[2] * dx + V[6] * dy + V[10] * dz) * on
@@ -132,7 +134,7 @@ def random_case():
     view = [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
     world = rand_world()
     mvp = mul(mul(proj, view), world)
-    D = [0.0] * 36
+    D = [0.0] * 44
     for col in range(4):
         for row in range(4):
             D[col * 4 + row] = mvp[row][col]
@@ -144,6 +146,10 @@ def random_case():
     D[33] = float(rng.random() < 0.2)
     D[34] = rng.choice([1.0, 0.5, 128 / 255])
     D[35] = float(rng.random() < 0.2)
+    sdf = rng.random() < 0.3   # TextMesh Pro: edge, sharpness, uv offset, underlay
+    D[36], D[37] = (rng.random(), rng.random()) if sdf else (1.0, 1.0)
+    D[38], D[39] = (rng.uniform(-0.01, 0.01), rng.uniform(-0.01, 0.01)) if sdf else (0.0, 0.0)
+    D[40] = float(sdf and rng.random() < 0.5)
     E = [0.0] * ENV_FLOATS
     E[0:3] = [rng.uniform(0, 0.6) for _ in range(3)]
     mode = rng.choice([0, 1, 2, 3])
@@ -152,8 +158,10 @@ def random_case():
     E[4], E[5] = (-1 / (fe - fs), fe / (fe - fs)) if fe > fs else (0.0, 1.0)
     E[6] = rng.uniform(0, 0.2)
     E[8:11] = [rng.uniform(0, 1) for _ in range(3)]
-    snap = rng.choice([0.0, 32.0, 32.0]) if ENV_FLOATS == 96 else rng.choice([0.0, 160.0, 160.0])
+    snap = rng.choice([0.0, 64.0, 128.0]) if ENV_FLOATS == 96 else rng.choice([0.0, 160.0, 160.0])
     E[12], E[13] = snap, (1 / snap if snap else 0.0)
+    if ENV_FLOATS == 96:
+        E[14], E[15], E[11] = rng.uniform(-20, 20), rng.uniform(-20, 20), rng.uniform(-20, 20)
     if ENV_FLOATS == 96:
         vp = mul(proj, view)
         for col_ in range(4):
@@ -232,7 +240,9 @@ for case in range(count):
     gc = got.get(0, [0] * 4)
     dc = max(abs(a - b) for a, b in zip(gc, want_col))
     gb = got.get(2, [0] * 4)
-    db = abs(gb[3] - want_blend)
+    db = max(abs(gb[3] - want_blend), abs(gb[0] - D[36]), abs(gb[1] - D[37]))
+    gu = got.get(1, [0] * 4)
+    db = max(db, abs(gu[0] - (uv[0] + D[38])), abs(gu[1] - (uv[1] + D[39])))
     do = max(abs(a - b) for kk in (62, 0, 1, 2) for a, b in zip(outs[0].get(kk, [0] * 4), outs[1].get(kk, [0] * 4)))
     if any(not math.isfinite(v) for kk in (62, 0, 1, 2) for v in got.get(kk, [0] * 4)):
         bad += 1

@@ -69,7 +69,7 @@ namespace Unity360.Engine
             public int W, H, N;
             public double Fps;
             public uint[] Off, Len;
-            public byte[] Packed = Array.Empty<byte>(), Pixels;
+            public byte[] Packed = Array.Empty<byte>(), Pixels, Delta;
             public Texture2D Tex;
             public int Shown = -1, Version;
         }
@@ -106,6 +106,7 @@ namespace Unity360.Engine
                 fr.Off = new uint[fr.N]; fr.Len = new uint[fr.N];
                 for (int i = 0; i < fr.N; i++) { fr.Off[i] = BitConverter.ToUInt32(table, i * 8); fr.Len[i] = BitConverter.ToUInt32(table, i * 8 + 4); }
                 fr.Pixels = new byte[fr.W * fr.H * 4];
+                fr.Delta = new byte[fr.W * fr.H * 4];
                 fr.Tex = Lifecycle.NewManaged<Texture2D>();   // as the fonts' atlases (no Texture2D creation icall here)
                 Objects.Register(fr.Tex, new NAsset(), "Video Frame " + Clip.name);
                 Icalls.RuntimeTexture(fr.Tex, fr.W, fr.H, (int)TextureFormat.RGBA32);
@@ -136,11 +137,35 @@ namespace Unity360.Engine
             if (fr == null || fr.N == 0) return;
             i = Math.Clamp(i, 0, fr.N - 1);
             if (i == fr.Shown) return;
-            int len = (int)fr.Len[i];
-            if (fr.Packed.Length < len) fr.Packed = new byte[len];
-            fr.F.Position = fr.Off[i];
-            fr.F.ReadExactly(fr.Packed, 0, len);
-            Lz4Block(fr.Packed, len, fr.Pixels);
+            // frames with bit 31 of their size are the last frame XOR'd (tools/convert_video.py): decoded in order from
+            // the shown frame, or from the last full frame at or before i
+            int from = fr.Shown + 1;
+            if (fr.Shown < 0 || i < fr.Shown)
+            {
+                from = i;
+                while (from > 0 && (fr.Len[from] & 0x80000000u) != 0) from--;
+            }
+            else
+            {
+                for (int k = i; k > from; k--) if ((fr.Len[k] & 0x80000000u) == 0) { from = k; break; }
+            }
+            for (int k = from; k <= i; k++)
+            {
+                bool delta = (fr.Len[k] & 0x80000000u) != 0;
+                int len = (int)(fr.Len[k] & 0x7FFFFFFFu);
+                if (fr.Packed.Length < len) fr.Packed = new byte[len];
+                fr.F.Position = fr.Off[k];
+                fr.F.ReadExactly(fr.Packed, 0, len);
+                if (!delta) Lz4Block(fr.Packed, len, fr.Pixels);
+                else
+                {
+                    Lz4Block(fr.Packed, len, fr.Delta);
+                    var px = fr.Pixels; var dl = fr.Delta;
+                    var p8 = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(px.AsSpan());
+                    var d8 = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ulong>(dl.AsSpan());
+                    for (int q = 0; q < p8.Length; q++) p8[q] ^= d8[q];
+                }
+            }
             fr.Shown = i;
             RuntimePixels.Set(fr.Tex, fr.Pixels, fr.W, fr.H, 4, ++fr.Version);
         }

@@ -130,6 +130,11 @@ namespace Unity360.Engine
 
     public class NRenderer : NComponent
     {
+        /// <summary>Renderers made so far (Scene3D's kept lists of active renderers see a new one at once).</summary>
+        public static int Created;
+        public NRenderer() { Created++; }
+        /// <summary>The last frame a camera drew it (Scene3D: inside a view); animators that cull look at it.</summary>
+        public int VisibleFrame = int.MinValue / 2;
         public Material[] Materials = new Material[0];
         public int SortingLayerID, SortingOrder;
         /// <summary>Materials made by Renderer.material (instances owned by this renderer).</summary>
@@ -138,6 +143,9 @@ namespace Unity360.Engine
         // material's state (while that slot holds the same material). 600 renderers a frame in CloverPit's room.
         internal NMeshFilter FilterCache;
         internal int FilterAt = -1;
+        /// <summary>Scene3D's culling of this renderer by each view slot, kept while its world matrix, its mesh and the
+        /// view's camera stay (Scene3D.CullSlots).</summary>
+        internal object CullCache;
         internal Material[] StateKeys = new Material[0];
         internal MaterialState[] States = new MaterialState[0];
         int statesAt = -1;
