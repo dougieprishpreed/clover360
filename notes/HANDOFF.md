@@ -557,8 +557,8 @@ builds keep diagnostics, and a release build must also be possible.
   (U360_PROFILE != 0) gates FRAMES/TOP/ALLOC/HITCH/CONSOLE/DRAW3D and CloverFixes' PROMPT/HEAP lines. Development builds
   as before. Checked: both XEXes build; a quiet host_native run writes none of those lines.
 - 360convert: tools/convert360/360convert.py (dialog for CloverPit.exe, the five converters in-process, stage_console
-  --no-xex into .\clover360\GameData, work in .ðconvert_work removed after, log .ðconvert.log);
-  tools/convert360/build_exe.py (PyInstaller one-file with ffmpeg: work\convert360\distðconvert.exe, 84 MB).
+  --no-xex into .\clover360\GameData, work in .\360convert_work removed after, log .\360convert.log);
+  tools/convert360/build_exe.py (PyInstaller one-file with ffmpeg: work\convert360\dist\360convert.exe, 84 MB).
   Its output matched the dev staging byte for byte (AUDIO0.PAK: only Ogg page serials/CRCs differ). The file dialog
   itself wasn't opened in testing (--game used, to keep focus).
 - stage_console.py --xex-only: default.xex, GameData/PLAYER.DAT, licenses/ and save/ into a folder.
