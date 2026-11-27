@@ -101,8 +101,9 @@ def stage_xsdk(a):
     script = os.path.join(ROOT, "console", "xsdk", "build.sh")
     wsl_root = "/mnt/" + ROOT[0].lower() + ROOT[2:].replace("\\", "/")
     # --jobs reaches build.sh's JOBS (compilers at once) through WSLENV
-    env = dict(os.environ, MSYS_NO_PATHCONV="1", JOBS=str(a.jobs), U360_TEST64="1" if a.test64 else "0")
-    env["WSLENV"] = ":".join(v for v in (os.environ.get("WSLENV", ""), "JOBS/u", "U360_TEST64/u") if v)
+    env = dict(os.environ, MSYS_NO_PATHCONV="1", JOBS=str(a.jobs), U360_TEST64="1" if a.test64 else "0",
+               U360_RELEASE="1" if a.release else "0")
+    env["WSLENV"] = ":".join(v for v in (os.environ.get("WSLENV", ""), "JOBS/u", "U360_TEST64/u", "U360_RELEASE/u") if v)
     run(["wsl.exe", "-d", a.distro, "--", "bash", wsl_root + "/console/xsdk/build.sh"], env=env)
     dst = os.path.join(OUT, "xsdk")
     os.makedirs(dst, exist_ok=True)
@@ -115,6 +116,8 @@ def main():
     ap.add_argument("--stage", default="native")
     ap.add_argument("--opt", default="1")
     ap.add_argument("--jobs", type=int, default=2)
+    ap.add_argument("--release", action="store_true",
+                    help="xsdk stage: the release build (quiet log, no diagnostic lines or development switch files)")
     ap.add_argument("--lhs-sim", action="store_true", help="native stage: host_native_lhs, float accesses stalled as the console's")
     ap.add_argument("--cc")
     ap.add_argument("--test64", action="store_true",

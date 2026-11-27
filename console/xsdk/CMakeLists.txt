@@ -73,6 +73,13 @@ if(U360_GIT_COMMIT)
 endif()
 # The 64-bit test build (build.sh with U360_TEST64=1: clover360_test.xex): its own log, the player started
 # with --test64 (Test64.cs logs every result and stops before the saves).
+# The release build (build.sh with U360_RELEASE=1, tools/build_console.py --stage xsdk --release): quiet by default, no
+# diagnostic lines, no development switch files. Only main.cpp and u360_imports.c see it (the player's C is the same).
+option(U360_RELEASE "the release build" OFF)
+if(U360_RELEASE)
+    target_compile_definitions(clover360 PRIVATE U360_RELEASE)
+    set_source_files_properties("${CONSOLE}/u360_imports.c" PROPERTIES COMPILE_DEFINITIONS U360_RELEASE)
+endif()
 option(U360_TEST64 "the 64-bit test build" OFF)
 set(U360_TEST_NAME "clover360_test" CACHE STRING "the test build's name: its .xex and .txt log")
 if(U360_TEST64)

@@ -281,6 +281,23 @@ def copy_tree(files, dst, dry, stats):
             shutil.copy2(s, d)
 
 
+def stage_build(xex, to):
+    """The build's own files into a staged folder: default.xex, GameData/PLAYER.DAT (the same build's), licenses/."""
+    pd = os.path.join(os.path.dirname(xex), "PLAYER.DAT")
+    for need in (xex, pd):
+        if not os.path.exists(need):
+            sys.exit("no %s (tools/build_console.py --stage xsdk)" % need)
+    os.makedirs(os.path.join(to, "GameData"), exist_ok=True)
+    shutil.copy2(xex, os.path.join(to, "default.xex"))
+    shutil.copy2(pd, os.path.join(to, "GameData", "PLAYER.DAT"))
+    lic = os.path.join(os.path.dirname(xex), "licenses")
+    if os.path.isdir(lic):
+        shutil.copytree(lic, os.path.join(to, "licenses"), dirs_exist_ok=True)
+    os.makedirs(os.path.join(to, "save"), exist_ok=True)
+    print("stage_console: default.xex, GameData/PLAYER.DAT and licenses -> %s" % to)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--to", required=True)
@@ -288,8 +305,12 @@ def main():
     ap.add_argument("--xex", default=os.path.join(ROOT, "work", "console", "xsdk", "default.xex"))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--workers", type=int, default=2, help="processes compressing textures (below-normal priority)")
-    ap.add_argument("--no-xex", action="store_true", help="the data only (a PC check of the packs)")
+    ap.add_argument("--no-xex", action="store_true", help="the data only (a PC check of the packs; 360convert)")
+    ap.add_argument("--xex-only", action="store_true",
+                    help="the build only: default.xex, GameData/PLAYER.DAT and licenses/ into --to (the data comes from 360convert)")
     a = ap.parse_args()
+    if a.xex_only:
+        return stage_build(a.xex, a.to)
     for need in ("objects", "ctex", "audio"):
         if not os.path.isdir(os.path.join(a.data, need)):
             sys.exit("no %s in %s (convert_objects.py, convert_console.py, convert_audio.py)" % (need, a.data))

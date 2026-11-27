@@ -474,6 +474,9 @@ namespace Clover360.Player
             long last = System.Diagnostics.Stopwatch.GetTimestamp(), hz = System.Diagnostics.Stopwatch.Frequency;
             // The log's per-phase and per-script figures (U360_PROFILE=0, through U360_GUEST_ENV on PC: off, to measure their cost).
             PlayerLoop.Profile = Environment.GetEnvironmentVariable("U360_PROFILE") != "0";
+            // The diagnostic lines (FRAMES, HITCH, CONSOLE, DRAW3D): not in a quiet run (quiet.txt) or a release build
+            // (main.cpp's U360_RELEASE sets U360_PROFILE=0)
+            Diag = PlayerLoop.Profile;
             // Per-script timing only in a profile run (profile.txt): with the host's texture lines it cost the
             // twenty-eighth run a third of its hitches against a quiet one.
             PlayerLoop.ProfileScripts = Environment.GetEnvironmentVariable("U360_PROFILE") == "2";
@@ -483,7 +486,7 @@ namespace Clover360.Player
                 long now = System.Diagnostics.Stopwatch.GetTimestamp();
                 float real = (float)((now - last) / (double)hz);
                 last = now;
-                perf.Between(real * 1000.0);
+                if (Diag) perf.Between(real * 1000.0);
                 // A console frame slower than the vblank still moves the game at its real speed.
                 tweening = scripted == null && tweenHost && LockedThirty(Unity360.Engine.Scenes.Active?.Name);
                 Delta = scripted != null ? scriptedStep : tweening ? 1f / 30f : Math.Clamp(real, 1f / 60f, 1f / 30f);
@@ -501,11 +504,14 @@ namespace Clover360.Player
                 if (BootBlack()) DrawBlack();
                 else Draw(views);
                 long drawn = System.Diagnostics.Stopwatch.GetTimestamp(), allocDrawn = PlayerLoop.Profile ? GC.GetAllocatedBytesForCurrentThread() : 0;
-                perf.Frame(n, (drawn - now) * 1000.0 / hz, PlayerLoop.PhaseMs, (listed - built) * 1000.0 / hz, (drawn - listed) * 1000.0 / hz);
-                perf.Allocs(PlayerLoop.PhaseBytes, allocListed - allocBuilt, allocDrawn - allocListed);
+                if (Diag)
+                {
+                    perf.Frame(n, (drawn - now) * 1000.0 / hz, PlayerLoop.PhaseMs, (listed - built) * 1000.0 / hz, (drawn - listed) * 1000.0 / hz);
+                    perf.Allocs(PlayerLoop.PhaseBytes, allocListed - allocBuilt, allocDrawn - allocListed);
+                }
                 Array.Clear(PlayerLoop.PhaseMs);
                 Array.Clear(PlayerLoop.PhaseBytes);
-                if (n % 600 == 0)
+                if (Diag && n % 600 == 0)
                     Console.WriteLine($"CONSOLE frame {n} scene={Unity360.Engine.Scenes.Active?.Name} heap {GC.GetTotalMemory(false) >> 20} MB exceptions {Exceptions.Count}; texts paused {PlayerLoop.TextsPaused / 600.0:0.#} a frame; rays {(Physics3D.Rays - raysAt) / 600.0:0.#} a frame ({(Physics3D.RaysCached - raysCachedAt) / 600.0:0.#} cached); animators culled {Animators.CulledLast / 600.0:0.#} a frame (updated {Animators.Updated / 600.0:0.#}, curves {Animators.Sampled / 600.0:0}, writes {Animators.Written / 600.0:0}); "
                         + $"GCs {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (gen0/1/2), paused {(long)GC.GetTotalPauseDuration().TotalMilliseconds} ms in all; "
                         + $"converted files {ChobFile.LoadedFiles} ({ChobFile.LoadedBytes >> 20} MB, objects read {ChobFile.ObjectReads} ({ChobFile.ObjectBytes >> 20} MB) in {ChobFile.BlockReads} block reads)"
@@ -992,6 +998,8 @@ namespace Clover360.Player
             return list.ToArray();
         }
         static bool tweening, tweenHost = true;
+        /// <summary>The periodic diagnostic lines are written (U360_PROFILE not 0: not a quiet run or a release build).</summary>
+        internal static bool Diag = true;
         static long raysAt, raysCachedAt;
 
         static void DrawFrame(List<RenderList.View> views, uint loading)

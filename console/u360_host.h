@@ -254,6 +254,9 @@ extern int u360_staged_names;
  * u360_verbose); quiet.txt: the phases off too (U360_PROFILE=0); nolog.txt: as quiet, and nothing
  * written to the log after its first lines (u360_nolog: to judge by feel what logging at all costs). */
 extern int u360_quiet, u360_verbose, u360_nolog;
+/* 0 in a release build (U360_RELEASE): the periodic diagnostic lines (HOST, GPU, alive, the frame reports) are left out
+ * of the log; start-up, loads, saves, errors and exceptions are still written. */
+extern int u360_diag;
 /* "XX/YYYYYYYY" and a NUL (12 bytes) for the len bytes of key. */
 void u360_staged_name(const char* key, size_t len, char* out);
 /* FNV-1a 64 of key as two words. */

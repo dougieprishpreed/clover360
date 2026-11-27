@@ -141,6 +141,9 @@ void flush_log(bool sync = false) {
 }
 
 void logf(const char* fmt, ...);
+// A diagnostic line: written unless this is a release build (u360_diag 0, U360_RELEASE).
+#define diagf(...) do { if (u360_diag) logf(__VA_ARGS__); } while (0)
+
 double now_ms();
 void memory_mb(unsigned* free_mb, unsigned* total_mb);
 static unsigned g_gc_decommits, g_gc_commits, g_gc_made_room;
@@ -182,7 +185,7 @@ void* log_writer(void*) {
             srt_get_stats(&st);
             unsigned free_mb, total_mb;
             memory_mb(&free_mb, &total_mb);
-            logf("alive %u s: frame %u, %s; %u MB free, player %u MB, textures %u MB; wasi calls %u; files: %u opens, %u reads, "
+            diagf("alive %u s: frame %u, %s; %u MB free, player %u MB, textures %u MB; wasi calls %u; files: %u opens, %u reads, "
                  "%u MB in %u ms, %u seeks; replay: %s; texture loader: %s; clip reader: %s",
                  s, g_frames_seen, (const char*)g_stage, free_mb, u360_memory_kb() / 1024, (unsigned)(g_texture_bytes >> 20),
                  (unsigned)st.wasi_calls, g_io_opens, g_io_reads, (unsigned)(g_io_bytes >> 20), (unsigned)g_io_ms, g_io_seeks,
@@ -2754,7 +2757,7 @@ void Renderer::feed_prefetch() {
     unsigned free_mb, total_mb;
     memory_mb(&free_mb, &total_mb);   // once: the jobs queued below count through load_bytes_
     if (!first_backlog_.empty() && frame_no_ > first_until_) {
-        logf("HOST first seconds' pages: %u of %u still not read %u frames into the scene: left to the read-ahead",
+        diagf("HOST first seconds' pages: %u of %u still not read %u frames into the scene: left to the read-ahead",
              (unsigned)first_backlog_.size(), first_asked_, FIRST_FRAMES);
         first_backlog_.clear();
     }
@@ -2784,7 +2787,7 @@ void Renderer::feed_prefetch() {
     }
     if (first_open_ && load_jobs_ == 0) {
         first_open_ = false;
-        logf("HOST first seconds' pages: %u asked, %u read (%u MB in all with those already in), room made from %u pages",
+        diagf("HOST first seconds' pages: %u asked, %u read (%u MB in all with those already in), room made from %u pages",
              first_asked_, first_read_, (unsigned)(first_bytes_ >> 20), first_room_pages_);
     }
     while (!pre_backlog_.empty()) {
@@ -2840,7 +2843,7 @@ fill:   // a level's fill reads into its own block: not held back with the read-
     }
     if (fill_open_ && load_jobs_ == 0) {
         fill_open_ = false;
-        logf("HOST stored bytes: the level's fill asked for %u pages, %u kept, %u without room; %u MB of %u kept in all",
+        diagf("HOST stored bytes: the level's fill asked for %u pages, %u kept, %u without room; %u MB of %u kept in all",
              fill_asked_, fill_kept_, fill_dropped_, (unsigned)(stored_bytes_ >> 20), (unsigned)(STORED_ARENA >> 20));
     }
 }
@@ -3723,13 +3726,13 @@ void Renderer::frame(const u360_frame* f) {
         ++host_slow_;
         if (host_slow_logged_ < 6 && u360_verbose) {
             ++host_slow_logged_;
-            logf("HOST SLOW frame %u: %.1f ms: boxes+loads %.1f (%u textures), fence %.1f, uploads %.1f, acquire %.1f, record %.1f, "
+            diagf("HOST SLOW frame %u: %.1f ms: boxes+loads %.1f (%u textures), fence %.1f, uploads %.1f, acquire %.1f, record %.1f, "
                  "submit %.1f, present %.1f; %u draws, %u passes, %u items", frame_no_, t6 - t0, t1 - t0, uploads - uploads0, t2 - t1,
                  t3 - t2, t4 - t3, t5 - t4, t6 - t5, t7 - t6, draws, passes, f->item_count);
         }
     }
     if (frame_no_ % 300 == 0) {
-        logf("HOST frames %u-%u: glue %.1f, boxes+loads %.1f, fence %.1f, uploads %.1f, acquire %.1f, record %.1f, submit %.1f, "
+        diagf("HOST frames %u-%u: glue %.1f, boxes+loads %.1f, fence %.1f, uploads %.1f, acquire %.1f, record %.1f, submit %.1f, "
              "present %.1f ms/frame; %u draws, %u vertices, %u items a frame; %u items left on halved atlas pages so far; "
              "%u items drawn without their texture; %.1f render texture passes a frame went on from earlier in the frame",
              frame_no_ - 299, frame_no_, host_ms_[0] / 300, host_ms_[1] / 300, host_ms_[2] / 300, host_ms_[3] / 300,
@@ -3737,26 +3740,26 @@ void Renderer::frame(const u360_frame* f) {
              (unsigned)(host_vertices_ / 300), host_items_ / 300, u360_remap_misses(), without_items_, rt_resumes_ / 300.0);
         without_items_ = 0;
         rt_resumes_ = 0;
-        logf("HOST render thread frames %u-%u: the game waited for it %.1f ms/frame (%u times)", frame_no_ - 299, frame_no_,
+        diagf("HOST render thread frames %u-%u: the game waited for it %.1f ms/frame (%u times)", frame_no_ - 299, frame_no_,
              g_rt_wait_ms / 300, g_rt_waits);
         g_rt_wait_ms = 0;
         g_rt_waits = 0;
         // The GPU's own time (time stamps on every 4th frame), the passes and the pixels the items cover.
         double gf = host_gpu_frames_ ? host_gpu_frames_ : 1;
-        logf("GPU frames %u-%u: %.1f ms/frame (render textures %.1f, effects %.1f, screen %.1f; %u frames timed); %.1f passes a frame; "
+        diagf("GPU frames %u-%u: %.1f ms/frame (render textures %.1f, effects %.1f, screen %.1f; %u frames timed); %.1f passes a frame; "
              "fill %.2f screens + %.2f in render textures a frame; %u slow host parts (%u said); effects over nothing so far: %u views "
              "left out, %u passes made clears, %u sprites left out",
              frame_no_ - 299, frame_no_, host_gpu_[GPU_KINDS] / gf, host_gpu_[GPU_RT] / gf, host_gpu_[GPU_FX] / gf, host_gpu_[GPU_SCREEN] / gf,
              host_gpu_frames_, host_passes_ / 300.0, host_fill_[0] / 300, host_fill_[1] / 300, host_slow_, host_slow_logged_,
              u360_fold_counts(NULL, NULL, NULL), fold_cleared_now(), fold_items_now());
         if (gpu_meshes_)
-            logf("HOST meshes frames %u-%u: %.1f GPU mesh draws a frame; %u copied into the heap (%u MB of %u used, started over %u "
+            diagf("HOST meshes frames %u-%u: %.1f GPU mesh draws a frame; %u copied into the heap (%u MB of %u used, started over %u "
                  "times), %u copies of meshes that change (%.1f KB a frame copied in all)", frame_no_ - 299, frame_no_,
                  mesh_draws_ / 300.0, mesh_copies_, (unsigned)(mesh_used_ >> 20), (unsigned)(MESH_HEAP >> 20), mesh_resets_, dyn_copies_,
                  mesh_copy_bytes_ / 300.0 / 1024.0);
         mesh_draws_ = mesh_copies_ = dyn_copies_ = 0;
         mesh_copy_bytes_ = 0;
-        if (dense_verts_) logf("HOST densest frame %u: %u vertices: %s", dense_frame_, dense_verts_, dense_top_);
+        if (dense_verts_) diagf("HOST densest frame %u: %u vertices: %s", dense_frame_, dense_verts_, dense_top_);
         dense_verts_ = 0;
         memset(host_ms_, 0, sizeof(host_ms_));
         memset(host_gpu_, 0, sizeof(host_gpu_));
@@ -3938,7 +3941,7 @@ void* replay_thread(void*) {
             ++drawn;
         } else if (replaying) {
             replaying = false;
-            logf("HOST loading screen: %u frames drawn again over a %u ms hold-up (a cycle of %u ms, %u of 64 slots kept)", drawn,
+            diagf("HOST loading screen: %u frames drawn again over a %u ms hold-up (a cycle of %u ms, %u of 64 slots kept)", drawn,
                  (unsigned)(g_last_draw_ms - stall_from), g_rec_period, g_rec_count);
         }
         pthread_mutex_unlock(&g_gpu_lock);
@@ -4070,7 +4073,7 @@ extern "C" void u360_plat_host_stats(unsigned* out, int n) {
     read0 = u360_pack_read_ms;
     dec0 = u360_pack_decode_ms;
     bytes0 = u360_pack_read_bytes;
-    logf("HOST texture waits: %u never asked ahead, %u asked and held back, %u asked and still being read, %u let go before; "
+    diagf("HOST texture waits: %u never asked ahead, %u asked and held back, %u asked and still being read, %u let go before; "
          "the read-ahead held back by memory in %u frames (%u MB free at the least); pages decoded from their kept stored bytes %u, "
          "from the drive %u; the loader read %u MB in %u ms (%u MB/s), decoded in %u ms",
          w.never, w.queued, w.reading, w.let_go, w.held_frames, w.held_low_mb, w.from_memory, w.from_drive,
@@ -4092,7 +4095,7 @@ void host_report() {
     memory_mb(&f, &tot);
     struct mallinfo mi = mallinfo();   // newlib's heap: grown to (arena), in use
     // Times in tenths of a millisecond (integers only in the log).
-    logf("frame %u: %u ms/frame x10 (worst %u, %u over 17.5); gpu wait %u, present %u; memory %u MB free of %u, player %u MB (%u given back: %u "
+    diagf("frame %u: %u ms/frame x10 (worst %u, %u over 17.5); gpu wait %u, present %u; memory %u MB free of %u, player %u MB (%u given back: %u "
          "commits, %u decommits, room made %u times), textures %u MB (%u uploads, %u evicted), stored %u MB; host heap %u MB (%u in use); items left out for the vertex ring %u; audio underruns %u, "
          "%u ms carried on; %u frames drawn in between",
          g_report_frames, (unsigned)(g_report_logic_ms / 60), (unsigned)(g_report_worst_ms * 10), g_report_slow,
@@ -4102,7 +4105,7 @@ void host_report() {
          g_audio_underruns, (unsigned)(u360_mix_carried() / 48), g_tweens_drawn);
     unsigned am[7];
     u360_audio_memory(am);
-    logf("audio memory: %u clips decoded %u KB (peak %u), compressed %u KB open + %u KB kept, stream buffers %u KB, %u decoders",
+    diagf("audio memory: %u clips decoded %u KB (peak %u), compressed %u KB open + %u KB kept, stream buffers %u KB, %u decoders",
          am[0], am[1], am[2], am[3], am[4], am[5], am[6]);
     g_renderer->gpu_wait_ms = g_renderer->present_ms = 0;
     g_report_due = false;
@@ -4727,6 +4730,22 @@ extern "C" int u360_plat_memory_commit(void* p, size_t n) {
 int main() {
     FILE* fresh = fopen(U360_LOG_PATH, "wb");
     if (fresh) fclose(fresh);
+#ifdef U360_RELEASE
+    // A release build: quiet (no timing of phases or scripts, no diagnostic lines), the development switch files
+    // (profile.txt, cpu3d.txt, invincible.txt, ...) not read; nolog.txt still turns the log off.
+    logf("Clover360 (xSDK) %s, release build", U360_GIT_COMMIT);
+    u360_quiet = 1;
+    u360_diag = 0;
+    {
+        FILE* q = fopen("game:/nolog.txt", "rb");
+        if (q) {
+            fclose(q);
+            logf("no log (nolog.txt): nothing more is written this session");
+            flush_log(true);
+            u360_nolog = 1;
+        }
+    }
+#else
     logf("Clover360 (xSDK) %s", U360_GIT_COMMIT);
     {
 #ifdef U360_TEST64
@@ -4780,6 +4799,7 @@ int main() {
             logf("invincible.txt: the player takes no damage (for playing every level through as a test)");
         }
     }
+#endif
     unsigned f, t;
     memory_mb(&f, &t);
     logf("memory at start: %u MB free of %u MB", f, t);

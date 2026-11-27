@@ -62,6 +62,7 @@ cmake -S "$ROOT/console/xsdk" -B "$OUT/cmake" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$XSDK/cmake/xsdk.cmake" -DXSDK_TOOLCHAIN="$XSDK_TOOLCHAIN" -DCMAKE_BUILD_TYPE=Release \
   -DVULKAN4XENON="$VULKAN4XENON" -DU360_SHADERS="$SH" -DU360_PLAYER_C="$PLAYER" -DU360_RUNTIME="$U360_RUNTIME" \
   -DU360_GIT_COMMIT="$COMMIT" -DU360_TEST64="$TEST64" -DU360_TEST_NAME="$TEST_NAME" \
+  -DU360_RELEASE="$( [ "${U360_RELEASE:-0}" = 1 ] && echo ON || echo OFF )" \
   -DU360_COLD_OPTIONS="${U360_COLD_OPTIONS:--Os}"
 # U360_OWN_ONLY=1: only the console's own sources (main.cpp, the u360 C, shaders), not the player's C: a compile
 # check while the player is translated again.

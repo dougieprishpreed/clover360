@@ -483,6 +483,7 @@ namespace Clover360.Player
         static void DrawPartsLine()
         {
             if (++partsFrames < 300) return;
+            if (!Diag) { Array.Clear(parts); Array.Clear(kinds); uiItems = 0; partsFrames = 0; return; }
             double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency / partsFrames;
             Console.WriteLine($"DRAW3D last {partsFrames} frames: {parts[6] * k:0.0} ms/frame: views {parts[0] * k:0.0}, opaque {parts[1] * k:0.0}, transparent {parts[2] * k:0.0} "
                 + $"(skinned poses {parts[3] * k:0.0}), ui items {parts[4] * k:0.0}, end {parts[5] * k:0.0}; a frame {kinds[0] / (double)partsFrames:0} meshes, {kinds[3] / (double)partsFrames:0} skinned, "

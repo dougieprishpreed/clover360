@@ -547,6 +547,22 @@ Done:
 - host_native_lhs: submit 1.8 ms of which Scene3D.Build 1.3-1.4 (Gather 12%, canvases 7%); raycasts still 5% (every
   collider walked per uncached ray: needs a broad phase if the console's rays line shows misses).
 
+## Release packaging (2026-11-26)
+
+User: users build default.xex themselves (docs/BUILDING.md) and run 360convert.exe for the data; the user's own
+builds keep diagnostics, and a release build must also be possible.
+- Release build: `tools/build_console.py --stage xsdk --release` (CMake U360_RELEASE, only main.cpp and u360_imports.c
+  see it): quiet from the start (U360_PROFILE=0: no phase timing), the periodic HOST/GPU/alive/frame/audio lines through
+  diagf (u360_diag 0), the development switch files and env.txt not read (nolog.txt still is). Managed: ConsoleHost.Diag
+  (U360_PROFILE != 0) gates FRAMES/TOP/ALLOC/HITCH/CONSOLE/DRAW3D and CloverFixes' PROMPT/HEAP lines. Development builds
+  as before. Checked: both XEXes build; a quiet host_native run writes none of those lines.
+- 360convert: tools/convert360/360convert.py (dialog for CloverPit.exe, the five converters in-process, stage_console
+  --no-xex into .\clover360\GameData, work in .ðconvert_work removed after, log .ðconvert.log);
+  tools/convert360/build_exe.py (PyInstaller one-file with ffmpeg: work\convert360\distðconvert.exe, 84 MB).
+  Its output matched the dev staging byte for byte (AUDIO0.PAK: only Ogg page serials/CRCs differ). The file dialog
+  itself wasn't opened in testing (--game used, to keep focus).
+- stage_console.py --xex-only: default.xex, GameData/PLAYER.DAT, licenses/ and save/ into a folder.
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.

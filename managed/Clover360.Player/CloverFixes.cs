@@ -24,7 +24,7 @@ namespace Clover360.Player
             AutoMode();
             HeapTrim();
             PromptHold();
-            PromptTrace();
+            if (ConsoleHost.Diag) PromptTrace();   // (not in a quiet run or a release build)
         }
 
         /// <summary>
@@ -71,7 +71,7 @@ namespace Clover360.Player
             GC.Collect(2, GCCollectionMode.Forced, true, true);
             fullsSeen = GC.CollectionCount(2);
             heapAfterFull = GC.GetTotalMemory(false);
-            Console.WriteLine($"HEAP trimmed at a round's end: {heap >> 20} -> {heapAfterFull >> 20} MB in {sw.ElapsedMilliseconds} ms");
+            if (ConsoleHost.Diag) Console.WriteLine($"HEAP trimmed at a round's end: {heap >> 20} -> {heapAfterFull >> 20} MB in {sw.ElapsedMilliseconds} ms");
         }
 
         static bool promptWas;

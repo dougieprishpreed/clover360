@@ -1750,7 +1750,7 @@ static void run_start(void* p) {
 }
 
 int u360_staged_names = 0;
-int u360_quiet = 0, u360_verbose = 0, u360_nolog = 0;
+int u360_quiet = 0, u360_verbose = 0, u360_nolog = 0, u360_diag = 1;
 
 void u360_staged_name(const char* key, size_t len, char* out) {
     static const char hex[] = "0123456789ABCDEF";
@@ -1925,6 +1925,7 @@ int u360_prepare(const char* root_dir, int argc, const char* const* argv, unsign
     }
 #endif
     {
+#ifndef U360_RELEASE
         /* env.txt next to the XEX (or in the PC root): NAME=VALUE lines added to the player's environment, for its
          * trace switches on the console (U360_TRACE_SPAWN=...); '#' starts a comment. A name the list above has
          * already is replaced. */
@@ -1961,6 +1962,7 @@ int u360_prepare(const char* root_dir, int argc, const char* const* argv, unsign
                 if (m > 0) u360_plat_log(msg, (unsigned)(m < (int)sizeof(msg) ? m : (int)sizeof(msg) - 1));
             }
         }
+#endif
     }
     cfg.memory_limit = (srt_u64)memory_mb * 1024 * 1024;
     cfg.stderr_sink = stderr_sink;

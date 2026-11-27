@@ -8,6 +8,13 @@ The game's own compiled code (its .NET assemblies) runs unchanged; Unity's engin
 Unity360.Engine (C#). Both are compiled ahead of time to WebAssembly (NativeAOT-LLVM), translated to
 C (w2c2) and built for the console with the open xSDK.
 
+A playable folder needs two things, made separately:
+
+1. **The program** (`default.xex` and `GameData\PLAYER.DAT`): built from this source with your game's
+   assemblies, by the steps below.
+2. **The game's data** (scenes, textures, sounds, intro videos): converted from your game by
+   **360convert.exe**.
+
 ## What you need
 
 - Windows 10/11 with 16 GB of memory, ~10 GB free.
@@ -18,22 +25,61 @@ C (w2c2) and built for the console with the open xSDK.
 - Spire360 beside this folder (its wasm runtime and w2c2 build at `spire360\out\logic\w2c2-build`).
 - The CTR360-XSDK WSL distro with xsdk, vulkan4xenon and glslang built in `/opt/ctr360-xsdk`.
 
-## Steps
+## The program
 
 ```
 python tools\build_managed.py                                   # patch, engine, JIT player, checks
+python tools\build_managed.py --stage wasm,c                    # about 20 minutes
+python tools\build_console.py --stage xsdk --release            # default.xex + PLAYER.DAT
+python -I tools\stage_console.py --xex-only --to D:\Xbox\clover360
+```
+
+`--release` builds the release program: its log (`clover360.txt`) holds the start-up, loads, saves and
+errors only. Without it you get the development build, which also writes the timing lines (frames,
+draw list, GPU, memory) every few seconds and reads the development switch files next to
+`default.xex` (`profile.txt`, `quiet.txt`, `cpu3d.txt`, `env.txt`, `invincible.txt`...). Both builds
+read `nolog.txt` (no log at all).
+
+`--xex-only` puts `default.xex`, `GameData\PLAYER.DAT` and `licenses\` into the folder you name.
+
+## The game's data: 360convert
+
+Put `360convert.exe` in the folder that holds (or will hold) your `clover360` folder, for example
+`D:\Xbox`, and run it. It asks for `CloverPit.exe` in your Steam folder (Steam: right-click
+CloverPit, Manage, Browse local files), converts the game, and writes `clover360\GameData`, making
+the `clover360` folder if there isn't one. It takes several minutes; its log is `360convert.log`
+next to it. It never touches `default.xex` or `PLAYER.DAT`, so it can run before or after the build.
+
+Copy the `clover360` folder to the console's drive (for example `Apps\clover360` on a USB drive) and
+start `default.xex`. Saves go to `save\` beside it.
+
+### Building 360convert.exe
+
+```
+python tools\convert360\build_exe.py                            # work\convert360\dist\360convert.exe
+```
+
+It needs PyInstaller besides the packages above, and packs `tools\convert360\360convert.py`, the
+converters and the `ffmpeg.exe` from the PATH (or `--ffmpeg <path>`) into one file. ffmpeg is
+distributed under its own licence (LGPL or GPL, depending on the build): ship its licence text and
+a link to its source with the exe. From a source checkout the same converter runs as
+`python tools\convert360\360convert.py`.
+
+## Development
+
+The data steps one by one (360convert runs these, then packs them):
+
+```
 python -I tools\convert_objects.py --game game\CloverPit --out work\GameData
 python -I tools\convert_textures.py --game game\CloverPit --out work\GameData
 python -I tools\convert_console.py --data work\GameData
 python -I tools\convert_audio.py --game game\CloverPit --out work\GameData
-python tools\build_managed.py --stage wasm,c                    # about 20 minutes
-python tools\build_console.py --stage xsdk                      # default.xex + PLAYER.DAT
-python -I tools\stage_console.py --to E:\Apps\clover360         # the USB drive
+python -I tools\convert_video.py --game game\CloverPit --out work\GameData
+python -I tools\stage_console.py --to E:\Apps\clover360         # the data packs, default.xex, PLAYER.DAT
 ```
 
 Check on the PC first: `dotnet work\managed\jit\Clover360.Player.dll run --frames 1500 --input
 work\press_a.txt --preview 1000` writes a picture of frame 1000 to `work\preview3d`; `python
-tools\build_console.py --stage native` builds the console's own code as `host_native.exe`.
-
-Start `default.xex` from the staged folder on the console. Its log is `clover360.txt` beside it; saves
-go to `save\`.
+tools\build_console.py --stage native` builds the console's own code as `host_native.exe`, and
+`--stage native --lhs-sim` a version whose float memory accesses stall as the console's do (for
+profiling).
