@@ -96,8 +96,18 @@ namespace Unity360.Engine
             if (index < 0 || index >= c.Keys.Count) throw new IndexOutOfRangeException("AnimationCurve key " + index);
             ret = c.Keys[index];
         }
-        public static void UnityEngine_AnimationCurve__GetKeys_Injected(IntPtr self, out BlittableArrayWrapper ret)
+        public static void UnityEngine_AnimationCurve__get_keys_Injected(IntPtr self, out BlittableArrayWrapper ret)
             => Bind.OutArray<Keyframe>(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(C(self).Keys), out ret);
+        public static void UnityEngine_AnimationCurve__GetKeysArray_Injected(IntPtr self, out BlittableArrayWrapper ret)
+            => UnityEngine_AnimationCurve__get_keys_Injected(self, out ret);
+        public static void UnityEngine_AnimationCurve__set_keys_Injected(IntPtr self, ref ManagedSpanWrapper value)
+            => UnityEngine_AnimationCurve__SetKeys_Injected(self, ref value);
+        /// <summary>AnimationCurve.GetKeys(Span): the keys into the caller's span (it checked the length).</summary>
+        public static void UnityEngine_AnimationCurve__GetKeysWithSpan_Injected(IntPtr self, ref ManagedSpanWrapper keys)
+        {
+            var src = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(C(self).Keys);
+            if (keys.begin != null) src.Slice(0, Math.Min(src.Length, keys.length)).CopyTo(new Span<Keyframe>(keys.begin, keys.length));
+        }
         public static int UnityEngine_AnimationCurve__GetHashCode_Injected(IntPtr self) => (int)self;
         public static void UnityEngine_AnimationCurve__SmoothTangents_Injected(IntPtr self, int index, float weight) { }
         public static WrapMode UnityEngine_AnimationCurve__get_preWrapMode_Injected(IntPtr self) => C(self).Pre;

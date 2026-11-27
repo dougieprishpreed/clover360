@@ -18,8 +18,10 @@ A playable folder needs two things, made separately:
 ## What you need
 
 - Windows 10/11 with 16 GB of memory, ~10 GB free.
-- CloverPit from Steam: the folder holding `CloverPit.exe` and `CloverPit_Data`, linked or copied to
-  `clover360\game\CloverPit`.
+- CloverPit from Steam, up to date (this port follows Steam build 22785177, made with Unity
+  6000.2.6): the folder holding `CloverPit.exe` and `CloverPit_Data`, linked or copied to
+  `clover360\game\CloverPit` (or named with `--game`). Build the program and run 360convert from the
+  same copy: the program and the data must come from the same version of the game.
 - Python 3.13 with `UnityPy==1.25.4 numpy Pillow texture2ddecoder lz4`; ffmpeg on PATH.
 - The .NET 10 SDK; wasi-sdk 29 at `C:\wasi-sdk-29.0-x86_64-windows`; clang (LLVM) for the PC check.
 - Spire360 beside this folder (its wasm runtime and w2c2 build at `spire360\out\logic\w2c2-build`).

@@ -79,5 +79,9 @@ namespace Unity360.Engine
         }
         public static void UnityEngine_Texture__set_anisoLevel_Injected(System.IntPtr self, int value) { }
         public static bool UnityEngine_Texture__get_isReadable_Injected(System.IntPtr self) => true;
+        // Unity 6.2: Texture2D's own isReadable; a sprite's and a UI renderer's secondary textures (none here)
+        public static bool UnityEngine_Texture2D__get_isReadable_Injected(System.IntPtr self) => true;
+        public static int UnityEngine_Sprite__GetSecondaryTextureCount_Injected(System.IntPtr self) => 0;
+        public static void UnityEngine_CanvasRenderer__SetSecondaryTextureCount_Injected(System.IntPtr self, int size) { }
     }
 }

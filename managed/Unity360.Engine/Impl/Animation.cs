@@ -2080,8 +2080,8 @@ namespace Unity360.Engine
     {
         /// <summary>AnimatorClipInfo.clip: the clip of an instance id (the charm trigger animation copies a charm's animator
         /// state by its clip's name: without it, a null clip stopped the animation, rp08).</summary>
-        public static IntPtr UnityEngine_AnimatorClipInfo__InstanceIDToAnimationClipPPtr_Injected(int instanceID)
-            => Objects.Ret(Objects.ByInstanceId(instanceID)?.Managed as AnimationClip);
+        public static IntPtr UnityEngine_AnimatorClipInfo__InstanceIDToAnimationClipPPtr_Injected(ref EntityId instanceID)
+            => Objects.Ret(Objects.ByInstanceId((int)instanceID)?.Managed as AnimationClip);
 
         static readonly Dictionary<Type, int> classIds = new Dictionary<Type, int>
         {

@@ -217,6 +217,46 @@ namespace Clover360.Fixes
         // ---- the save's cipher: one pass ----
 
         /// <summary>
+        /// PlatformAPI.Initialize with the game's own storeless platform, PlatformAPI_Noone, in place of Steam's: the
+        /// console has no Steam. Since build 22785177 the game reads its Steam leaderboards (Steam's answer awaited with
+        /// .Result after its own 10 s timeout): through the port's Steam stubs the answer never came and the first spin
+        /// froze the game. PlatformAPI_Noone is the game's answer for a build without a store: no leaderboards, no online
+        /// achievements, the Unholy Fusion DLC owned. Its two initialization steps answer true; the rest is the game's.
+        /// </summary>
+        [Replaces("Panik.PlatformAPI", "Initialize")]
+        public static async void PlatformAPI_Initialize()
+        {
+            // PlatformAPI's state is protected (Assembly-CSharp isn't publicized): by name, once at start
+            const System.Reflection.BindingFlags F = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance
+                | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic;
+            var t = typeof(Panik.PlatformAPI);
+            var initialized = t.GetField("_initialized", F);
+            if ((bool)initialized.GetValue(null))
+            {
+                UnityEngine.Debug.LogError("PlatformAPI already initialized!! Why are you calling it again?");
+                return;
+            }
+            await Cysharp.Threading.Tasks.UniTask.Delay(1);
+            UnityEngine.Debug.Log("Initializing PlatformAPI");
+            var api = new PlatformAPI_Noone();
+            Panik.PlatformAPI.instance = api;
+            foreach (var name in new[] { "leaderboard_TopData", "leaderboard_TopDataHARD", "leaderboard_TopData_DLC1", "leaderboard_TopDataHARD_DLC1" })
+            {
+                var arr = (Array)t.GetField(name, F).GetValue(api);
+                var et = arr.GetType().GetElementType();
+                for (int i = 0; i < arr.Length; i++) arr.SetValue(Activator.CreateInstance(et, true), i);
+            }
+            t.GetMethod("_AchievementsUpdate", F).Invoke(api, null);
+            initialized.SetValue(null, true);
+            UnityEngine.Debug.Log("PlatformAPI Initialized");
+        }
+
+        /// <summary>PlatformAPI.ApiKindGet: the platform above (the game's constant says Steam). Its one reader, TwitchMaster,
+        /// asked Steam whether it runs on a Steam Deck for Steam builds: with no Steam client that threw every frame.</summary>
+        [Replaces("Panik.PlatformAPI", "ApiKindGet")]
+        public static Panik.PlatformAPI.ApiKind PlatformAPI_ApiKindGet() => Panik.PlatformAPI.ApiKind.Noone;
+
+        /// <summary>
         /// PlatformDataMaster.EncryptCustom / DecryptCustom: the same output in one pass. The game makes the key's mixed form
         /// (array2) from the password alone and XORs the whole text with it 8-16 times over, each pass reading the input
         /// text, not the last pass's result: every pass writes the same characters. On the console the passes through a
@@ -315,7 +355,9 @@ namespace Clover360.Fixes
             var st = crt.GetValue(self, _ => new CrtState());
             st.Wave += 360f * Panik.Tick.Time;
             st.Flicker += Panik.Tick.Time;
-            bool off = Panik.Util.AngleSin(UnityEngine.Mathf.Repeat(st.Flicker * 180f, 360f)) > 0.975f;
+            // (the game's own test since build 22785177: a rarer blink, none with reduced flashing lights)
+            bool off = Panik.Util.AngleSin(UnityEngine.Mathf.Repeat(st.Flicker * 180f, 360f)) > 0.985f
+                       && !Panik.Data.settings.flashingLightsReducedEnabled;
             float alpha = 0.9f + Panik.Util.AngleSin(UnityEngine.Mathf.Repeat(st.Wave, 360f)) * 0.1f;
             if (off) alpha = 0f;
             var text = self.text;

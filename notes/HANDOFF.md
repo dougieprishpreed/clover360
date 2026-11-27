@@ -563,6 +563,35 @@ builds keep diagnostics, and a release build must also be possible.
   itself wasn't opened in testing (--game used, to keep focus).
 - stage_console.py --xex-only: default.xex, GameData/PLAYER.DAT, licenses/ and save/ into a folder.
 
+## Game update: Steam build 22785177 (rp12, 2026-11-27)
+
+The user's CloverPit was out of date. The port now follows Steam build 22785177 (Unity 6000.0.37f1 -> 6000.2.6f2), in
+game\CloverPit.Build.22785177 (the old one is still game\CloverPit, the default --game of build_managed.py: pass
+--game game/CloverPit.Build.22785177 to every build and converter). Old converted data: work/GameData_build0937.
+- Unity 6.2 engine calls (work/rp12/fix62.py): EntityId (a struct holding the old int instance id) in
+  AnimatorClipInfo.InstanceIDToAnimationClipPPtr and Physics.GetCollider/GetBodyByInstanceID; a mesh LOD index added
+  to Mesh's index calls (lod 0 is the mesh; the game has no mesh LODs); AnimationCurve.keys now get_keys/set_keys
+  (+ GetKeysArray, GetKeysWithSpan): these didn't fail the redirect, the old names still exist; Texture2D.isReadable,
+  Sprite/CanvasRenderer secondary texture counts. Physics.defaultPhysicsScene and Rigidbody.SetDensity are gone.
+  New stubs the game's code reaches (work/rp12/reach.json): UI Toolkit text, consent, Android only.
+- Publicize: a class laid out sequentially over an auto-layout base is made auto (TextCore's FontAsset in 6.2: .NET's
+  type loader refused it, "format is invalid"; Mono takes it).
+- The game now reads Steam leaderboards (PlatformAPI_Steam.SteamLeaderboard_Retrieve awaits .Result even after its
+  own timeout): through the Steam stubs (SteamAPI_Init answering 0 = OK) the first spin froze. Fix: PlatformAPI.Initialize
+  makes the game's own PlatformAPI_Noone (no leaderboards, no online achievements, the Unholy Fusion DLC owned:
+  OwnsDlc1_UnholyFusion() true, as the game's storeless builds answer) and ApiKindGet answers Noone (TwitchMaster
+  asked Steam about a Steam Deck every frame otherwise). No Steam stub runs any more.
+- CrtTextEffect.Update replacement follows the game's new test (blink above 0.985, none with reduced flashing lights).
+  PowerupIsForbiddenToRestock changed too (Weird Clock), but the fix keeps the original.
+- Checked: census/selftest; JIT spin run on the rp09 save (renders, scoring tokens; 5 exceptions as before, all old);
+  a fresh save through the intro into the room; host_native slot play (2.1-2.5 ms/frame, as before). DLC content
+  itself (the fusion machine after 4 drawers, Fusion run modifiers) not played through.
+- stage_console.py (and so 360convert) now removes objects/ and video/ files the data no longer has: the update renamed
+  the intro videos (sharedassets1.assets_4/_5 -> _5/_6) and the old _4 stayed staged. 360convert.exe rebuilt and run
+  on the new version: output = the dev staging (AUDIO0.PAK: Ogg serials only); over an old folder it removed the _4.
+- Data: PLAYER.DAT 12.96 MB (26.7 MB of data segments), textures 742, sounds 335, the same shader set (Standard has
+  10 materials now, some _ALPHATEST_ON: handled as cutout).
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.

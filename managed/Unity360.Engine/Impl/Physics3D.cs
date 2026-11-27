@@ -938,7 +938,6 @@ namespace Unity360.Engine
 
         // ---- Physics / PhysicsScene
 
-        public static void UnityEngine_Physics__get_defaultPhysicsScene_Injected(out PhysicsScene ret) => ret = default;
         public static bool UnityEngine_PhysicsScene__IsValid_Internal_Injected(ref PhysicsScene physicsScene) => true;
         public static bool UnityEngine_PhysicsScene__IsEmpty_Internal_Injected(ref PhysicsScene physicsScene) => false;
         public static void UnityEngine_Physics__get_gravity_Injected(out Vector3 ret) => ret = Physics3D.Gravity;
@@ -981,8 +980,8 @@ namespace Unity360.Engine
             var a = C3(collider1); var b = C3(collider2);
             return a != null && b != null && Physics3D.Ignored(a, b);
         }
-        public static IntPtr UnityEngine_Physics__GetColliderByInstanceID_Injected(int instanceID) => Objects.Ret(Objects.ByInstanceId(instanceID)?.Managed as Collider);
-        public static IntPtr UnityEngine_Physics__GetBodyByInstanceID_Injected(int instanceID) => Objects.Ret(Objects.ByInstanceId(instanceID)?.Managed as Rigidbody);
+        public static IntPtr UnityEngine_Physics__GetColliderByInstanceID_Injected(ref EntityId instanceID) => Objects.Ret(Objects.ByInstanceId((int)instanceID)?.Managed as Collider);
+        public static IntPtr UnityEngine_Physics__GetBodyByInstanceID_Injected(ref EntityId instanceID) => Objects.Ret(Objects.ByInstanceId((int)instanceID)?.Managed as Rigidbody);
 
         public static bool UnityEngine_PhysicsScene__Internal_RaycastTest_Injected(ref PhysicsScene physicsScene, ref Ray ray, float maxDistance, int layerMask, QueryTriggerInteraction queryTriggerInteraction)
             => Physics3D.RayFirst(ray.origin, ray.direction, maxDistance, layerMask, queryTriggerInteraction, out _);
@@ -1129,7 +1128,6 @@ namespace Unity360.Engine
         public static void UnityEngine_Rigidbody__set_angularDamping_Injected(IntPtr self, float value) { var b = R3(self); if (b != null) b.AngularDrag = value; }
         public static float UnityEngine_Rigidbody__get_mass_Injected(IntPtr self) => R3(self)?.Mass ?? 1f;
         public static void UnityEngine_Rigidbody__set_mass_Injected(IntPtr self, float value) { var b = R3(self); if (b != null) b.Mass = Math.Max(1e-7f, value); }
-        public static void UnityEngine_Rigidbody__SetDensity_Injected(IntPtr self, float density) { }
         public static bool UnityEngine_Rigidbody__get_useGravity_Injected(IntPtr self) => R3(self)?.UseGravity ?? false;
         public static void UnityEngine_Rigidbody__set_useGravity_Injected(IntPtr self, bool value) { var b = R3(self); if (b != null) b.UseGravity = value; }
         public static bool UnityEngine_Rigidbody__get_isKinematic_Injected(IntPtr self) => R3(self)?.IsKinematic ?? false;

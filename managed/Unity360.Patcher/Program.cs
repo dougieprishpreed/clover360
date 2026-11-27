@@ -119,6 +119,7 @@ internal static class Program
         // Fields that were not public: Unity serializes those only with
         // [SerializeField], so the engine needs their original visibility.
         var widened = new List<string>();
+        var relaid = new List<string>();
         foreach (var f in Dlls(inDir))
         {
             string dst = Path.Combine(outDir, Path.GetFileName(f));
@@ -135,6 +136,16 @@ internal static class Program
                 // which overrides in other assemblies the runtime accepts.
                 foreach (var md in t.Methods)
                     if (!md.IsPublic && !md.IsVirtual) { md.IsPublic = true; methods++; }
+                // A class laid out in sequence over a base laid out automatically: Mono takes it, .NET's type loader
+                // doesn't ("the format is invalid"; Unity 6.2's TextCore FontAsset over its auto TextAsset). The order
+                // means nothing here, nothing native reads these fields.
+                if (t.IsClass && !t.IsValueType && !t.IsInterface && !t.IsAutoLayout && t.BaseType != null
+                    && t.BaseType.FullName != "System.Object")
+                {
+                    TypeDefinition? bt = null;
+                    try { bt = t.BaseType.Resolve(); } catch (AssemblyResolutionException) { }
+                    if (bt != null && bt.IsAutoLayout) { t.IsAutoLayout = true; relaid.Add(t.FullName); }
+                }
             }
             // Rewired finds members by name as non-public (ReflectionTools' Get/SetPrivateField, ...Property,
             // CallPrivateMethod: Instance | NonPublic); widened above, they're public and the lookups came back
@@ -156,6 +167,7 @@ internal static class Program
             asm.Write(dst);
         }
         File.WriteAllLines(Path.Combine(outDir, "publicized_fields.txt"), widened);
+        if (relaid.Count > 0) Console.WriteLine($"publicize: {relaid.Count} sequential classes over auto-layout bases made auto: {string.Join(", ", relaid)}");
         Console.WriteLine($"publicize: {types} types, {fields} fields, {methods} methods made public -> {outDir}");
         return 0;
     }

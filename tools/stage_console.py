@@ -366,6 +366,18 @@ def main():
                 removed += len(files)
             if not a.dry_run:
                 shutil.rmtree(old)
+    # Object and video files this data doesn't have: a game update renames them (build 22785177 moved the intro videos
+    # from sharedassets1.assets_4/_5 to _5/_6, and the old _4 stayed behind, 18 MB the player never reads).
+    for sub, exts in (("objects", (".chob", ".bin")), ("video", (".v360",))):
+        keep = {os.path.normcase(os.path.normpath(rel)) for _, rel in plans.get(sub, [])}
+        root = os.path.join(gd, sub)
+        for dp, _, files in os.walk(root):
+            for f in files:
+                rel = os.path.normcase(os.path.normpath(os.path.relpath(os.path.join(dp, f), root)))
+                if f.endswith(exts) and rel not in keep:
+                    removed += 1
+                    if not a.dry_run:
+                        os.remove(os.path.join(dp, f))
     if os.path.isdir(gd):
         for f in os.listdir(gd):
             if f.endswith(".PAK") and f not in packs:

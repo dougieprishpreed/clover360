@@ -141,7 +141,7 @@ namespace Unity360.Engine
         public static int UnityEngine_Mesh__GetVertexAttributeOffset_Injected(IntPtr self, VertexAttribute attr) => 0;
         public static void UnityEngine_Mesh__PrintErrorCantAccessChannel_Injected(IntPtr self, VertexAttribute ch) => Log.Line("Mesh: can't access channel " + ch);
 
-        public static void UnityEngine_Mesh__SetIndicesImpl_Injected(IntPtr self, int submesh, MeshTopology topology, IndexFormat indicesFormat, Array indices, int arrayStart, int arraySize, bool calculateBounds, int baseVertex)
+        public static void UnityEngine_Mesh__SetIndicesImpl_Injected(IntPtr self, int submesh, MeshTopology topology, IndexFormat indicesFormat, Array indices, int arrayStart, int arraySize, bool calculateBounds, int baseVertex, int meshlod)
         {
             var mesh = Bind.Obj<Mesh>(self);
             var d = MeshData.Of(mesh);
@@ -163,7 +163,7 @@ namespace Unity360.Engine
         public static void UnityEngine_Mesh__RecalculateNormalsImpl_Injected(IntPtr self, MeshUpdateFlags flags) { }
         public static void UnityEngine_Mesh__RecalculateTangentsImpl_Injected(IntPtr self, MeshUpdateFlags flags) { }
         public static void UnityEngine_Mesh__MarkModified_Injected(IntPtr self) { var d = MD6(self); if (d != null) d.Version++; }
-        public static uint UnityEngine_Mesh__GetTrianglesCountImpl_Injected(IntPtr self, int submesh)
+        public static uint UnityEngine_Mesh__GetTrianglesCountImpl_Injected(IntPtr self, int submesh, int meshlod)
         {
             var d = MD6(self);
             return d != null && submesh >= 0 && submesh < d.SubMeshes.Count ? (uint)d.SubMeshes[submesh].Length : 0;
@@ -182,15 +182,15 @@ namespace Unity360.Engine
             if (d != null && submesh < 0) { var all = new List<int>(); foreach (var sm in d.SubMeshes) all.AddRange(sm); return all.ToArray(); }
             return d != null && submesh >= 0 && submesh < d.SubMeshes.Count ? d.SubMeshes[submesh] : Array.Empty<int>();
         }
-        public static void UnityEngine_Mesh__GetTrianglesNonAllocImpl_Injected(IntPtr self, out BlittableArrayWrapper values, int submesh, bool applyBaseVertex) => Bind.OutArray<int>(Indices6(self, submesh), out values);
-        public static void UnityEngine_Mesh__GetIndicesNonAllocImpl_Injected(IntPtr self, out BlittableArrayWrapper values, int submesh, bool applyBaseVertex) => Bind.OutArray<int>(Indices6(self, submesh), out values);
-        public static void UnityEngine_Mesh__GetTrianglesNonAllocImpl16_Injected(IntPtr self, out BlittableArrayWrapper values, int submesh, bool applyBaseVertex)
+        public static void UnityEngine_Mesh__GetTrianglesNonAllocImpl_Injected(IntPtr self, out BlittableArrayWrapper values, int submesh, bool applyBaseVertex, int meshlod) => Bind.OutArray<int>(Indices6(self, submesh), out values);
+        public static void UnityEngine_Mesh__GetIndicesNonAllocImpl_Injected(IntPtr self, out BlittableArrayWrapper values, int submesh, bool applyBaseVertex, int meshlod) => Bind.OutArray<int>(Indices6(self, submesh), out values);
+        public static void UnityEngine_Mesh__GetTrianglesNonAllocImpl16_Injected(IntPtr self, out BlittableArrayWrapper values, int submesh, bool applyBaseVertex, int meshlod)
         {
             var s = Indices6(self, submesh); var u = new ushort[s.Length];
             for (int i = 0; i < s.Length; i++) u[i] = (ushort)s[i];
             Bind.OutArray<ushort>(u, out values);
         }
-        public static void UnityEngine_Mesh__GetIndicesNonAllocImpl16_Injected(IntPtr self, out BlittableArrayWrapper values, int submesh, bool applyBaseVertex) => UnityEngine_Mesh__GetTrianglesNonAllocImpl16_Injected(self, out values, submesh, applyBaseVertex);
+        public static void UnityEngine_Mesh__GetIndicesNonAllocImpl16_Injected(IntPtr self, out BlittableArrayWrapper values, int submesh, bool applyBaseVertex, int meshlod) => UnityEngine_Mesh__GetTrianglesNonAllocImpl16_Injected(self, out values, submesh, applyBaseVertex, meshlod);
         public static int UnityEngine_Mesh__get_bindposeCount_Injected(IntPtr self) => MD6(self)?.BindPoses?.Length ?? 0;
         public static void UnityEngine_Mesh__get_bindposes_Injected(IntPtr self, out BlittableArrayWrapper ret) => Bind.OutArray<Matrix4x4>(MD6(self)?.BindPoses ?? Array.Empty<Matrix4x4>(), out ret);
         public static bool UnityEngine_Mesh__HasBoneWeights_Injected(IntPtr self) => MD6(self)?.BoneWeights != null;
