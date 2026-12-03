@@ -284,13 +284,19 @@ namespace Unity360.Engine
         public static void SetWorldPosition(NTransform t, Vector3 value)
         {
             if (t == null) return;
-            t.LocalPosition = t.Parent == null ? value : t.Parent.WorldToLocal.MultiplyPoint3x4(value);
+            var lp = t.Parent == null ? value : t.Parent.WorldToLocal.MultiplyPoint3x4(value);
+            if (lp.Equals(t.LocalPosition)) return;   // the same: nothing below it made new (see set_localPosition)
+            t.LocalPosition = lp;
             t.Invalidate();
         }
         public static void UnityEngine_Transform__get_localPosition_Injected(IntPtr self, out Vector3 ret) => ret = T6(self)?.LocalPosition ?? default;
         public static void UnityEngine_Transform__set_localPosition_Injected(IntPtr self, ref Vector3 value)
         {
             var t = T6(self); if (t == null) return;
+            // The same value (exactly): nothing to change. Scripts setting a transform to where it is every frame made its
+            // whole hierarchy new each frame (world matrices, culling, outlines, UI vertices worked out again: the slot
+            // machine's, rp13). The game reads no transform's hasChanged.
+            if (value.Equals(t.LocalPosition)) return;
             t.LocalPosition = value; t.Invalidate();
         }
         public static void UnityEngine_Transform__get_rotation_Injected(IntPtr self, out Quaternion ret) => ret = T6(self)?.Rotation ?? Quaternion.identity;
@@ -298,19 +304,23 @@ namespace Unity360.Engine
         public static void SetWorldRotation(NTransform t, Quaternion value)
         {
             if (t == null) return;
-            t.LocalRotation = t.Parent == null ? value : MathX.Inverse(t.Parent.Rotation) * value;
+            var lr = t.Parent == null ? value : MathX.Inverse(t.Parent.Rotation) * value;
+            if (lr.Equals(t.LocalRotation)) return;
+            t.LocalRotation = lr;
             t.Invalidate();
         }
         public static void UnityEngine_Transform__get_localRotation_Injected(IntPtr self, out Quaternion ret) => ret = T6(self)?.LocalRotation ?? Quaternion.identity;
         public static void UnityEngine_Transform__set_localRotation_Injected(IntPtr self, ref Quaternion value)
         {
             var t = T6(self); if (t == null) return;
+            if (value.Equals(t.LocalRotation)) return;
             t.LocalRotation = value; t.Invalidate();
         }
         public static void UnityEngine_Transform__get_localScale_Injected(IntPtr self, out Vector3 ret) => ret = T6(self)?.LocalScale ?? Vector3.one;
         public static void UnityEngine_Transform__set_localScale_Injected(IntPtr self, ref Vector3 value)
         {
             var t = T6(self); if (t == null) return;
+            if (value.Equals(t.LocalScale)) return;
             t.LocalScale = value; t.Invalidate();
         }
         public static void UnityEngine_Transform__get_lossyScale_Injected(IntPtr self, out Vector3 ret) => ret = T6(self)?.LossyScale ?? Vector3.one;
@@ -319,7 +329,9 @@ namespace Unity360.Engine
         public static void UnityEngine_Transform__SetLocalEulerAngles_Injected(IntPtr self, ref Vector3 euler, RotationOrder order)
         {
             var t = T6(self); if (t == null) return;
-            t.LocalRotation = MathX.FromEulerRad(euler * Mathf.Deg2Rad); t.Invalidate();
+            var lr = MathX.FromEulerRad(euler * Mathf.Deg2Rad);
+            if (lr.Equals(t.LocalRotation)) return;
+            t.LocalRotation = lr; t.Invalidate();
         }
         public static void UnityEngine_Transform__SetLocalEulerHint_Injected(IntPtr self, ref Vector3 euler) { }
         public static IntPtr UnityEngine_Transform__GetParent_Injected(IntPtr self) => Objects.Ret(T6(self)?.Parent);
@@ -339,6 +351,7 @@ namespace Unity360.Engine
         public static void UnityEngine_Transform__SetLocalPositionAndRotation_Injected(IntPtr self, ref Vector3 localPosition, ref Quaternion localRotation)
         {
             var t = T6(self); if (t == null) return;
+            if (localPosition.Equals(t.LocalPosition) && localRotation.Equals(t.LocalRotation)) return;
             t.LocalPosition = localPosition; t.LocalRotation = localRotation; t.Invalidate();
         }
         public static void UnityEngine_Transform__GetPositionAndRotation_Injected(IntPtr self, out Vector3 position, out Quaternion rotation)

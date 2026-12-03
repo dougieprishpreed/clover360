@@ -486,6 +486,13 @@ namespace Unity360.Engine
         /// </summary>
         static void MemoryLine()
         {
+            // The census of the loaded files and of every live object by type only in a profile run (U360_PROFILE=2): walking
+            // the room's 35,000 objects and the files' indexes was 8% of the boot's first scene in host_native_lhs (rp13).
+            if (!PlayerLoop.ProfileScripts)
+            {
+                Log.Line($"MEMORY after the load: heap {GC.GetTotalMemory(false) >> 20} MB, live objects {Objects.LiveCount}, files loaded {AssetDb.LoadedFiles.Count()}");
+                return;
+            }
             Log.Line($"MEMORY after the load: heap {GC.GetTotalMemory(false) >> 20} MB, live objects {Objects.LiveCount}, files loaded {AssetDb.LoadedFiles.Count()}; "
                 + ChobObject.Census(AssetDb.LoadedFiles));
             Log.Line(Objects.Census(14));

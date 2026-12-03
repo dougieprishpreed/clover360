@@ -593,9 +593,12 @@ namespace Unity360.Engine
                 if (cv.Mode == RenderMode.WorldSpace && !cv.Destroyed && cv.Enabled && cv.GameObject != null && cv.GameObject.ActiveInHierarchy && !cv.GameObject.IsAsset
                     && IsRootCanvas(cv))
                     liveCanvases.Add(cv);
+            long tb0 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             for (int ci = 0; ci < cams.Count; ci++)
             {
                 var cam = cams[ci];
+                long tc0 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+                int culled0 = CulledDraws, passed = 0;
                 View v;
                 if (ci < viewPool.Count) v = viewPool[ci];
                 else { v = new View(); viewPool.Add(v); }
@@ -609,7 +612,7 @@ namespace Unity360.Engine
                 foreach (var l in NLight.All)
                     if (!l.Destroyed && l.Enabled && l.GameObject.ActiveInHierarchy && !l.GameObject.IsAsset && (l.CullingMask & cam.CullingMask) != 0) v.Lights.Add(l);
                 int mask = cam.CullingMask;
-                foreach (var r in liveMeshes) if ((mask & (1 << r.GameObject.Layer)) != 0) Gather(v, r);
+                foreach (var r in liveMeshes) if ((mask & (1 << r.GameObject.Layer)) != 0) { Gather(v, r); passed++; }
                 foreach (var r in liveSprites) if ((mask & (1 << r.GameObject.Layer)) != 0) GatherSprite(v, r);
                 foreach (var cv in liveCanvases)
                     if ((mask & (1 << cv.GameObject.Layer)) != 0) GatherCanvas(v, cv);
@@ -617,9 +620,45 @@ namespace Unity360.Engine
                 v.Opaque.Sort(opaqueOrder);
                 SplitOverUi(v);
                 views.Add(v);
+                if (traceBuild) TraceView(cam, System.Diagnostics.Stopwatch.GetTimestamp() - tc0, passed, CulledDraws - culled0, v.Opaque.Count + v.Transparent.Count + v.OverUi.Count);
             }
+            if (traceBuild) TraceBuildEnd(tb0);
             if (EveryFrame) Animators.PoseNewlySeen();
             return views;
+        }
+
+        // U360_TRACE_BUILD=1: Build's cost by camera every 300 frames (renderers met, past the layer mask, culled, draws
+        // made), with the live lists' sizes and the set-up before the cameras
+        static readonly bool traceBuild = Environment.GetEnvironmentVariable("U360_TRACE_BUILD") == "1";
+        sealed class ViewTrace { public long Ticks; public long Passed, Culled, Draws; public int Frames; }
+        static readonly Dictionary<string, ViewTrace> viewTraces = new Dictionary<string, ViewTrace>();
+        static long traceSetup, traceAll; static int traceFrames;
+        static void TraceView(NCamera cam, long ticks, int passed, int culled, int draws)
+        {
+            string key = cam.GameObject.Name;
+            if (!viewTraces.TryGetValue(key, out var vt)) viewTraces[key] = vt = new ViewTrace();
+            vt.Ticks += ticks; vt.Passed += passed; vt.Culled += culled; vt.Draws += draws; vt.Frames++;
+        }
+        static readonly long[] outlineMiss = new long[6];
+        static readonly Dictionary<string, int> outlineNames = new Dictionary<string, int>();
+        static void TraceBuildEnd(long tb0)
+        {
+            if (traceFrames == 299)
+            {
+                Log.Line($"OUTLINE last 300 frames: made again for mesh {outlineMiss[0]}, transform {outlineMiss[1]}, view {outlineMiss[2]}, posed mesh {outlineMiss[3]}, width {outlineMiss[4]}; kept {outlineMiss[5]}; " + string.Join(", ", System.Linq.Enumerable.Select(outlineNames, kv => kv.Key + " " + kv.Value)));
+                Array.Clear(outlineMiss); outlineNames.Clear();
+            }
+            traceAll += System.Diagnostics.Stopwatch.GetTimestamp() - tb0;
+            if (++traceFrames < 300) return;
+            double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency / traceFrames;
+            var sb = new System.Text.StringBuilder($"BUILD3D last {traceFrames} frames: cameras {traceAll * k:0.00} ms/frame; live meshes {liveMeshes.Count}, sprites {liveSprites.Count}, canvases {liveCanvases.Count}, scene meshes {sceneMeshes.Count} (all {Typed.MeshRenderers.Count}), skinned {skinned.Count};");
+            foreach (var kv in viewTraces)
+            {
+                var vt = kv.Value; double f = Math.Max(1, vt.Frames);
+                sb.Append($" [{kv.Key} x{vt.Frames}: {vt.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / traceFrames:0.00} ms, past mask {vt.Passed / f:0}, culled {vt.Culled / f:0}, draws {vt.Draws / f:0}]");
+            }
+            Log.Line(sb.ToString());
+            viewTraces.Clear(); traceAll = 0; traceFrames = 0;
         }
 
         static readonly List<NCanvas> camCanvases = new List<NCanvas>();
@@ -796,7 +835,14 @@ namespace Unity360.Engine
         }
 
         static readonly int outlineColorId = ShaderProps.Id("_OutlineColor"), outlineWidthId = ShaderProps.Id("_OutlineWidth"), zTestId = ShaderProps.Id("_ZTest");
-        sealed class Hull { public Vector3[] Verts = Array.Empty<Vector3>(); public Color32[] Colors = Array.Empty<Color32>(); public Vector2[] Uv = Array.Empty<Vector2>(); }
+        sealed class Hull
+        {
+            public Vector3[] Verts = Array.Empty<Vector3>(); public Color32[] Colors = Array.Empty<Color32>(); public Vector2[] Uv = Array.Empty<Vector2>();
+            // what the vertices were pushed out for: kept while these stay (the outlines' vertex loops were 4% of a slot
+            // frame with many charms, rp13)
+            public int WorldVer = -1, VpStamp = -1, MdVer = -1; public MeshData Md; public float Width = -1f; public Color32 Color;
+            public Matrix4x4 World;
+        }
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NRenderer, Hull[]> hulls = new System.Runtime.CompilerServices.ConditionalWeakTable<NRenderer, Hull[]>();
 
         /// <summary>
@@ -818,21 +864,44 @@ namespace Unity360.Engine
             var list = hulls.GetValue(r, _ => new Hull[8]);
             int vi = views.Count & 7;
             var h = list[vi] ??= new Hull();
-            if (h.Verts.Length != n) { h.Verts = new Vector3[n]; h.Colors = new Color32[n]; h.Uv = new Vector2[n]; }
-            var mv = v.ViewM * world;
-            var back = v.ViewM.inverse;
-            float k = width / 1000f;
             Color32 c32 = color;
-            for (int i = 0; i < n; i++)
+            int worldVer = r.GameObject.Transform.WorldVersion;
+            // a new world version with the same matrix (something above it invalidated, nothing moved): the slot's spin
+            // control, outlined through slot play, was made again every frame
+            if (h.WorldVer != worldVer && h.Verts.Length == n && SameMatrix(h.World, world)) h.WorldVer = worldVer;
+            if (traceBuild)
             {
-                var p = mv.MultiplyPoint3x4(src[i]);
-                Vector3 on = smooth != null && smooth.Length == n && (smooth[i].x != 0f || smooth[i].y != 0f || smooth[i].z != 0f)
-                    ? new Vector3(smooth[i].x, smooth[i].y, smooth[i].z) : nrm != null && i < nrm.Length ? nrm[i] : Vector3.zero;
-                var vn = mv.MultiplyVector(on);
-                float len = vn.magnitude;
-                if (len > 1e-8f) p += vn * (-p.z * k / len);
-                h.Verts[i] = back.MultiplyPoint3x4(p);
-                h.Colors[i] = c32;
+                if (h.Verts.Length != n || !ReferenceEquals(h.Md, md)) outlineMiss[0]++;
+                else if (h.WorldVer != worldVer) outlineMiss[1]++;
+                else if (h.VpStamp != vpStamp[vi]) outlineMiss[2]++;
+                else if (h.MdVer != md.Version) outlineMiss[3]++;
+                else if (h.Width != width) outlineMiss[4]++;
+                else outlineMiss[5]++;
+                outlineNames[r.Name] = outlineNames.TryGetValue(r.Name, out int on) ? on + 1 : 1;
+            }
+            if (h.Verts.Length != n || h.WorldVer != worldVer || h.VpStamp != vpStamp[vi] || !ReferenceEquals(h.Md, md) || h.MdVer != md.Version || h.Width != width)
+            {
+                if (h.Verts.Length != n) { h.Verts = new Vector3[n]; h.Colors = new Color32[n]; h.Uv = new Vector2[n]; }
+                var mv = v.ViewM * world;
+                var back = v.ViewM.inverse;
+                float k = width / 1000f;
+                for (int i = 0; i < n; i++)
+                {
+                    var p = mv.MultiplyPoint3x4(src[i]);
+                    Vector3 on = smooth != null && smooth.Length == n && (smooth[i].x != 0f || smooth[i].y != 0f || smooth[i].z != 0f)
+                        ? new Vector3(smooth[i].x, smooth[i].y, smooth[i].z) : nrm != null && i < nrm.Length ? nrm[i] : Vector3.zero;
+                    var vn = mv.MultiplyVector(on);
+                    float len = vn.magnitude;
+                    if (len > 1e-8f) p += vn * (-p.z * k / len);
+                    h.Verts[i] = back.MultiplyPoint3x4(p);
+                }
+                h.WorldVer = worldVer; h.VpStamp = vpStamp[vi]; h.Md = md; h.MdVer = md.Version; h.Width = width; h.World = world;
+                h.Color = new Color32((byte)(c32.r ^ 1), c32.g, c32.b, c32.a);   // the colours below made again
+            }
+            if (!h.Color.Equals(c32))
+            {
+                for (int i = 0; i < n; i++) h.Colors[i] = c32;
+                h.Color = c32;
             }
             var d = NewDraw();
             d.Kind = 4; d.World = Matrix4x4.identity; d.Material = mat; d.Mat = ms; d.Texture = null; d.Color = Color.white;
@@ -1146,7 +1215,7 @@ namespace Unity360.Engine
 
         static void WalkCanvas(View v, NTransform root, NTransform t, float dist)
         {
-            if (!t.GameObject.ActiveSelf) return;
+            if (!t.GameObject.ActiveSelf || !t.CanvasRendererBelow()) return;
             int depthHere = clipDepth;
             foreach (var comp in t.GameObject.Components)
             {

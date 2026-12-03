@@ -82,8 +82,23 @@ namespace Unity360.Engine
             // No lock: game code runs on the game thread only, and a lock here (a thread-static lookup to take it in
             // the console's translated code) was 5% of the room's frame in host_native samples.
             static readonly Dictionary<T, string> names = new Dictionary<T, string>();
+            // An int-sized enum's names by value in an array: the dictionary's enum-keyed lookup was 10% of a slot frame
+            // with many charms (rp13: GameplayData._EnsurePowerupDataArray names all 205 charms on every charm's
+            // MaterialRefresh/MaterialColorReset, each frame).
+            static readonly bool byValue = typeof(T).IsEnum && System.Runtime.CompilerServices.Unsafe.SizeOf<T>() == 4;
+            static string[] byIndex = Array.Empty<string>();
             public static string Of(T value)
             {
+                if (byValue)
+                {
+                    int i = System.Runtime.CompilerServices.Unsafe.As<T, int>(ref value);
+                    if ((uint)i < (uint)byIndex.Length && byIndex[i] is string known) return known;
+                    if ((uint)i < 4096u)
+                    {
+                        if (i >= byIndex.Length) Array.Resize(ref byIndex, Math.Max(i + 1, Math.Max(16, byIndex.Length * 2)));
+                        return byIndex[i] = value.ToString();
+                    }
+                }
                 if (!names.TryGetValue(value, out var s)) names[value] = s = value?.ToString();
                 return s;
             }

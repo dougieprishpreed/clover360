@@ -273,9 +273,14 @@ namespace Clover360.Player
                 o[7] = l.Range;
             }
             *(Matrix4x4*)(e + 107) = v.Proj * v.ViewM;   // column-major, as the draws' matrices
-            // the snap grid's anchor: the camera (PSXEffects' camSnapping, _CamPos 1), else the world's origin
-            bool camAnchor = ShaderProps.Globals.Floats.TryGetValue(camPosFlagId, out var cp) && cp > 0.5f;
-            e[123] = camAnchor ? v.Eye.x : 0f; e[124] = camAnchor ? v.Eye.y : 0f; e[125] = camAnchor ? v.Eye.z : 0f;
+            // the snap grid's anchor, as PS1Shader's DXBC has it: (_WorldSpaceCameraPos + 100 * unity_CameraToWorld's z
+            // column) * _CamPos, a point 100 units ahead of the camera (PSXEffects' camSnapping), else the world's origin.
+            // Without the forward term the grid never moved at the desk: the polaroid there (snapped to 3.750) stayed
+            // under the shelf's soft shadow (3.752) and showed black; the game's grid moves as the view turns, the
+            // flicker the original has around the polaroids (rp13).
+            float cp = ShaderProps.Globals.Floats.TryGetValue(camPosFlagId, out var cpv) ? cpv : 0f;
+            var anchor = cp != 0f ? (v.Eye + v.Camera.GameObject.Transform.Rotation * Vector3.forward * 100f) * cp : Vector3.zero;
+            e[123] = anchor.x; e[124] = anchor.y; e[125] = anchor.z;
             DrawEnv(e);
         }
 

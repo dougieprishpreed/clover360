@@ -592,6 +592,48 @@ game\CloverPit.Build.22785177 (the old one is still game\CloverPit, the default 
 - Data: PLAYER.DAT 12.96 MB (26.7 MB of data segments), textures 742, sounds 335, the same shader set (Standard has
   10 materials now, some _ALPHATEST_ON: handled as cutout).
 
+## Thirteenth console run (rp13, 2026-12-02; log, saves and the old shot in work/rp13)
+
+User: frame rate falls as a run goes on (charms and corpse parts in the room), slot play first; the desk polaroid black
+with the picture flashing in; a long black wait at boot and when a new run starts; the results screen's charms of mixed
+sizes, overlapping. Steam reference: the polaroid on the newspaper, picture showing.
+- Console log: slot frames 33 ms early in a run, 55-60 ms later (DRAW3D views 9 -> 18 ms, list 2.4 -> 8, update 10 -> 13).
+- Profiled in host_native_lhs: rp09 save, U360_DEBUG_EQUIP=1100:all (the game's Equip for every charm: 13-68 take,
+  the rest overflow its arrays), U360_DEBUG_GAMBLE=1200, sampled after "GAMBLE frame 1320: spin".
+  - GameplayData._EnsurePowerupDataArray: every charm's MaterialRefresh/MaterialColorReset, every frame, names all 205
+    charms (EnumEntryToString) and compares strings: 19% of the frame. Clover360.Fixes skips it while the array and its
+    entries are those its last pass left (UnsafeAccessor for the private powerupsData); Platform.EnumNames keeps an
+    int-sized enum's names in an array by value (the enum-keyed dictionary was 10%).
+  - RenderList's canvas walk: NCanvas.FitRoot set every root canvas's pose and invalidated it every frame (only when it
+    changed now); NTransform.CanvasRendererBelow (an active CanvasRenderer below, kept per object, marked dirty up the
+    parents by ActiveSelf, ComponentsVersion and Parent changes) prunes RenderList's and Scene3D.WalkCanvas's walks. The
+    slot screen's canvas holds 7,053 objects, 2,999 active, 4 active renderers of 1,910 (pooled score texts): 3,503 -> 84
+    objects met a frame. --inspect canvases lists every root canvas.
+  - Transform setters (position/rotation/scale, local and world, euler, SetLocalPositionAndRotation, RectTransform
+    anchoredPosition) do nothing for exactly the same value: scripts setting a transform where it is every frame made its
+    hierarchy new (world matrices, culling, the slot's outlined spin control's hull). The game reads no hasChanged.
+  - Quick Outline hulls kept per view slot (world matrix compared by value, view stamp, mesh version, width).
+  - LHS slot frames (13 charms, same windows): 4.8/4.4/5.0/8.5 -> 4.6/3.9/4.1/6.8 ms; canvas walk 16% -> 4%.
+- Polaroid: the shelf's soft circle shadow (Room/SLOT TABLE/Shelf/Shadow: Standard, alpha blended, a 5 x 5 quad at
+  y 3.752) covers the desk; the polaroid (Mesh_decor_Foglio-foto (1), y 3.749) snapped to 3.750, under it, so it showed
+  dark. PS1Shader's DXBC anchors the world snap at (_WorldSpaceCameraPos + 100 * unity_CameraToWorld's z column) *
+  _CamPos (cb2[20] = UnityPerCameraRare's camera-to-world column 2); ours had the camera position only, which never moves
+  at the desk. With the forward term the grid moves as the view turns: the flicker the original has (rp11's report).
+  work/rp13/ps1_dxbc.py extracts and disassembles the shader's programs (UnityPy can't export 6.2 shaders).
+- Loads: each run's start makes 206 charms, 7 particle systems each, playing on awake: each read and parsed its whole
+  ParticleSystem (27 MB). PConfig.Shared (one per serialized object, ConditionalWeakTable) and EnsureStarted (the delay
+  and bursts read at the first step or emission, the random draws in the same order): the start reads 34.3 -> 7.5 MB,
+  1,739 -> 323 objects (U360_TRACE_READS=1, U360_TRACE_READS_STACK=Type:n). The object table, the id map and the
+  largest typed lists presized. Game scene load on LHS: allocated 178 -> 135 MB, collections 49/24/2 -> 33/20/2, paused
+  669 -> ~340 ms. gen0 4 MB and 16 MB were slower (more gen1/gen2): 1 MB stays. Load timings on this PC swing 2x with
+  the machine's load: compare counts. MEMORY census lines only at U360_PROFILE=2 (8% of the boot's first scene).
+- Results screen: CharmUiRenderer.PoolSpawn sizes a charm by PowerupScript.GetBoundingBoxSizeNormalized (1 / the largest
+  side of its cached world box) twice, on the MeshHolder clone (MeshSteal) and on its MeshRenderer: size ~ 1 / box^2,
+  small boxes large. The decompiled code does the same under Unity's rules as far as found; nothing changed, a Steam
+  shot of the screen asked for. U360_DEBUG_STATS=frame opens it (lists the charms' transforms).
+- U360_DEBUG_DIE=frame (GameplayMaster.DieTry): the PC player restarts the room after the results screen; host_native
+  went no further than the death in 1,900 frames (unchecked: U360_TRACE_PHASE now runs in the console loop too).
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.

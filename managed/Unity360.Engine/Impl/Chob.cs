@@ -51,6 +51,8 @@ namespace Unity360.Engine
         /// The bytes kept for small objects, at most (U360_SMALL_AGAIN_KB, default 2 MB: the boot's, title's and slot
         /// select's come to 1.9 MB; 4 MB took the first map's too, the heap 4 MB higher after every load).
         /// </summary>
+        static readonly string traceStackType = Environment.GetEnvironmentVariable("U360_TRACE_READS_STACK")?.Split(':')[0];
+        static int traceStackLeft = Environment.GetEnvironmentVariable("U360_TRACE_READS_STACK")?.Split(':') is string[] tsp && tsp.Length > 1 && int.TryParse(tsp[1], out int tsn) ? tsn : 3;
         public static long SmallAgainBudget = long.TryParse(Environment.GetEnvironmentVariable("U360_SMALL_AGAIN_KB"), out var sa) ? sa << 10 : 2L << 20;
         const int SmallAgainBytes = 4096;
         long lastUse, cost;
@@ -112,7 +114,11 @@ namespace Unity360.Engine
                         ChobFile.ObjectReads++;
                         ChobFile.ObjectBytes += len;
                         if (ChobFile.TraceReads)
+                        {
                             Console.WriteLine($"READ {File?.Name} {Offset} {Length} {HoleLen} {Type} {PathId} frame {Clock.FrameCount}{(table != null ? " again" : "")} blocks {ChobFile.BlockReads - blocks0}");
+                            // U360_TRACE_READS_STACK=Type[:n]: the first n reads of that type with their stacks (who parses them)
+                            if (traceStackType != null && Type == traceStackType && traceStackLeft-- > 0) Console.WriteLine("READSTACK " + Environment.StackTrace);
+                        }
                         at = 0;
                         if (HoleLen > 0) holeAt = pre;
                         else if (keep)

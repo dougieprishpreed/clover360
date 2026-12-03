@@ -251,6 +251,38 @@ namespace Clover360.Fixes
             UnityEngine.Debug.Log("PlatformAPI Initialized");
         }
 
+        /// <summary>
+        /// GameplayData._EnsurePowerupDataArray, the game's own pass run only when the array may have changed: it checks
+        /// all 205 charm entries by name (and repairs their order after a save from another version), and every charm's
+        /// MaterialRefresh and MaterialColorReset call it each frame: with many charms, a fifth of a slot frame (rp13).
+        /// Once a pass leaves the array in order, another pass over the same array and the same entries changes nothing
+        /// (an entry's name is set only when it is made): skipped then. A save load or a new run brings a new array.
+        /// </summary>
+        [Replaces("GameplayData", "_EnsurePowerupDataArray", KeepOriginal = true)]
+        public static void GameplayData_EnsurePowerupDataArray(GameplayData inst)
+        {
+            var a = inst != null ? PowerupsDataOf(inst) : null;
+            if (a != null && ReferenceEquals(a, ensuredArray) && a.Length == ensuredEntries.Length)
+            {
+                int i = 0;
+                while (i < a.Length && ReferenceEquals(a[i], ensuredEntries[i])) i++;
+                if (i == a.Length) return;
+            }
+            ensureOriginal ??= (Action<GameplayData>)Delegate.CreateDelegate(typeof(Action<GameplayData>),
+                typeof(GameplayData).GetMethod("_EnsurePowerupDataArray__u360_original",
+                    System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic));
+            ensureOriginal(inst);
+            a = inst != null ? PowerupsDataOf(inst) : null;
+            ensuredArray = a;
+            ensuredEntries = a != null ? (GameplayData.PowerupData[])a.Clone() : Array.Empty<GameplayData.PowerupData>();
+        }
+        static Action<GameplayData> ensureOriginal;
+        static GameplayData.PowerupData[] ensuredArray;
+        static GameplayData.PowerupData[] ensuredEntries = Array.Empty<GameplayData.PowerupData>();
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "powerupsData")]
+        static extern ref GameplayData.PowerupData[] PowerupsDataField(GameplayData g);
+        static GameplayData.PowerupData[] PowerupsDataOf(GameplayData g) => PowerupsDataField(g);
+
         /// <summary>PlatformAPI.ApiKindGet: the platform above (the game's constant says Steam). Its one reader, TwitchMaster,
         /// asked Steam whether it runs on a Steam Deck for Steam builds: with no Steam client that threw every frame.</summary>
         [Replaces("Panik.PlatformAPI", "ApiKindGet")]

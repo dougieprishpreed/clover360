@@ -68,7 +68,13 @@ namespace Unity360.Engine
         public Vector2 AnchoredPosition
         {
             get => new Vector2(LocalPosition.x, LocalPosition.y) - Reference;
-            set { var r = Reference; LocalPosition = new Vector3(r.x + value.x, r.y + value.y, LocalPosition.z); Invalidate(); }
+            set
+            {
+                var r = Reference;
+                var lp = new Vector3(r.x + value.x, r.y + value.y, LocalPosition.z);
+                if (lp.Equals(LocalPosition)) return;   // where it is: nothing below made new (a rect change re-sets the subtree's)
+                LocalPosition = lp; Invalidate();
+            }
         }
 
         /// <summary>Change layout inputs keeping every child's anchoredPosition (Unity re-lays out children).</summary>
@@ -210,15 +216,21 @@ namespace Unity360.Engine
             }
             // The world pose goes through the parent (root canvases may sit under another object).
             var parent = rt.Parent;
-            if (parent == null) { rt.LocalPosition = pos; rt.LocalRotation = rot; rt.LocalScale = new Vector3(scale, scale, scale); }
+            Vector3 lp, ls; Quaternion lr;
+            if (parent == null) { lp = pos; lr = rot; ls = new Vector3(scale, scale, scale); }
             else
             {
                 MathX.Invert(parent.LocalToWorld, out var inv);
-                rt.LocalPosition = inv.MultiplyPoint3x4(pos);
-                rt.LocalRotation = MathX.Inverse(parent.Rotation) * rot;
+                lp = inv.MultiplyPoint3x4(pos);
+                lr = MathX.Inverse(parent.Rotation) * rot;
                 var ps = parent.LossyScale;
-                rt.LocalScale = new Vector3(ps.x != 0 ? scale / ps.x : scale, ps.y != 0 ? scale / ps.y : scale, ps.z != 0 ? scale / ps.z : scale);
+                ls = new Vector3(ps.x != 0 ? scale / ps.x : scale, ps.y != 0 ? scale / ps.y : scale, ps.z != 0 ? scale / ps.z : scale);
             }
+            // Only a pose that changed is set: every root canvas set again each frame made everything under it new (its
+            // world matrices and its UI meshes' screen vertices worked out again every frame; the HUD canvas holds
+            // thousands of objects once the room has many charms, rp13).
+            if (rt.LocalPosition.Equals(lp) && rt.LocalRotation.Equals(lr) && rt.LocalScale.Equals(ls)) return;   // exact (== is approximate)
+            rt.LocalPosition = lp; rt.LocalRotation = lr; rt.LocalScale = ls;
             rt.Invalidate();
         }
     }

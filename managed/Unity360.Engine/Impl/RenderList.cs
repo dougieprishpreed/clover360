@@ -1378,6 +1378,53 @@ namespace Unity360.Engine
         }
         static readonly int ColorId = ShaderProps.Id("_Color");
 
+        // U360_TRACE_BUILD=1: each canvas's renderers met and their screen arrays made again (by why) every 300 frames
+        static readonly bool traceList = Environment.GetEnvironmentVariable("U360_TRACE_BUILD") == "1";
+        sealed class ListTrace { public long Met, Mesh, World, Cam, Verts, Visited, Inactive; public readonly Dictionary<string, int> Names = new Dictionary<string, int>(); }
+        static void TraceVisit(NCanvas root, bool active)
+        {
+            string key = root.GameObject.Name;
+            if (!listTraces.TryGetValue(key, out var tr)) listTraces[key] = tr = new ListTrace();
+            tr.Visited++; if (!active) tr.Inactive++;
+        }
+        static readonly Dictionary<string, ListTrace> listTraces = new Dictionary<string, ListTrace>();
+        static int listTraceFrame = -1, listTraceFrames, listTraceHier, listTraceHierChanges, listTraceAct, listTraceActChanges;
+        static void TraceItem(NCanvas root, NGameObject go, ScreenCache sc, MeshData mesh, NTransform t, CamXform xf, int nvm)
+        {
+            if (Clock.FrameCount != listTraceFrame)
+            {
+                listTraceFrame = Clock.FrameCount;
+                if (NTransform.HierarchyVersion != listTraceHier) { listTraceHier = NTransform.HierarchyVersion; listTraceHierChanges++; }
+                if (NGameObject.ActiveVersion != listTraceAct) { listTraceAct = NGameObject.ActiveVersion; listTraceActChanges++; }
+                if (++listTraceFrames >= 300)
+                {
+                    var sb = new System.Text.StringBuilder($"UILIST last 300 frames ({listTraceHierChanges} with a new hierarchy version, {listTraceActChanges} with a new activation version), a frame:");
+                    listTraceHierChanges = 0; listTraceActChanges = 0;
+                    foreach (var kv in listTraces)
+                    {
+                        var lt = kv.Value;
+                        sb.Append($" [{kv.Key}: visited {lt.Visited / 300.0:0} ({lt.Inactive / 300.0:0} inactive), met {lt.Met / 300.0:0}, made again for mesh {lt.Mesh / 300.0:0.0} transform {lt.World / 300.0:0.0} camera {lt.Cam / 300.0:0.0}, {lt.Verts / 300.0:0} vertices;");
+                        foreach (var n in System.Linq.Enumerable.Take(System.Linq.Enumerable.OrderByDescending(lt.Names, x => x.Value), 6)) sb.Append($" {n.Key} {n.Value / 300.0:0.0}");
+                        sb.Append(']');
+                    }
+                    Log.Line(sb.ToString());
+                    listTraces.Clear(); listTraceFrames = 0;
+                }
+            }
+            string key = root.GameObject.Name;
+            if (!listTraces.TryGetValue(key, out var tr)) listTraces[key] = tr = new ListTrace();
+            tr.Met++;
+            bool meshChanged = !ReferenceEquals(sc.Mesh, mesh) || sc.Version != mesh.Version || sc.Screen == null || sc.Screen.Length != nvm;
+            bool worldChanged = !ReferenceEquals(sc.T, t) || sc.WorldVer != t.WorldVersion;
+            bool camChanged = sc.Has != xf.Has || sc.Stamp != xf.Stamp;
+            if (meshChanged) tr.Mesh++; else if (worldChanged) tr.World++; else if (camChanged) tr.Cam++;
+            if (meshChanged || worldChanged || camChanged)
+            {
+                tr.Verts += nvm;
+                tr.Names[go.Name] = tr.Names.TryGetValue(go.Name, out int c) ? c + 1 : 1;
+            }
+        }
+
         static List<Item> CanvasItems(NCamera cam, CamXform xf, NCanvas root)
         {
             var list = canvasOut;
@@ -1394,7 +1441,8 @@ namespace Unity360.Engine
             void Walk(NTransform t, float above)
             {
                 var go = t.GameObject;
-                if (!go.ActiveSelf) return;
+                if (traceList) TraceVisit(root, go.ActiveSelf);
+                if (!go.ActiveSelf || !t.CanvasRendererBelow()) return;
                 float alpha = NCanvasRenderer.AlphaBelow(go, above);
                 // Under a group at alpha 0 nothing below draws, unless something below stops taking the alpha.
                 if (alpha == 0f && !UiAlpha.ResetBelow(t)) return;
@@ -1421,6 +1469,7 @@ namespace Unity360.Engine
                         var sc = cr.ScreenCache as ScreenCache;
                         if (sc == null) cr.ScreenCache = sc = new ScreenCache();
                         int nvm = mesh.Vertices.Length;
+                        if (traceList) TraceItem(root, go, sc, mesh, t, xf, nvm);
                         if (!ReferenceEquals(sc.Mesh, mesh) || sc.Version != mesh.Version || sc.Has != xf.Has || !ReferenceEquals(sc.T, t)
                             || sc.WorldVer != t.WorldVersion || sc.Stamp != xf.Stamp || sc.Screen == null || sc.Screen.Length != nvm
                             || sc.Min != cr.MeshMin || sc.Max != cr.MeshMax)

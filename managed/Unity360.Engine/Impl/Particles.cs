@@ -170,6 +170,11 @@ namespace Unity360.Engine
         public PCurve FrameOverTime, StartFrame;
         public Sprite[] Sprites = Array.Empty<Sprite>();
 
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<ChobObject, PConfig> shared =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<ChobObject, PConfig>();
+        /// <summary>The settings of a serialized system, read once while the object lives.</summary>
+        public static PConfig Shared(ChobObject co) => co == null ? Read(null) : shared.GetValue(co, Read);
+
         public static PConfig Read(ChobObject co)
         {
             var c = new PConfig();
@@ -290,7 +295,12 @@ namespace Unity360.Engine
     {
         PConfig cfg;
         ChobObject src;
-        public PConfig Config => cfg ??= PConfig.Read(src ?? Data);
+        /// <summary>
+        /// Its settings, read the first time a system plays (a PConfig is never written after): shared by every system made
+        /// from the same serialized object (a prefab's copies). Each copy read them again: a run's start made 206 charms,
+        /// 1,422 particle systems playing on awake, 27 MB of serialized systems read and parsed on the console (rp13).
+        /// </summary>
+        public PConfig Config => cfg ??= PConfig.Shared(src ?? Data);
         public bool Playing, Emitting, Paused;
         public float Time;
         float delay, rateAcc;
@@ -340,14 +350,25 @@ namespace Unity360.Engine
             }
         }
 
+        // The start's settings (its delay, its bursts) taken from Config at its first step or emission, not as it starts
+        // playing: the charms' effects, playing on awake as each charm is made and switched off by the game before a frame
+        // passes, never read their settings (rp13).
+        bool startPending;
+        void EnsureStarted()
+        {
+            if (!startPending) return;
+            startPending = false;
+            var c = Config;
+            if (burstsDone.Length != c.Bursts.Length) burstsDone = new int[c.Bursts.Length]; else Array.Clear(burstsDone);
+            delay = c.StartDelay.Eval(0f, Rand());
+        }
+
         void Restart()
         {
-            var c = Config;
             Count = 0; Time = 0f; rateAcc = 0f;
-            if (burstsDone.Length != c.Bursts.Length) burstsDone = new int[c.Bursts.Length]; else Array.Clear(burstsDone);
             seed = seeds += 0x6D2B79F5u;
             if (seed == 0) seed = 1;
-            delay = c.StartDelay.Eval(0f, Rand());
+            startPending = true;
             Playing = Emitting = true; Paused = false;
             Particles.List(this);
             if (Particles.Trace)
@@ -389,6 +410,7 @@ namespace Unity360.Engine
 
         public void Step(float dt)
         {
+            EnsureStarted();
             var c = Config;
             dt *= c.SimSpeed;
             if (dt <= 0f) return;
@@ -483,6 +505,7 @@ namespace Unity360.Engine
 
         public void Emit(int n, float nt)
         {
+            EnsureStarted();
             var c = Config;
             if (GameObject == null) return;
             var tr = GameObject.Transform;

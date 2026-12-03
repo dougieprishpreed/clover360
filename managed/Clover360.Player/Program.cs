@@ -271,7 +271,10 @@ namespace Clover360.Player
                 {
                     PlayerLoop.Frame(ConsoleHost.Delta);
                     CloverFixes.PerFrame();
-                    if (gambleAt > 0) DebugGamble(++consoleFrame);
+                    ++consoleFrame;
+                    DebugEquip(consoleFrame);
+                    if (tracePhase) TracePhase(consoleFrame);
+                    if (gambleAt > 0) DebugGamble(consoleFrame);
                     return !Icalls.QuitRequested;
                 });
                 Audio.EndCapture();
@@ -300,6 +303,8 @@ namespace Clover360.Player
             {
                 if (tmpWatch != null && PlayerLoop.AnimationStep == null) PlayerLoop.AnimationStep = () => TmpWatch("after Update");
                 PlayerLoop.Frame(f >= stepFrom ? step : 1f / 60f);
+                // U360_TRACE_BUILD=1 (PC): the 3D views built every frame as the console host does, for Scene3D's BUILD3D lines
+                if (traceBuild) { Scene3D.EveryFrame = true; RenderList.Build(); Scene3D.Build(); }
                 if (tmpWatch != null) TmpWatch("after frame");
                 if (f.ToString() == Environment.GetEnvironmentVariable("U360_DEBUG_TACENSUS"))
                     foreach (var g in Typed.GameObjects)
@@ -337,6 +342,30 @@ namespace Clover360.Player
                 {
                     Console.WriteLine($"TRIGGER frame {f}: {trgId} powerup {PowerupScript.GetPowerup_Quick(trgId)?.name ?? "null"}");
                     PowerupScript.PlayTriggeredAnimation(trgId);
+                }
+                DebugEquip(f);
+                // U360_DEBUG_STATS=frame: the end-of-run results screen opened then (StatsScript.Open(endDeath), as losing a
+                // run does), with each charm's cached box size listed after 200 frames
+                if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_STATS"), out int statsAt))
+                {
+                    if (f == statsAt) { StatsScript.Open(StatsScript.ShowKind.endDeath); Console.WriteLine($"STATS frame {f}: opened"); }
+                    if (f == statsAt + 200)
+                    {
+                        const BindingFlags anyI = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+                        object Fld(object o, string n) => o?.GetType().GetField(n, anyI)?.GetValue(o);
+                        foreach (var g in Typed.GameObjects)
+                            if (!g.IsAsset && g.Managed is UnityEngine.GameObject sgo && sgo.GetComponent<CharmUiRenderer>() is CharmUiRenderer cur && sgo.activeInHierarchy)
+                            {
+                                var id = (PowerupScript.Identifier)Fld(cur, "powerupIdentifier");
+                                var pw = PowerupScript.GetPowerup_Quick(id);
+                                var mr = (Fld(cur, "myMeshRenderer") ?? Fld(cur, "mySkinnedMeshRenderer")) as UnityEngine.Component;
+                                Console.WriteLine($"STATS charm {id}: cached box {Fld(pw, "_boundsSize")} now {pw?.GetBoundingBoxSize()} renderer {mr?.name} local {mr?.transform.localScale} lossy {mr?.transform.lossyScale} pos {sgo.transform.localPosition}");
+                                for (var t = mr?.transform; t != null && t != sgo.transform.parent; t = t.parent)
+                                    Console.WriteLine($"STATS     {t.name}: local pos {t.localPosition} rot {t.localEulerAngles} scale {t.localScale}");
+                                foreach (var ch in sgo.GetComponentsInChildren<UnityEngine.Transform>(true))
+                                    Console.WriteLine($"STATS     child {ch.name} active={ch.gameObject.activeSelf} scale {ch.localScale} parent {ch.parent?.name} [{string.Join(",", System.Linq.Enumerable.Select(ch.GetComponents<UnityEngine.Component>(), c => c?.GetType().Name))}]");
+                            }
+                    }
                 }
                 // U360_DEBUG_OFF=name[;name...]: those GameObjects (GameObject.Find paths or names) switched off each frame
                 if (Environment.GetEnvironmentVariable("U360_DEBUG_OFF") is string offs)
@@ -483,6 +512,39 @@ namespace Clover360.Player
                 var comps = string.Join(",", System.Linq.Enumerable.Select(go.GetComponents<UnityEngine.Component>(), c => c.GetType().Name));
                 Console.WriteLine($"TMPWATCH f{Unity360.Engine.Clock.FrameCount} {when}: props={F("m_havePropertiesChanged")} layout={F("m_isLayoutDirty")} verts={F("m_VertsDirty")} mat={F("m_isMaterialDirty")} color={F("m_fontColor")} size={F("m_fontSize")} text='{F("m_text")}' rect={t.rectTransform.rect} lossy={t.rectTransform.lossyScale} prevLossy={F("m_previousLossyScaleY")} anim={F("m_isUsingLegacyAnimationComponent")} cr={t.canvasRenderer.GetAlpha()} v0={(t.mesh != null && t.mesh.colors32.Length > 0 ? t.mesh.colors32[0].ToString() + " " + t.mesh.colors32[t.mesh.colors32.Length - 1] : "-")} comps={comps}");
             }
+        }
+
+        static readonly bool traceBuild = Environment.GetEnvironmentVariable("U360_TRACE_BUILD") == "1";
+
+        // U360_DEBUG_EQUIP=frame:Id,Id,...[:drawer Id,Id]: those charms equipped (and put in drawers) then, as buying them
+        // does (PowerupScript.Equip / PutInDrawer); "all" equips every charm the game has (a late run's room)
+        static readonly string debugEquip = Environment.GetEnvironmentVariable("U360_DEBUG_EQUIP");
+        // U360_DEBUG_DIE=frame: the run lost then (GameplayMaster.DieTry, the trapdoor's fall): its results screen, then
+        // after it closes, the game's restart of the room (a PC/host_native check of the restart's wait)
+        static readonly int debugDieAt = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_DIE"), out int dd) ? dd : 0;
+        static void DebugEquip(int f)
+        {
+            if (debugDieAt > 0 && f == debugDieAt && GameplayMaster.instance != null)
+                Console.WriteLine($"DIE frame {f}: {GameplayMaster.instance.DieTry(GameplayMaster.DeathStep.startFalling, false)}");
+            if (debugEquip == null || !(debugEquip.Split(':') is var eqp) || eqp.Length < 2 || !int.TryParse(eqp[0], out int eqAt) || f != eqAt) return;
+            var ids = new List<PowerupScript.Identifier>();
+            if (eqp[1] == "all")
+                foreach (PowerupScript.Identifier id in Enum.GetValues(typeof(PowerupScript.Identifier))) { if (id != PowerupScript.Identifier.undefined) ids.Add(id); }
+            else
+                foreach (var nm in eqp[1].Split(',')) if (Enum.TryParse<PowerupScript.Identifier>(nm, out var id)) ids.Add(id);
+            int ok = 0;
+            foreach (var id in ids)
+            {
+                PowerupScript.EquipFlag_IgnoreSpaceCondition();
+                bool r = false;
+                try { r = PowerupScript.Equip(id, false, false); } catch (Exception e) { Console.WriteLine($"EQUIP {id}: {e.GetType().Name}"); }
+                if (r) ok++;
+                if (eqp[1] != "all") Console.WriteLine($"EQUIP {id}: {r}");
+            }
+            Console.WriteLine($"EQUIP frame {f}: {ok} of {ids.Count} equipped");
+            if (eqp.Length > 2)
+                foreach (var nm in eqp[2].Split(','))
+                    if (Enum.TryParse<PowerupScript.Identifier>(nm, out var did)) Console.WriteLine($"DRAWER {did}: {PowerupScript.PutInDrawer(did, false)}");
         }
 
         static void DebugGamble(int f)
@@ -742,6 +804,25 @@ namespace Clover360.Player
                                 if (m != null && m.mainTexture != null && m.mainTexture.name == want)
                                     Console.WriteLine($"  RENDERER {PathOf(g)} {r.GetType().Name} active={g.ActiveInHierarchy} material={m.name} shader={m.shader?.name} color={(m.HasProperty("_Color") ? m.color.ToString() : "-")} keywords={string.Join(" ", m.shaderKeywords)}");
                     }
+                }
+                return;
+            }
+            if (inspect == "canvases")
+            {
+                // Every root canvas: its path, mode, camera, and the objects (active, with CanvasRenderers) below it
+                string PathOf(NGameObject g) { string p = g.Name; for (var t = g.Transform.Parent; t != null; t = t.Parent) p = t.GameObject.Name + "/" + p; return p; }
+                foreach (var cv in Typed.Canvases)
+                {
+                    if (cv.GameObject == null || cv.GameObject.IsAsset || !cv.IsRoot) continue;
+                    int all = 0, active = 0, crs = 0, crActive = 0;
+                    void Count(NTransform t, bool act)
+                    {
+                        all++; act &= t.GameObject.ActiveSelf; if (act) active++;
+                        foreach (var c in t.GameObject.Components) if (c is NCanvasRenderer) { crs++; if (act) crActive++; }
+                        foreach (var ch in t.Children) Count(ch, act);
+                    }
+                    Count(cv.GameObject.Transform, true);
+                    Console.WriteLine($"  CANVAS {PathOf(cv.GameObject)} mode={cv.Mode} active={cv.GameObject.ActiveInHierarchy} enabled={cv.Enabled} cam={(cv.WorldCamera == null ? "-" : cv.WorldCamera.name)} objects {all} ({active} active), canvas renderers {crs} ({crActive} active)");
                 }
                 return;
             }

@@ -48,7 +48,10 @@ namespace Unity360.Engine
     {
         public readonly List<NComponent> Components = new List<NComponent>();
         /// <summary>Changes as components come and go (what physics keeps about its listeners is worked out again).</summary>
-        public int ComponentsVersion;
+        public int ComponentsVersion { get => componentsVersion; set { componentsVersion = value; AnyComponentsVersion++; Transform?.CanvasDirty(); } }
+        int componentsVersion;
+        /// <summary>Changes when any GameObject's components come or go.</summary>
+        public static int AnyComponentsVersion;
         public NTransform Transform;
         /// <summary>A collider here was indexed for physics queries: its transform's changes move it there.</summary>
         public bool HasColliders;
@@ -57,7 +60,7 @@ namespace Unity360.Engine
         public int Layer;
         public string Tag = "Untagged";
         bool activeSelf = true, isAsset, building;
-        public bool ActiveSelf { get => activeSelf; set { if (activeSelf != value) { activeSelf = value; ActiveVersion++; } } }
+        public bool ActiveSelf { get => activeSelf; set { if (activeSelf != value) { activeSelf = value; ActiveVersion++; Transform?.CanvasDirty(); } } }
         /// <summary>Scene handle; 0 after DontDestroyOnLoad.</summary>
         public int Scene;
         public bool DontDestroy;
@@ -119,13 +122,43 @@ namespace Unity360.Engine
         public Quaternion LocalRotation = Quaternion.identity;
         public Vector3 LocalScale = Vector3.one;
         NTransform parent;
-        public NTransform Parent { get => parent; set { parent = value; HierarchyVersion++; } }
+        // (the new parent marked itself: this one may be dirty already, new, and the mark would stop here)
+        public NTransform Parent { get => parent; set { parent?.CanvasDirty(); parent = value; HierarchyVersion++; crDirty = true; value?.CanvasDirty(); } }
         /// <summary>
         /// Changes when any transform's parent changes or a rigidbody is added or released:
         /// colliders keep the body they found (NCollider2D.Rigidbody) while it holds.
         /// </summary>
         public static int HierarchyVersion;
         public readonly List<NTransform> Children = new List<NTransform>();
+
+        bool crDirty = true, crBelow;
+        /// <summary>This object and those above it: their CanvasRendererBelow worked out again when next asked (an
+        /// activation, a component or a child came or went here).</summary>
+        public void CanvasDirty()
+        {
+            // the dirty mark goes up to the root, so a dirty object's ancestors are dirty already
+            for (var t = this; t != null && !t.crDirty; t = t.parent) t.crDirty = true;
+        }
+        /// <summary>
+        /// A CanvasRenderer on this object or below it reached through active objects only (this one active): kept until
+        /// an activation, a component or a parent changes on the way (CanvasDirty). The canvas walks skip what has none:
+        /// the slot screen's canvas holds 7,000 objects, 3,000 active, for 4 active renderers among 1,900 (its pooled score
+        /// texts): met every frame once the room held charms (rp13).
+        /// </summary>
+        public bool CanvasRendererBelow()
+        {
+            if (!crDirty) return crBelow;
+            bool has = false;
+            if (GameObject.ActiveSelf)
+            {
+                var comps = GameObject.Components;
+                for (int i = 0; i < comps.Count; i++) if (comps[i] is NCanvasRenderer) { has = true; break; }
+                // every child asked, so their own answers are kept for the walk that goes on into them
+                for (int k = 0; k < Children.Count; k++) if (Children[k].CanvasRendererBelow()) has = true;
+            }
+            crDirty = false; crBelow = has;
+            return has;
+        }
         public bool HasChanged = true;
         // Cached local-to-world matrix; invalidated down the hierarchy.
         Matrix4x4 world;
@@ -207,7 +240,9 @@ namespace Unity360.Engine
 
     public static unsafe class Objects
     {
-        static readonly List<NObject> table = new List<NObject> { null };   // slot 0 = null
+        // Sized for the room (35,000 objects): growing by doubling through a scene load made large arrays that set off
+        // full collections (rp13: the room's build spent 6% of its time in the table's growth).
+        static readonly List<NObject> table = new List<NObject>(65536) { null };   // slot 0 = null
         static readonly Stack<int> freeSlots = new Stack<int>();
         static int nextRuntimeId = -2;          // run-time objects: negative ids, as Unity
         static int nextAssetId = 2;             // loaded objects: positive ids
@@ -233,7 +268,7 @@ namespace Unity360.Engine
             return rec;
         }
 
-        static readonly Dictionary<int, NObject> byId = new Dictionary<int, NObject>();
+        static readonly Dictionary<int, NObject> byId = new Dictionary<int, NObject>(65536);
 
         /// <summary>The record behind a live object, or null for null / destroyed objects.</summary>
         public static NObject Of(UObject o)
@@ -534,8 +569,8 @@ namespace Unity360.Engine
         static readonly List<NSpriteRenderer> spriteRenderers = new List<NSpriteRenderer>();
         static readonly List<NCanvas> canvases = new List<NCanvas>();
         static readonly List<NCamera> cameras = new List<NCamera>();
-        static readonly List<NBehaviour> behaviours = new List<NBehaviour>();
-        static readonly List<NGameObject> gameObjects = new List<NGameObject>();
+        static readonly List<NBehaviour> behaviours = new List<NBehaviour>(8192);
+        static readonly List<NGameObject> gameObjects = new List<NGameObject>(16384);
         static readonly List<NSpriteMask> spriteMasks = new List<NSpriteMask>();
         static readonly List<NMeshRenderer> meshRenderers = new List<NMeshRenderer>();
         static int dirty;   // bit per list holding destroyed records
