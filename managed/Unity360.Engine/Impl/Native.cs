@@ -85,12 +85,29 @@ namespace Unity360.Engine
             get
             {
                 if (activeAt == ActiveVersion && activeHierarchyAt == NTransform.HierarchyVersion) return activeCached;
-                bool on = !isAsset && !building;
-                for (var t = Transform; on && t != null; t = t.Parent)
-                    if (!t.GameObject.activeSelf) on = false;
+                bool on = !isAsset && !building && ActiveChain;
                 activeCached = on;
                 activeAt = ActiveVersion;
                 activeHierarchyAt = NTransform.HierarchyVersion;
+                return on;
+            }
+        }
+
+        bool chainCached;
+        int chainAt = -1, chainHierarchyAt = -1;
+        /// <summary>
+        /// This object and every parent active (ActiveSelf), each object's answer kept for the same versions as above: after
+        /// any activation the next asks walked every object's whole parent chain again (in slot play the pooled symbols
+        /// change a frame in three; 4% of the frame), now only up to the first parent already worked out.
+        /// </summary>
+        bool ActiveChain
+        {
+            get
+            {
+                if (chainAt == ActiveVersion && chainHierarchyAt == NTransform.HierarchyVersion) return chainCached;
+                var parent = Transform?.Parent;
+                bool on = activeSelf && (parent == null || parent.GameObject == null || parent.GameObject.ActiveChain);
+                chainCached = on; chainAt = ActiveVersion; chainHierarchyAt = NTransform.HierarchyVersion;
                 return on;
             }
         }

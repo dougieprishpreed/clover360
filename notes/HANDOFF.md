@@ -634,6 +634,29 @@ sizes, overlapping. Steam reference: the polaroid on the newspaper, picture show
 - U360_DEBUG_DIE=frame (GameplayMaster.DieTry): the PC player restarts the room after the results screen; host_native
   went no further than the death in 1,900 frames (unchecked: U360_TRACE_PHASE now runs in the console loop too).
 
+## Fourteenth round (rp14, 2026-12-02: no console run between; work/rp14)
+
+User: work on the 3D views (25% of the LHS slot frame) and the charms' idle animations (14%) before the next test.
+- Animators: U360_TRACE_ANIM=2's census (now with culling mode, skipped, skinned-only, seen, targets) in slot play with
+  charms: ~57 of 69 animator kinds were the room's charms' idle animations (AlwaysAnimate, transforms only, off screen).
+  Animators.OffScreenSkinned now also skips the writes of an animator whose targets are all Transform position/rotation/
+  scale (NAnimator.TransformsOnly: no script field, activation, sprite or setter) while none of its renderers was drawn
+  last frame; its states and events go on. PoseNewlySeen poses those a view draws this frame and Scene3D.RefreshWorlds
+  gives this frame's mesh draws of their renderers the new world matrices (no frame drawn in an old pose).
+  U360_ANIM_OFFSCREEN=0 turns both skips off.
+- Scene3D: Gather returns at once for a renderer culled for this view slot last frame with the same world version, view
+  stamp and mesh (before the type tests and the world matrix's copy; U360_GATHER_FAST=0 off); indexed loops in Build;
+  root world canvases' root test kept (NCanvas.RootCheck*); WalkCanvas keeps each canvas renderer's cull per view slot
+  (world version, view stamp, mesh box); OverCanvas keeps each renderer's canvas-holding parents (NRenderer.CanvasParents).
+- NGameObject.ActiveInHierarchy: each object keeps "it and its parents active" (ActiveChain) for the same versions, so
+  after an activation the asks walk only up to a parent already worked out (pooled symbols activate a frame in three).
+- Checks (PC, U360_TRACE_BUILD=1: views built every frame as on the console): frames identical with the new code and with
+  U360_GATHER_FAST=0 U360_ANIM_OFFSCREEN=0, including a skipped charm brought into view (U360_DEBUG_LOOK); Scene3D.
+  StaleWorlds (mesh draws whose world matrix isn't their transform's, mesh particles left out) 0 every frame; the rp13
+  spin and results-screen frames identical.
+- LHS slot frames (13 charms, same windows as rp13's last): 4.6/3.9/4.1/6.8/6.2 -> 3.1/2.8/3.7/5.2/5.3 ms after the
+  animator skip and the Gather fast path, 2.9/2.7/3.4/4.3/3.7 with the canvas and ActiveChain caches. CHECK3D exact.
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.

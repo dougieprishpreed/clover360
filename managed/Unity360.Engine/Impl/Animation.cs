@@ -721,6 +721,26 @@ namespace Unity360.Engine
             return true;
         }
 
+        int transformsOnlyAt = -1;
+        bool transformsOnly;
+        /// <summary>
+        /// Everything it animates is a Transform's position, rotation or scale (no script field, no activation, no sprite,
+        /// no material): skipping its writes while nothing of it is drawn changes nothing but those transforms
+        /// (Animators.OffScreenSkinned). Kept while its bound targets stay (they are bound as clips are first played).
+        /// </summary>
+        internal bool TransformsOnly()
+        {
+            if (transformsOnlyAt == controlled.Count) return transformsOnly;
+            bool only = controlled.Count > 0;
+            foreach (var tg in controlled)
+                if (tg.B.TypeId != 4 || tg.B.IsPPtr || tg.Set != null || tg.SetObj != null || tg.Transform == null) { only = false; break; }
+            transformsOnly = only; transformsOnlyAt = controlled.Count;
+            return only;
+        }
+
+        /// <summary>Its renderers, for Scene3D to bring its draws up to the pose written late (Animators.PoseNewlySeen).</summary>
+        internal List<NRenderer> CullRenderers => cullRenderers;
+
         /// <summary>One of its renderers was drawn this frame (Scene3D.Build just ran).</summary>
         internal bool SeenThisFrame()
         {
@@ -1143,7 +1163,7 @@ namespace Unity360.Engine
             if (!Initialized || Layers.Length == 0 || Layers[0].Current == null) return GameObject?.Name + " | -";
             var st = StateAt(0, Layers[0].Current.State);
             var clip = st != null ? ClipAt(0, st) : null;
-            return $"{GameObject?.Name} | {clip?.Name ?? "-"} | {(clip == null ? "-" : clip.Kinds)} | layers {Layers.Length} next {(Layers[0].Next != null)}";
+            return $"{GameObject?.Name} | {clip?.Name ?? "-"} | {(clip == null ? "-" : clip.Kinds)} | layers {Layers.Length} next {(Layers[0].Next != null)} | cull {CullingMode} skip {SkipWrite} skinned {OnlySkinned()} seen {SeenLastFrame()} targets {controlled.Count}";
         }
 
         public void Update(float dt)
@@ -1999,10 +2019,18 @@ namespace Unity360.Engine
             for (int i = 0; i < skippedPoses.Count; i++)
             {
                 var a = skippedPoses[i];
-                if (!a.Destroyed && a.GameObject != null && a.GameObject.ActiveInHierarchy && a.SeenThisFrame()) { a.PoseNow(); PosedLate++; }
+                if (!a.Destroyed && a.GameObject != null && a.GameObject.ActiveInHierarchy && a.SeenThisFrame())
+                {
+                    a.PoseNow(); PosedLate++;
+                    // skinned meshes are posed from their bones when drawn; other renderers' draws were made with the old
+                    // world matrices: brought up to the pose now
+                    if (!a.OnlySkinned() && a.CullRenderers != null) foreach (var r in a.CullRenderers) reposed.Add(r);
+                }
             }
             skippedPoses.Clear();
+            if (reposed.Count > 0) { Scene3D.RefreshWorlds(reposed); reposed.Clear(); }
         }
+        static readonly HashSet<NRenderer> reposed = new HashSet<NRenderer>();
         public static int PosedLate;
         static Dictionary<string, int> census;
 
@@ -2044,8 +2072,11 @@ namespace Unity360.Engine
                     a.SkipWrite = true;
                     CulledLast++;
                 }
-                else if (OffScreenSkinned && Scene3D.EveryFrame && a.OnlySkinned() && !a.SeenLastFrame())
+                else if (OffScreenSkinned && Scene3D.EveryFrame && !a.SeenLastFrame() && (a.OnlySkinned() || a.TransformsOnly()))
                 {
+                    // nothing of it drawn last frame: its states move on, its pose is written only if a view draws it this
+                    // frame (PoseNewlySeen). The room's charms' idle animations (AlwaysAnimate) were most of the animators
+                    // updated in slot play, none of them on screen (rp14).
                     a.SkipWrite = true;
                     skippedPoses.Add(a);
                     CulledLast++;

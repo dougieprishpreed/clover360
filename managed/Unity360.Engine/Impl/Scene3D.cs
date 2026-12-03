@@ -572,27 +572,34 @@ namespace Unity360.Engine
                 if (r.Destroyed) { sceneMeshesDead = true; continue; }
                 if (r.Enabled) liveMeshes.Add(r);
             }
-            foreach (var r in activeSkinned.Of(skinned)) if (!r.Destroyed && r.Enabled) liveMeshes.Add(r);
-            foreach (var r in activeLines.Of(lines)) if (!r.Destroyed && r.Enabled && r.Positions.Length >= 2) liveMeshes.Add(r);
+            var sk = activeSkinned.Of(skinned);
+            for (int i = 0; i < sk.Count; i++) { var r = sk[i]; if (!r.Destroyed && r.Enabled) liveMeshes.Add(r); }
+            var ln = activeLines.Of(lines);
+            for (int i = 0; i < ln.Count; i++) { var r = ln[i]; if (!r.Destroyed && r.Enabled && r.Positions.Length >= 2) liveMeshes.Add(r); }
             // the playing particle systems' renderers (Particles.Live: few, not the room's every system)
-            foreach (var ps in Particles.Live)
+            var pl = Particles.Live;
+            for (int i = 0; i < pl.Count; i++)
+            {
+                var ps = pl[i];
                 if (ps.Count > 0 && !ps.Destroyed && ps.GameObject != null && ps.GameObject.ActiveInHierarchy)
                 {
                     var pr = ps.Renderer;
                     if (pr != null && !pr.Destroyed && pr.Enabled) liveMeshes.Add(pr);
                 }
+            }
             liveSprites.Clear();
-            foreach (var r in activeSprites.Of(Typed.SpriteRenderers)) if (!r.Destroyed && r.Enabled && r.Sprite != null) liveSprites.Add(r);
+            var sp = activeSprites.Of(Typed.SpriteRenderers);
+            for (int i = 0; i < sp.Count; i++) { var r = sp[i]; if (!r.Destroyed && r.Enabled && r.Sprite != null) liveSprites.Add(r); }
             screenCanvases.Clear();
             liveCanvases.Clear();
-            foreach (var cv in Typed.Canvases)
-                if (cv.Mode == RenderMode.ScreenSpaceCamera && cv.WorldCamera != null && !cv.Destroyed && cv.Enabled && cv.GameObject != null
-                    && !cv.GameObject.IsAsset && cv.GameObject.ActiveInHierarchy)
-                    screenCanvases.Add((cv, Objects.Of(cv.WorldCamera)));
-            foreach (var cv in Typed.Canvases)
-                if (cv.Mode == RenderMode.WorldSpace && !cv.Destroyed && cv.Enabled && cv.GameObject != null && cv.GameObject.ActiveInHierarchy && !cv.GameObject.IsAsset
-                    && IsRootCanvas(cv))
-                    liveCanvases.Add(cv);
+            var cvs = Typed.Canvases;
+            for (int i = 0; i < cvs.Count; i++)
+            {
+                var cv = cvs[i];
+                if (cv.Destroyed || !cv.Enabled || cv.GameObject == null || cv.GameObject.IsAsset) continue;
+                if (cv.Mode == RenderMode.ScreenSpaceCamera) { if (cv.WorldCamera != null && cv.GameObject.ActiveInHierarchy) screenCanvases.Add((cv, Objects.Of(cv.WorldCamera))); }
+                else if (cv.Mode == RenderMode.WorldSpace && cv.GameObject.ActiveInHierarchy && IsRootCanvas(cv)) liveCanvases.Add(cv);
+            }
             long tb0 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
             for (int ci = 0; ci < cams.Count; ci++)
             {
@@ -609,13 +616,16 @@ namespace Unity360.Engine
                     int slot = views.Count & 7;
                     if (!SameMatrix(slotVp[slot], v.VP)) { slotVp[slot] = v.VP; vpStamp[slot]++; }
                 }
-                foreach (var l in NLight.All)
+                for (int li = 0; li < NLight.All.Count; li++)
+                {
+                    var l = NLight.All[li];
                     if (!l.Destroyed && l.Enabled && l.GameObject.ActiveInHierarchy && !l.GameObject.IsAsset && (l.CullingMask & cam.CullingMask) != 0) v.Lights.Add(l);
+                }
                 int mask = cam.CullingMask;
-                foreach (var r in liveMeshes) if ((mask & (1 << r.GameObject.Layer)) != 0) { Gather(v, r); passed++; }
-                foreach (var r in liveSprites) if ((mask & (1 << r.GameObject.Layer)) != 0) GatherSprite(v, r);
-                foreach (var cv in liveCanvases)
-                    if ((mask & (1 << cv.GameObject.Layer)) != 0) GatherCanvas(v, cv);
+                // indexed loops: the translated List enumerators cost a call a step
+                for (int i = 0; i < liveMeshes.Count; i++) { var r = liveMeshes[i]; if ((mask & (1 << r.GameObject.Layer)) != 0) { Gather(v, r); passed++; } }
+                for (int i = 0; i < liveSprites.Count; i++) { var r = liveSprites[i]; if ((mask & (1 << r.GameObject.Layer)) != 0) GatherSprite(v, r); }
+                for (int i = 0; i < liveCanvases.Count; i++) { var cv = liveCanvases[i]; if ((mask & (1 << cv.GameObject.Layer)) != 0) GatherCanvas(v, cv); }
                 v.Transparent.Sort(transparentOrder);
                 v.Opaque.Sort(opaqueOrder);
                 SplitOverUi(v);
@@ -661,6 +671,46 @@ namespace Unity360.Engine
             viewTraces.Clear(); traceAll = 0; traceFrames = 0;
         }
 
+        /// <summary>
+        /// This frame's mesh draws of these renderers given their transforms' world matrices now: an animator whose writes
+        /// were skipped off screen (Animators.PoseNewlySeen) wrote its pose after its renderers were gathered.
+        /// </summary>
+        public static void RefreshWorlds(HashSet<NRenderer> renderers)
+        {
+            foreach (var v in views)
+            {
+                Refresh(v, v.Opaque); Refresh(v, v.Transparent); Refresh(v, v.OverUi);
+            }
+            void Refresh(View v, List<Draw> list)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var d = list[i];
+                    if (d.Kind != 0 || d.Renderer == null || !(Objects.Of(d.Renderer) is NRenderer nr) || !renderers.Contains(nr)) continue;
+                    var w = nr.GameObject.Transform.LocalToWorld;
+                    d.World = w;
+                    if (d.HasMvp) MathX.Mul(in v.VP, in w, out d.Mvp);
+                    if (d.Centered && d.Mesh != null) d.Center = w.MultiplyPoint3x4(d.Mesh.Bounds.center);
+                }
+            }
+        }
+
+        /// <summary>A PC check (U360_TRACE_BUILD): this frame's mesh draws whose world matrix isn't their transform's now.</summary>
+        public static int StaleWorlds()
+        {
+            int n = 0;
+            foreach (var v in views)
+                foreach (var list in new[] { v.Opaque, v.Transparent, v.OverUi })
+                    foreach (var d in list)
+                        if (d.Kind == 0 && d.Renderer != null && Objects.Of(d.Renderer) is NRenderer nr && !(nr is NParticleSystemRenderer)
+                            && !SameMatrix(d.World, nr.GameObject.Transform.LocalToWorld))
+                        {
+                            if (n < 3) Log.Line($"STALE f{Clock.FrameCount} {nr.GameObject.Name}");
+                            n++;
+                        }
+            return n;
+        }
+
         static readonly List<NCanvas> camCanvases = new List<NCanvas>();
         // this frame's live ScreenSpaceCamera canvases and their cameras (listed once a Build, not per view)
         static readonly List<(NCanvas, NObject)> screenCanvases = new List<(NCanvas, NObject)>();
@@ -692,14 +742,31 @@ namespace Unity360.Engine
             if (go == null) return false;
             var center = d.Centered ? d.Center : (Vector3)d.World.GetColumn(3);
             depth = -v.ViewM.MultiplyPoint3x4(center).z;   // camera space looks down -z
-            foreach (var cv in camCanvases)
+            // its parents that hold a canvas, kept per renderer while no parent and no object's components change (every
+            // opaque draw walked its parents once per canvas of its camera, every frame)
+            var nr = Objects.Of(d.Renderer) as NRenderer;
+            if (nr == null) return false;
+            if (nr.CanvasParentsHier != NTransform.HierarchyVersion || nr.CanvasParentsComps != NGameObject.AnyComponentsVersion || nr.CanvasParents == null)
             {
-                var ct = cv.GameObject.Transform;
+                canvasParentsScratch.Clear();
                 for (var t = go.Transform.Parent; t != null; t = t.Parent)
-                    if (ReferenceEquals(t, ct)) return true;
+                {
+                    var comps = t.GameObject.Components;
+                    for (int i = 0; i < comps.Count; i++) if (comps[i] is NCanvas) { canvasParentsScratch.Add(t); break; }
+                }
+                nr.CanvasParents = canvasParentsScratch.Count == 0 ? Array.Empty<NTransform>() : canvasParentsScratch.ToArray();
+                nr.CanvasParentsHier = NTransform.HierarchyVersion; nr.CanvasParentsComps = NGameObject.AnyComponentsVersion;
+            }
+            var cps = nr.CanvasParents;
+            if (cps.Length == 0) return false;
+            for (int c = 0; c < camCanvases.Count; c++)
+            {
+                var ct = camCanvases[c].GameObject.Transform;
+                for (int i = 0; i < cps.Length; i++) if (ReferenceEquals(cps[i], ct)) return true;
             }
             return false;
         }
+        static readonly List<NTransform> canvasParentsScratch = new List<NTransform>();
 
         public static readonly List<NSkinnedMeshRenderer> skinned = new List<NSkinnedMeshRenderer>();
         public static readonly List<NLineRenderer> lines = new List<NLineRenderer>();
@@ -707,8 +774,35 @@ namespace Unity360.Engine
         /// <summary>U360_DEBUG_HIDE=name[,name]: renderers of those GameObject names are left out (a PC check of what darkens what).</summary>
         static readonly string[] debugHide = Environment.GetEnvironmentVariable("U360_DEBUG_HIDE")?.Split(',');
 
+        // U360_GATHER_FAST=0: no early return for a renderer culled again (a PC A/B of it)
+        static readonly bool gatherFast = Environment.GetEnvironmentVariable("U360_GATHER_FAST") != "0";
         static void Gather(View v, NRenderer r)
         {
+            // Culled for this view last frame with nothing about it changed (its world version, the view's stamp, its mesh):
+            // culled again, before the type tests and the world matrix's copy below (each float a stall on the console).
+            // Most of the room's renderers are off each camera's view: 1,600 gathered a frame in slot play (rp14).
+            if (gatherFast && r.CullCache is CullSlots fc && debugHide == null)
+            {
+                int fs = views.Count & 7;
+                if (fc.Culled[fs] && fc.VpStamp[fs] == vpStamp[fs])
+                {
+                    var go0 = r.GameObject;
+                    if (fc.MdVer[fs] == -2)
+                    {
+                        // a skinned mesh, culled by its root bone's frame (as below)
+                        if (r is NSkinnedMeshRenderer sk0)
+                        {
+                            var ft0 = sk0.RootBone != null && Objects.Of(sk0.RootBone) is NTransform rb0 ? rb0 : go0.Transform;
+                            if (ReferenceEquals(fc.Frame[fs], ft0) && fc.WorldVer[fs] == ft0.WorldVersion && sk0.LocalBounds.extents != Vector3.zero
+                                && fc.Md[fs] == null) { CulledDraws++; return; }
+                        }
+                    }
+                    else if (fc.Md[fs] is MeshData md0 && r.FilterAt == go0.ComponentsVersion && r.FilterCache is NMeshFilter mf0 && !mf0.Destroyed
+                             && ReferenceEquals(mf0.Data, md0) && fc.MdVer[fs] == md0.Version && fc.WorldVer[fs] == go0.Transform.WorldVersion
+                             && !(r is NSkinnedMeshRenderer))
+                    { CulledDraws++; return; }
+                }
+            }
             if (debugHide != null && Array.IndexOf(debugHide, r.GameObject.Name) >= 0) return;
             if (r is NLineRenderer line) { GatherLine(v, line); return; }
             if (r is NParticleSystemRenderer pr) { GatherParticles(v, pr); return; }
@@ -1081,9 +1175,16 @@ namespace Unity360.Engine
 
         static bool IsRootCanvas(NCanvas cv)
         {
-            for (var t = cv.GameObject.Transform.Parent; t != null; t = t.Parent)
-                foreach (var c in t.GameObject.Components) if (c is NCanvas) return false;
-            return true;
+            // kept while no parent and no object's components changed (each world canvas's parents walked every frame)
+            if (cv.RootCheckHier == NTransform.HierarchyVersion && cv.RootCheckComps == NGameObject.AnyComponentsVersion) return cv.RootCheck;
+            bool root = true;
+            for (var t = cv.GameObject.Transform.Parent; t != null && root; t = t.Parent)
+            {
+                var comps = t.GameObject.Components;
+                for (int i = 0; i < comps.Count; i++) if (comps[i] is NCanvas) { root = false; break; }
+            }
+            cv.RootCheckHier = NTransform.HierarchyVersion; cv.RootCheckComps = NGameObject.AnyComponentsVersion; cv.RootCheck = root;
+            return root;
         }
 
         /// <summary>A world-space canvas: its canvas renderers' meshes in hierarchy order, at the canvas's distance.</summary>
@@ -1251,8 +1352,20 @@ namespace Unity360.Engine
                 if (mat == null && cr.Texture == null) continue;   // no material and no texture: Unity draws nothing
                 // out of the view (its mesh's box): not drawn, and not counted as seen (PlayerLoop.OffScreen pauses the
                 // room's poster texts' animators while the camera is on the slot)
-                var mbox = new Bounds((cr.MeshMin + cr.MeshMax) * 0.5f, cr.MeshMax - cr.MeshMin);
-                if (Culled(v.VP, world, mbox)) { CulledDraws++; continue; }
+                // its cull kept per view slot while its transform (world version), the view (stamp) and its mesh's box stay:
+                // the room's world canvases (charms' charge counters, posters, the slot's screens) culled anew every frame
+                int cvs = views.Count & 7;
+                bool off;
+                if (cr.CullWv != null && cr.CullWv[cvs] == t.WorldVersion && cr.CullVp[cvs] == vpStamp[cvs] && cr.CullMin[cvs].Equals(cr.MeshMin) && cr.CullMax[cvs].Equals(cr.MeshMax))
+                    off = cr.CullRes[cvs];
+                else
+                {
+                    var mbox = new Bounds((cr.MeshMin + cr.MeshMax) * 0.5f, cr.MeshMax - cr.MeshMin);
+                    off = Culled(v.VP, world, mbox);
+                    if (cr.CullWv == null) { cr.CullWv = new int[8]; cr.CullVp = new int[8]; cr.CullMin = new Vector3[8]; cr.CullMax = new Vector3[8]; cr.CullRes = new bool[8]; }
+                    cr.CullWv[cvs] = t.WorldVersion; cr.CullVp[cvs] = vpStamp[cvs]; cr.CullMin[cvs] = cr.MeshMin; cr.CullMax[cvs] = cr.MeshMax; cr.CullRes[cvs] = off;
+                }
+                if (off) { CulledDraws++; continue; }
                 cr.DrawnFrame = Clock.FrameCount;
                 if (cr.Clip is Rect rc && n < clips.Length)
                 {

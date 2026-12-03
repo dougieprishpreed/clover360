@@ -148,6 +148,9 @@ namespace Unity360.Engine
         /// <summary>Scene3D's culling of this renderer by each view slot, kept while its world matrix, its mesh and the
         /// view's camera stay (Scene3D.CullSlots).</summary>
         internal object CullCache;
+        /// <summary>Scene3D.OverCanvas: its parents that hold a canvas, and the versions they were found for.</summary>
+        internal NTransform[] CanvasParents;
+        internal int CanvasParentsHier = -1, CanvasParentsComps = -1;
         internal Material[] StateKeys = new Material[0];
         internal MaterialState[] States = new MaterialState[0];
         int statesAt = -1;

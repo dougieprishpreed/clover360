@@ -171,6 +171,10 @@ namespace Unity360.Engine
             WorldCamera = s.WorldCamera != null && map != null && Objects.Of(s.WorldCamera) is NObject wc && map.TryGetValue(wc, out var m) ? (Camera)m.Managed : s.WorldCamera;
         }
 
+        /// <summary>Scene3D.IsRootCanvas's answer and what it was worked out for.</summary>
+        internal int RootCheckHier = -1, RootCheckComps = -1;
+        internal bool RootCheck;
+
         public NCanvas Parent
         {
             get
@@ -568,6 +572,10 @@ namespace Unity360.Engine
         public Vector3 MeshMin, MeshMax;
         /// <summary>RenderList's screen vertices and uvs of its mesh, kept while the mesh, its place and the camera stay.</summary>
         public object ScreenCache;
+        /// <summary>Scene3D.WalkCanvas's cull per view slot and what it was worked out for (world version, view stamp, box).</summary>
+        internal int[] CullWv, CullVp;
+        internal Vector3[] CullMin, CullMax;
+        internal bool[] CullRes;
 
         public override void CopyFrom(NComponent src, Dictionary<NObject, NObject> map)
         {
