@@ -15,6 +15,9 @@
 #include <string.h>
 #include <time.h>
 #include "u360_host.h"
+#ifdef U360_LHS_SIM
+unsigned long long u360_libm_calls[4];   /* w2c2_base.h: the console's library rounding and divides, counted */
+#endif
 
 static long frames_left = 3600, frame_no;
 static unsigned long draw_items, draw_vertices, draw_vertices3d, draw_meshes3d, views_seen, bad_lists, textures_files, textures_pixels;
@@ -259,6 +262,15 @@ int u360_plat_frame_begin(void) {
             printf("[host] frame %ld: effects over nothing: %u views left out, %u passes made clears, %u sprites left out, in %u frames\n",
                    frame_no, fd, fc, fi, ff);
         }
+#ifdef U360_LHS_SIM
+        {
+            static unsigned long long last[4];
+            printf("[host] frame %ld: library calls a frame (the console's): float rounding %.1f, double rounding %.1f, 64-bit divides %.1f, 32-bit divides %.1f\n",
+                   frame_no, (u360_libm_calls[0] - last[0]) / 300.0, (u360_libm_calls[1] - last[1]) / 300.0,
+                   (u360_libm_calls[2] - last[2]) / 300.0, (u360_libm_calls[3] - last[3]) / 300.0);
+            memcpy(last, u360_libm_calls, sizeof(last));
+        }
+#endif
         printf("[host] frame %ld: collector's blocks %u MB, %u MB of linear memory given back: %u of %u MB held (least %u); "
                "%lu decommits, %lu commits, %u failed\n", frame_no, reserved >> 10, out >> 10, held >> 10, u360_memory_kb() >> 10,
                least >> 10, gc_decommits, gc_commits, fails);

@@ -283,6 +283,27 @@ namespace Clover360.Fixes
         static extern ref GameplayData.PowerupData[] PowerupsDataField(GameplayData g);
         static GameplayData.PowerupData[] PowerupsDataOf(GameplayData g) => PowerupsDataField(g);
 
+        /// <summary>
+        /// Febucci's TextAnimator.Update with a text change written to the mesh in the same frame. The animator keeps TMP
+        /// from drawing the text (DontRender) and writes the letters itself in Update; when the text has changed, that
+        /// Update only parses the new text's tags, and the letters reach the mesh at the next one. Unity's frame rates hide
+        /// the frame between; at the console's (the store's charm descriptions, a slow frame each), the inspector showed an
+        /// empty box until the next frame (rp15). The second call is the next frame's work done now.
+        /// </summary>
+        [Replaces("Febucci.UI.TextAnimator", "Update", KeepOriginal = true)]
+        public static void TextAnimator_Update(Febucci.UI.TextAnimator self)
+        {
+            textAnimatorUpdate ??= (Action<Febucci.UI.TextAnimator>)Delegate.CreateDelegate(typeof(Action<Febucci.UI.TextAnimator>),
+                typeof(Febucci.UI.TextAnimator).GetMethod("Update__u360_original",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic));
+            var tmp = self.tmproText;
+            bool changed = tmp != null && !string.Equals(tmp.text, self.text, StringComparison.Ordinal);
+            textAnimatorUpdate(self);
+            if (changed && sameFrameText && string.Equals(tmp.text, self.text, StringComparison.Ordinal)) textAnimatorUpdate(self);
+        }
+        static Action<Febucci.UI.TextAnimator> textAnimatorUpdate;
+        static readonly bool sameFrameText = Environment.GetEnvironmentVariable("U360_TEXT_SAMEFRAME") != "0";
+
         /// <summary>PlatformAPI.ApiKindGet: the platform above (the game's constant says Steam). Its one reader, TwitchMaster,
         /// asked Steam whether it runs on a Steam Deck for Steam builds: with no Steam client that threw every frame.</summary>
         [Replaces("Panik.PlatformAPI", "ApiKindGet")]

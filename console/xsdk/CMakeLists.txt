@@ -86,6 +86,42 @@ if(U360_TEST64)
     target_compile_definitions(clover360 PRIVATE U360_TEST64 U360_TEST_NAME="${U360_TEST_NAME}")
 endif()
 
+# The hot code first (isaac360's layout, xsdk-far-branch-stubs): xsdk's linker script with the frame's code ahead of
+# the rest of .text: main.cpp, the wasm runtime and glue, the player's -O2 files (the hot list's functions: the C
+# stage moves the rarely-run ones to the *_cold.c twins), vulkan4xenon, then the C libraries (newlib's software
+# floorf and the like, memset, the SDK's locks). In the plain order the hot 6 MB lay spread over 84 MB of .text
+# among the cold files, and 21,341 calls from it went through ld's far-branch stubs (lis, addi, mtctr, bctr), 327,561
+# in all (bd232c6's map). U360_HOT_FIRST=OFF: the plain order.
+option(U360_HOT_FIRST "link the hot code ahead of the rest of .text" ON)
+if(U360_HOT_FIRST)
+    set(XSDK_LD "${XSDK_ROOT}/src/xsdk.ld")
+    set(TEXT_RULE "*(.text .text.*)")
+    file(READ "${XSDK_LD}" LD_TEXT)
+    string(FIND "${LD_TEXT}" "${TEXT_RULE}" TEXT_AT)
+    string(FIND "${LD_TEXT}" "${TEXT_RULE}" TEXT_LAST REVERSE)
+    if(TEXT_AT EQUAL -1 OR NOT TEXT_AT EQUAL TEXT_LAST)
+        message(FATAL_ERROR "${XSDK_LD}: not one ${TEXT_RULE} for the hot code to go before")
+    endif()
+    set(HOT_RULES "/* clover360: the hot code first (console/xsdk/CMakeLists.txt) */\n")
+    string(APPEND HOT_RULES "\t\t*clover360.dir/*(.text .text.*)\n")
+    string(APPEND HOT_RULES "\t\t*libu360_player.a:srt_*(.text .text.*)\n\t\t*libu360_player.a:u360_*(.text .text.*)\n")
+    string(APPEND HOT_RULES "\t\t*libu360_player.a:player_stubs*(.text .text.*)\n")
+    string(APPEND HOT_RULES "\t\t*libu360_player.a:m6_player.s??????????.c.obj(.text .text.*)\n")
+    string(APPEND HOT_RULES "\t\t*libvulkan4xenon.a:*(.text .text.*)\n")
+    string(APPEND HOT_RULES "\t\t*libm.a:*(.text .text.*)\n\t\t*libc.a:*(.text .text.*)\n\t\t*libgcc.a:*(.text .text.*)\n")
+    string(APPEND HOT_RULES "\t\t*libstdc++.a:*(.text .text.*)\n\t\t*libsupc++.a:*(.text .text.*)\n\t\t*libxsdk.a:*(.text .text.*)\n")
+    string(REPLACE "${TEXT_RULE}" "${HOT_RULES}\t\t${TEXT_RULE}" LD_TEXT "${LD_TEXT}")
+    file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/clover360.ld" "${LD_TEXT}")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${XSDK_LD}")
+    string(FIND "${CMAKE_EXE_LINKER_FLAGS}" "-T ${XSDK_LD}" LD_FLAG_AT)
+    if(LD_FLAG_AT EQUAL -1)
+        message(FATAL_ERROR "the link flags name no -T ${XSDK_LD} to replace: ${CMAKE_EXE_LINKER_FLAGS}")
+    endif()
+    string(REPLACE "-T ${XSDK_LD}" "-T ${CMAKE_CURRENT_BINARY_DIR}/clover360.ld" CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS}")
+    set_property(TARGET clover360 APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/clover360.ld")
+    message(STATUS "clover360: hot code linked first (${CMAKE_CURRENT_BINARY_DIR}/clover360.ld)")
+endif()
+
 target_link_libraries(clover360 PRIVATE u360_player "${VULKAN4XENON}/build/libvulkan4xenon.a")
 set_property(TARGET clover360 APPEND PROPERTY LINK_DEPENDS "${VULKAN4XENON}/build/libvulkan4xenon.a")
 target_link_options(clover360 PRIVATE "-Wl,--gc-sections,--no-warn-execstack,-Map,${CMAKE_CURRENT_BINARY_DIR}/clover360.map")

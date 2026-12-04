@@ -395,6 +395,36 @@ extern void trap(Trap) NORETURN;
 #define DIV_U(x, y) DIVREM_U(/, x, y)
 #define REM_U(x, y) DIVREM_U(%, x, y)
 
+#ifdef U360_LHS_SIM
+/* host_native_lhs: how often the generated code reaches what the console's -mcpu=cell build turns into library calls
+ * (newlib's software rounding, libgcc's 64-bit divides), reported every 300 frames (host_native.c): [0] floorf/ceilf/
+ * truncf/nearbyintf, [1] the doubles' floor/ceil/trunc/nearbyint, [2] 64-bit divides and remainders, [3] 32-bit ones */
+extern unsigned long long u360_libm_calls[4];
+#define U360_COUNTED(k, e) (u360_libm_calls[k]++, (e))
+static W2C2_INLINE float u360c_floorf(float x) { u360_libm_calls[0]++; return (floorf)(x); }
+static W2C2_INLINE float u360c_ceilf(float x) { u360_libm_calls[0]++; return (ceilf)(x); }
+static W2C2_INLINE float u360c_truncf(float x) { u360_libm_calls[0]++; return (truncf)(x); }
+static W2C2_INLINE float u360c_nearbyintf(float x) { u360_libm_calls[0]++; return (nearbyintf)(x); }
+static W2C2_INLINE double u360c_floor(double x) { u360_libm_calls[1]++; return (floor)(x); }
+static W2C2_INLINE double u360c_ceil(double x) { u360_libm_calls[1]++; return (ceil)(x); }
+static W2C2_INLINE double u360c_trunc(double x) { u360_libm_calls[1]++; return (trunc)(x); }
+static W2C2_INLINE double u360c_nearbyint(double x) { u360_libm_calls[1]++; return (nearbyint)(x); }
+#define floorf(x) u360c_floorf(x)
+#define ceilf(x) u360c_ceilf(x)
+#define truncf(x) u360c_truncf(x)
+#define nearbyintf(x) u360c_nearbyintf(x)
+#define floor(x) u360c_floor(x)
+#define ceil(x) u360c_ceil(x)
+#define trunc(x) u360c_trunc(x)
+#define nearbyint(x) u360c_nearbyint(x)
+#undef DIVREM_U
+#define DIVREM_U(op, x, y)                  (((y) == 0)    ? TRAP(trapDivByZero)     : U360_COUNTED(sizeof((x) op (y)) == 8 ? 2 : 3, (x) op (y)))
+#undef DIV_S
+#define DIV_S(ut, min, x, y)                               (((y) == 0)                  ? TRAP(trapDivByZero)     : ((x) == (min) && (y) == -1) ? TRAP(trapIntOverflow)   : U360_COUNTED(sizeof(ut) == 8 ? 2 : 3, (ut)((x) / (y))))
+#undef REM_S
+#define REM_S(ut, min, x, y)                             (((y) == 0)                  ? TRAP(trapDivByZero)   : ((x) == (min) && (y) == -1) ? 0                     : U360_COUNTED(sizeof(ut) == 8 ? 2 : 3, (ut)((x) % (y))))
+#endif
+
 #define ROTL(x, y, mask) \
   (((x) << ((y) & (mask))) | ((x) >> (((mask) - (y) + 1) & (mask))))
 #define ROTR(x, y, mask) \

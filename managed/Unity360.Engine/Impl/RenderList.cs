@@ -1180,6 +1180,70 @@ namespace Unity360.Engine
             a.m00 == b.m00 && a.m01 == b.m01 && a.m02 == b.m02 && a.m03 == b.m03 && a.m10 == b.m10 && a.m11 == b.m11 && a.m12 == b.m12 && a.m13 == b.m13
             && a.m20 == b.m20 && a.m21 == b.m21 && a.m22 == b.m22 && a.m23 == b.m23 && a.m30 == b.m30 && a.m31 == b.m31 && a.m32 == b.m32 && a.m33 == b.m33;
 
+        /// <summary>
+        /// ToScreen(xf, mtx.MultiplyPoint3x4(src[i])) for n vertices: the same float operations in the same order (Unity's
+        /// MultiplyPoint3x4 and Matrix4x4 * Vector4 written out, Viewport's divide), so the same bits, with the three
+        /// matrices' elements in locals. The per-vertex calls copied 64-byte matrices, each float a load-hit-store on the
+        /// console: text meshes that change every frame (TextAnimator's letters on posters, prompts, the store's charm
+        /// descriptions) were most of the UI list's 19% of a room frame on host_native_lhs (rp15). U360_LIST_INLINE=0: off.
+        /// </summary>
+        static void ProjectAll(in CamXform xf, in Matrix4x4 mtx, Vector3[] src, Vector2[] dst, int n)
+        {
+            if (!listInline || !xf.Has)
+            {
+                for (int i = 0; i < n; i++) dst[i] = ToScreen(xf, mtx.MultiplyPoint3x4(src[i]));
+                return;
+            }
+            float a00 = mtx.m00, a01 = mtx.m01, a02 = mtx.m02, a03 = mtx.m03, a10 = mtx.m10, a11 = mtx.m11, a12 = mtx.m12, a13 = mtx.m13;
+            float a20 = mtx.m20, a21 = mtx.m21, a22 = mtx.m22, a23 = mtx.m23;
+            ref readonly var V = ref xf.View;
+            float v00 = V.m00, v01 = V.m01, v02 = V.m02, v03 = V.m03, v10 = V.m10, v11 = V.m11, v12 = V.m12, v13 = V.m13;
+            float v20 = V.m20, v21 = V.m21, v22 = V.m22, v23 = V.m23;
+            ref readonly var P = ref xf.Proj;
+            float p00 = P.m00, p01 = P.m01, p02 = P.m02, p03 = P.m03, p10 = P.m10, p11 = P.m11, p12 = P.m12, p13 = P.m13;
+            float p30 = P.m30, p31 = P.m31, p32 = P.m32, p33 = P.m33;
+            var px = xf.Pixel;
+            float rx = px.x, ry = px.y, rw = px.width, rh = px.height;
+            for (int i = 0; i < n; i++)
+            {
+                var s = src[i];
+                float x = s.x, y = s.y, z = s.z;
+                float wx = a00 * x + a01 * y + a02 * z + a03;
+                float wy = a10 * x + a11 * y + a12 * z + a13;
+                float wz = a20 * x + a21 * y + a22 * z + a23;
+                float vx = v00 * wx + v01 * wy + v02 * wz + v03;
+                float vy = v10 * wx + v11 * wy + v12 * wz + v13;
+                float vz = v20 * wx + v21 * wy + v22 * wz + v23;
+                float cx = p00 * vx + p01 * vy + p02 * vz + p03 * 1f;
+                float cy = p10 * vx + p11 * vy + p12 * vz + p13 * 1f;
+                float cw = p30 * vx + p31 * vy + p32 * vz + p33 * 1f;
+                float sx, sy;
+                if (cw == 0f) { sx = 0.5f; sy = 0.5f; }
+                else { sx = (cx / cw + 1f) * 0.5f; sy = (cy / cw + 1f) * 0.5f; }
+                dst[i] = new Vector2(rx + sx * rw, ry + sy * rh);
+            }
+            if (listCheck)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    var o = ToScreen(xf, mtx.MultiplyPoint3x4(src[i]));
+                    listChecked++;
+                    if (BitConverter.SingleToInt32Bits(o.x) != BitConverter.SingleToInt32Bits(dst[i].x) || BitConverter.SingleToInt32Bits(o.y) != BitConverter.SingleToInt32Bits(dst[i].y))
+                        listDiffer++;
+                }
+                if (Clock.FrameCount % 300 == 0 && Clock.FrameCount != listCheckFrame)
+                {
+                    listCheckFrame = Clock.FrameCount;
+                    Log.Line($"LISTCHECK frame {Clock.FrameCount}: {listChecked} vertices projected both ways, {listDiffer} differ");
+                }
+            }
+        }
+        static readonly bool listInline = Environment.GetEnvironmentVariable("U360_LIST_INLINE") != "0";
+        // U360_LIST_CHECK=1: ProjectAll's vertices compared with the per-vertex calls', bit for bit (LISTCHECK lines)
+        static readonly bool listCheck = Environment.GetEnvironmentVariable("U360_LIST_CHECK") == "1";
+        static long listChecked, listDiffer;
+        static int listCheckFrame = -1;
+
         static Vector2 ToScreen(in CamXform xf, Vector3 world)
         {
             if (!xf.Has) return new Vector2(world.x, world.y);
@@ -1350,7 +1414,7 @@ namespace Unity360.Engine
             var mtx = t.LocalToWorld;
             var owner = NewItem();
             var screen = owner.ScreenOf(mesh.Vertices.Length);
-            for (int i = 0; i < screen.Length; i++) screen[i] = ToScreen(xf, mtx.MultiplyPoint3x4(mesh.Vertices[i]));
+            ProjectAll(xf, mtx, mesh.Vertices, screen, screen.Length);
             var uv0 = mesh.Uv[0];
             bool ownerUsed = false;
             int layer = SortingLayers.Index(mr.SortingLayerID);
@@ -1482,7 +1546,7 @@ namespace Unity360.Engine
                             sc.Zd = cam != null ? xf.Viewport((Vector3)mtx.GetColumn(3)).z : 0f;
                             if (!sc.Off)
                             {
-                                for (int i = 0; i < nvm; i++) sc.Screen[i] = ToScreen(xf, mtx.MultiplyPoint3x4(mesh.Vertices[i]));
+                                ProjectAll(xf, mtx, mesh.Vertices, sc.Screen, nvm);
                                 var uv0c = mesh.Uv[0];
                                 for (int i = 0; i < nvm; i++) sc.Uv[i] = uv0c != null && i < uv0c.Length ? new Vector2(uv0c[i].x, uv0c[i].y) : Vector2.zero;
                             }
@@ -1496,7 +1560,7 @@ namespace Unity360.Engine
                         {
                             // a stencil writer off the view still draws: its arrays made now
                             var mtx = t.LocalToWorld;
-                            for (int i = 0; i < nvm; i++) sc.Screen[i] = ToScreen(xf, mtx.MultiplyPoint3x4(mesh.Vertices[i]));
+                            ProjectAll(xf, mtx, mesh.Vertices, sc.Screen, nvm);
                             var uv0c = mesh.Uv[0];
                             for (int i = 0; i < nvm; i++) sc.Uv[i] = uv0c != null && i < uv0c.Length ? new Vector2(uv0c[i].x, uv0c[i].y) : Vector2.zero;
                         }

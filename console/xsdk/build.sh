@@ -80,6 +80,10 @@ mkdir -p "$DST/licenses"
 cp "$OUT/$NAME" "$DST/$NAME"
 # The module's data segments, which the XEX reads from GameData at start (the C stage's file: this build's).
 [ ! -f "$PLAYER/PLAYER.DAT" ] || cp "$PLAYER/PLAYER.DAT" "$DST/$DAT"
+# The link map, kept beside the XEX (and by commit in work/maps): a fault's address in default.log names its function.
+mkdir -p "$ROOT/work/maps"
+cp "$OUT/cmake/clover360.map" "$DST/${NAME%.xex}.map"
+cp "$OUT/cmake/clover360.map" "$ROOT/work/maps/${COMMIT}-${NAME%.xex}.map"
 cp "$XSDK/LICENSE" "$DST/licenses/xsdk.txt"
 cp "$XSDK/THIRD_PARTY_NOTICES.md" "$DST/licenses/xsdk-third-party.md" 2>/dev/null || true
 cp "$VULKAN4XENON/LICENSE" "$DST/licenses/vulkan4xenon.txt"

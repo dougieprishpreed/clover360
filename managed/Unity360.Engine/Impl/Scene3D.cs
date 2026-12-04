@@ -1448,6 +1448,7 @@ namespace Unity360.Engine
                     if (cr.CullWv == null) { cr.CullWv = new int[8]; cr.CullVp = new int[8]; cr.CullMin = new Vector3[8]; cr.CullMax = new Vector3[8]; cr.CullRes = new bool[8]; }
                     cr.CullWv[cvs] = t.WorldVersion; cr.CullVp[cvs] = vpStamp[cvs]; cr.CullMin[cvs] = cr.MeshMin; cr.CullMax[cvs] = cr.MeshMax; cr.CullRes[cvs] = off;
                 }
+                if (traceCanvas != null && cr.Name.Contains(traceCanvas)) Log.Line($"CANVAS3D {cr.Name}: frame {Clock.FrameCount} view {v.Camera?.GameObject?.Name} {(off ? "culled" : "drawn")}, box {cr.MeshMin}..{cr.MeshMax}");
                 if (off) { CulledDraws++; continue; }
                 cr.DrawnFrame = Clock.FrameCount;
                 if (cr.Clip is Rect rc && n < clips.Length)

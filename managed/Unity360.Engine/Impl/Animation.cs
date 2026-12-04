@@ -747,6 +747,7 @@ namespace Unity360.Engine
         ClipData[] appliedClips = new ClipData[0];
         /// <summary>A frame offset of its own: the skipped animators' every-16th-frame pose (Animators.Step) spread over the frames.</summary>
         internal readonly int Stagger = System.Threading.Interlocked.Increment(ref staggerNext);
+        static readonly bool steadyCheck = Environment.GetEnvironmentVariable("U360_ANIM_STEADY") != "0";
         static int staggerNext;
 
         /// <summary>
@@ -758,6 +759,7 @@ namespace Unity360.Engine
         /// </summary>
         internal bool Steady()
         {
+            if (!steadyCheck) return true;   // U360_ANIM_STEADY=0: rp14's skip (any pose, seen or not), for A/B checks
             for (int li = 0; li < Layers.Length; li++)
             {
                 var l = Layers[li];

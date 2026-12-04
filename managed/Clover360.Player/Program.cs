@@ -515,6 +515,7 @@ namespace Clover360.Player
         }
 
         static readonly bool traceBuild = Environment.GetEnvironmentVariable("U360_TRACE_BUILD") == "1";
+        static List<string> inspectIds;
 
         // U360_DEBUG_EQUIP=frame:Id,Id,...[:drawer Id,Id]: those charms equipped (and put in drawers) then, as buying them
         // does (PowerupScript.Equip / PutInDrawer); "all" equips every charm the game has (a late run's room)
@@ -526,6 +527,29 @@ namespace Clover360.Player
         {
             if (debugDieAt > 0 && f == debugDieAt && GameplayMaster.instance != null)
                 Console.WriteLine($"DIE frame {f}: {GameplayMaster.instance.DieTry(GameplayMaster.DeathStep.startFalling, false)}");
+            // U360_DEBUG_INSPECT=frame[:Id,Id,...]: from that frame, every 12 frames the inspector shows the next charm's name and
+            // description as hovering a store box does (InspectorScript.Open_AsPowerup), timed: the store's browsing (rp15)
+            var dinsp = Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT");
+            if (dinsp != null && InspectorScript.instance != null)
+            {
+                var dp = dinsp.Split(':');
+                if (int.TryParse(dp[0], out int diAt) && f >= diAt && (f - diAt) % 12 == 0)
+                {
+                    inspectIds ??= dp.Length > 1 ? new List<string>(dp[1].Split(',')) : new List<string> { "LuckyCat", "Ankh", "HorseShoe", "FortuneCookie", "Stonks", "Calendar", "Wallet" };
+                    var nm = inspectIds[((f - diAt) / 12) % inspectIds.Count];
+                    if (Enum.TryParse<PowerupScript.Identifier>(nm, out var iid) && PowerupScript.GetPowerup_Quick(iid) is PowerupScript ip)
+                    {
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        string desc = ip.DescriptionGet(true, false, true, 5f);
+                        long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        InspectorScript.Close();
+                        InspectorScript.Open_AsPowerup(ip);
+                        long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                        Console.WriteLine($"INSPECT frame {f} {nm}: description {desc?.Length ?? 0} characters in {(t1 - t0) * k:0.00} ms, open {(t2 - t1) * k:0.00} ms");
+                    }
+                }
+            }
             // U360_DEBUG_NEAR=x,y,z,r@frame: the live renderers whose world bounds come within r of that point then (name, path,
             // bounds, materials and their shaders, main textures, queues): what lies on the desk polaroid (rp15)
             var near = Environment.GetEnvironmentVariable("U360_DEBUG_NEAR");

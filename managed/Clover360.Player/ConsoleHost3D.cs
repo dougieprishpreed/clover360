@@ -71,6 +71,10 @@ namespace Clover360.Player
         /// without it, the shadow darkened it at most camera angles (rp15). U360_PS1_OFFSET: the factor (0 off).
         /// </summary>
         static readonly int offsetId = ShaderProps.Id("_Offset");
+        /// <summary>U360_TRACE_DRAW=name part (env.txt beside the XEX on the console): one line a frame for the first draw of a
+        /// renderer whose name holds it, as handed to the host (rp15: the slot's TOTAL text missing on the console only).</summary>
+        static readonly string traceDraw = Environment.GetEnvironmentVariable("U360_TRACE_DRAW");
+        static int traceDrawFrame = -1;
         static readonly float offsetOverride = float.TryParse(Environment.GetEnvironmentVariable("U360_PS1_OFFSET"), System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out float oo) ? oo : -1f;
         static readonly Dictionary<Shader, bool> ps1Offset = new Dictionary<Shader, bool>();
@@ -364,6 +368,13 @@ namespace Clover360.Player
             // hid its light behind its own back faces (rp07)
             if ((d.Kind == 0 || d.Kind == 3) && d.Pass == 0 && ms != null && ms.Keywords.Contains("BFC") && ms.Floats.TryGetValue(culId, out var cul))
                 a[39] = cul >= 1.5f ? 1 : cul >= 0.5f ? 2 : 0;
+            if (traceDraw != null && d.Name != null && d.Name.Contains(traceDraw, StringComparison.Ordinal) && Unity360.Engine.Clock.FrameCount != traceDrawFrame)
+            {
+                traceDrawFrame = Unity360.Engine.Clock.FrameCount;
+                Unity360.Engine.Log.Line($"TRACE draw frame {traceDrawFrame} {d.Name}: kind {d.Kind} pass {d.Pass} queue {d.Queue} flags {flags} tex {tex} ({d.Texture?.name} {d.Texture?.width}x{d.Texture?.height}) "
+                    + $"colour {f[34]:0.00},{f[35]:0.00},{f[36]:0.00},{f[37]:0.00} cutoff {f[5]:0.000} mesh {(d.Mesh != null ? d.Mesh.Vertices.Length + " verts v" + d.Mesh.Version : "own " + (d.Vertices?.Length ?? 0))} "
+                    + $"distance {Math.Sqrt(d.Distance):0.00} order {d.SortLayer}/{d.SortOrder}/{d.Sequence} snap {f[38]} offset {f[43]}");
+            }
             if (d.Mesh != null)
             {
                 var u = Upload(d.Mesh);

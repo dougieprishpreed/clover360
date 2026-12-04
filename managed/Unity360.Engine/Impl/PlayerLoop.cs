@@ -376,7 +376,12 @@ namespace Unity360.Engine
                 {
                     var b = list[i];
                     if (!b.Started || !Behaviours.ActiveAndEnabled(b)) continue;
-                    if (message == 1 && b.OffKind != 0 && OffScreen(b)) { TextsPaused++; continue; }
+                    if (message == 1 && b.OffKind != 0 && OffScreen(b))
+                    {
+                        TextsPaused++;
+                        if (traceTexts != null && b.GameObject != null && b.GameObject.Name.Contains(traceTexts)) Log.Line($"TEXTPAUSE frame {Clock.FrameCount} {b.GameObject.Name}: last drawn {b.OffCr.DrawnFrame}");
+                        continue;
+                    }
                     var m = message == 0 ? b.Messages.FixedUpdate : message == 1 ? b.Messages.Update : b.Messages.LateUpdate;
                     Behaviours.Send(b, m);
                 }
@@ -417,6 +422,7 @@ namespace Unity360.Engine
             return b.OffKind == 1 && Scene3D.EveryFrame && !b.OffCr.Destroyed && b.OffCr.DrawnFrame < Clock.FrameCount - 1;
         }
         static readonly bool textOffScreen = Environment.GetEnvironmentVariable("U360_TEXT_OFFSCREEN") != "0";
+        static readonly string traceTexts = Environment.GetEnvironmentVariable("U360_TRACE_CANVAS3D");
         /// <summary>TextAnimator updates left out (OffScreen), counted for the console's CONSOLE line.</summary>
         public static int TextsPaused;
 

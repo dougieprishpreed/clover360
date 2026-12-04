@@ -700,6 +700,38 @@ round, the store's restock, a new run, the round's end); frame rate still falls 
   in frame 4's fixed step (the launch's version, settings, save and backup files: the backup's copy and the version file
   now written off the frame). New run: 8.0 s (pump 2.8, fixed 4.9, GC 2.8 s). Not reduced further this round.
 
+Second part (same round, before the console run): the user's TOTAL overlay missing (rp14 build) and the store's charm
+descriptions slow and sloppy when browsing; and the xSDK findings from the other ports (isaac360's far-branch stubs).
+- TOTAL ("Room/SLOT TABLE/SlotMachine/MeshHolder/Screens/MainSreen/Spin Total Coins Screen/Total Coins Text": a world
+  canvas TMP text with TextAnimator, FontSlot - Yellow, UNDERLAY_ON) is not the slide-in bug: no animator; drawn on the
+  PC (JIT preview) with the rp14 rule too (U360_ANIM_STEADY=0) and walked every frame on host_native_lhs (52 vertices,
+  alpha 1, not culled). Not reproduced on PC; env.txt on the USB turns on U360_TRACE_DRAW / U360_TRACE_CANVAS3D
+  ("Total Coins"): the draw as handed to the host (kind, queue, flags, texture, colour, cutoff, order), the canvas
+  walk's cull, and TEXTPAUSE if its TextAnimator is paused. Natural TOTAL on PC: rp09 save, U360_DEBUG_GAMBLE=900,
+  U360_DEBUG_EQUIP=1100:LuckyCat,Ankh,Stonks,Wallet,Calendar: frames 1527-1565.
+- Store descriptions: InspectorScript.Open sets the texts; Febucci's TextAnimator keeps TMP from drawing (DontRender)
+  and writes the letters in its Update, which on a change only parses the tags: the letters came a frame later and the
+  box showed empty for that frame (JIT preview). Clover360.Fixes wraps TextAnimator.Update (KeepOriginal): after a
+  change is synced it runs once more, the mesh written the same frame (U360_TEXT_SAMEFRAME=0 off). U360_DEBUG_INSPECT=
+  frame[:Id,...] shows a charm every 12 frames. host_native_lhs in the room with the inspector: the UI list 19%
+  (CamXform.Viewport per vertex: Matrix4x4 * Vector4 copying the matrix), TextAnimator 9%; RenderList.ProjectAll does
+  the same operations with the matrices in locals (LISTCHECK: 921,004 vertices, 0 differ; U360_LIST_INLINE=0 off).
+- xSDK audit (bd232c6's map, work/rp15/clover360_bd232c6.map, work/rp15/map_audit.txt): .text 86 MB; 327,561 far
+  branches through ld's stubs (304,495 from the -Os cold files, 21,341 from the -O2 hot ones); the hot 6 MB lay over
+  0x822904a8-0x876cd9a0 among the cold files. Top stub targets: ThrowNullReferenceException 57k, RhpNewFast 29k,
+  RhpCheckedAssignRef 23k, RhpAssignRef 22k, Icall.Missing 11k, RhpResolveInterfaceDispatch 6k. Fix (isaac360's):
+  console/xsdk/CMakeLists.txt writes clover360.ld from xsdk.ld with main.cpp, the runtime and glue, the player's
+  non-cold files, vulkan4xenon and the C libraries ahead of *(.text .text.*) (U360_HOT_FIRST=OFF: the plain order).
+  Library helpers: no libgcc 64-bit divide linked (divd inline); counted on host_native_lhs (w2c2_base.h under
+  U360_LHS_SIM, a [host] line every 300 frames): newlib floorf/ceilf/truncf/nearbyintf ~115-160 a slot frame, ~3,000
+  a load frame; double rounding ~1; not replaced (~15 us a frame). Float loads/stores: lwbrx+stw+lfs per float (a
+  load-hit-store each, inherent to w2c2 on big endian: MulAffine 300 instructions, 24 such loads, 12 stores).
+  Imports: the only trapping stubs are WASI HTTP and its streams (System.Net.Http; no game path reaches it).
+  Applied too: a vectored fault handler (isaac360's, reports to default.log) and build.sh keeps each build's map
+  (work/console/xsdk/default.map, work/maps/<commit>-default.map). Left for later: guest memory in 64 KB pages
+  (isaac360: 2-7% less CPU; the GC gives back in 64 KB units already, but commits late in a run with ~27 MB free are a
+  risk to test first); hot float loops (Culled, MulAffine, ClipData.Sample) into host C.
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.
