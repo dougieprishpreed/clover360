@@ -741,6 +741,46 @@ namespace Unity360.Engine
         /// <summary>Its renderers, for Scene3D to bring its draws up to the pose written late (Animators.PoseNewlySeen).</summary>
         internal List<NRenderer> CullRenderers => cullRenderers;
 
+        /// <summary>Animators.OffScreenSkinned's skip, asked again after the states moved on (UpdateNow): written anyway unless Steady.</summary>
+        internal bool SkipIfSteady;
+        /// <summary>Each layer's clip at the last pose written (a blend tree's child weighing most can change with its parameter).</summary>
+        ClipData[] appliedClips = new ClipData[0];
+        /// <summary>A frame offset of its own: the skipped animators' every-16th-frame pose (Animators.Step) spread over the frames.</summary>
+        internal readonly int Stagger = System.Threading.Interlocked.Increment(ref staggerNext);
+        static int staggerNext;
+
+        /// <summary>
+        /// Its pose goes nowhere new: every weighted layer sits in one state with no transition or play pending, the
+        /// state's clip is the one last written, and it loops (an idle) or has played to its end (holding its last key),
+        /// or the state has no motion. A clip that moves its object, such as the charm sliding in from the right when it
+        /// triggers (PowerupTriggerAnimController's "play", off screen at its start), is never steady while it plays, so
+        /// it is written every frame (rp15: skipped while nothing of it was drawn, it stayed off screen).
+        /// </summary>
+        internal bool Steady()
+        {
+            for (int li = 0; li < Layers.Length; li++)
+            {
+                var l = Layers[li];
+                if (li > 0 && l.Weight <= 0f) continue;
+                if (l.Next != null || l.PendingPlay != null || l.PendingCross != null || l.EntryPending) return false;
+                if (l.Current == null) continue;
+                var st = StateAt(li, l.Current.State);
+                var clip = st != null ? ClipAt(li, st) : null;
+                if (clip == null) continue;   // no motion: writes nothing
+                if (li >= appliedClips.Length || !ReferenceEquals(appliedClips[li], clip)) return false;
+                if (clip.Loop || st.Loop) continue;
+                // played once: steady when the time it samples (Accumulate's clamp) is last frame's: held at its end, or
+                // at a time that doesn't move (the reels' 160 pooled symbols sit at speed 0 in their one-shot clips)
+                float scale = ClipScale(li, l.Current.State, clip), len = clip.Length;
+                float t0 = l.Current.Prev * scale, t1 = l.Current.Time * scale;
+                t0 = t0 < 0f ? Math.Max(0f, len + t0) : Math.Min(len, t0);
+                t1 = t1 < 0f ? Math.Max(0f, len + t1) : Math.Min(len, t1);
+                if (t0 == t1) continue;
+                return false;
+            }
+            return true;
+        }
+
         /// <summary>One of its renderers was drawn this frame (Scene3D.Build just ran).</summary>
         internal bool SeenThisFrame()
         {
@@ -1203,6 +1243,7 @@ namespace Unity360.Engine
                 }
                 Log.Line(sb.ToString());
             }
+            if (SkipWrite && SkipIfSteady && !Steady()) SkipWrite = false;   // its pose moves: written, seen or not
             if (!SkipWrite) Apply();   // culled (CullUpdateTransforms, off screen): its states move on, nothing written
             for (int li = 0; li < Layers.Length; li++) FireEvents(li);
         }
@@ -1720,9 +1761,12 @@ namespace Unity360.Engine
         void Apply()
         {
             foreach (var tg in controlled) { tg.Written = false; }
+            if (appliedClips.Length != Layers.Length) appliedClips = new ClipData[Layers.Length];
             for (int li = 0; li < Layers.Length; li++)
             {
                 var l = Layers[li];
+                var cst = l.Current != null ? StateAt(li, l.Current.State) : null;
+                appliedClips[li] = cst != null ? ClipAt(li, cst) : null;
                 if (li > 0 && l.Weight <= 0f) continue;
                 float w = l.Next != null && l.TransitionLength > 0f ? Math.Min(1f, l.TransitionTime / l.TransitionLength) : 0f;
                 Accumulate(li, l.Current, 1f);
@@ -2065,23 +2109,24 @@ namespace Unity360.Engine
                 float dt = a.UpdateMode == AnimatorUpdateMode.UnscaledTime ? Clock.UnscaledDeltaTime : Clock.DeltaTime;
                 // Unity's culling mode: with none of its renderers drawn last frame, CullCompletely doesn't update it,
                 // CullUpdateTransforms updates its states but writes nothing (an animator without renderers always runs)
-                a.SkipWrite = false;
+                a.SkipWrite = false; a.SkipIfSteady = false;
                 if (a.CullingMode != AnimatorCullingMode.AlwaysAnimate && Scene3D.EveryFrame && !a.SeenLastFrame())
                 {
                     if (a.CullingMode == AnimatorCullingMode.CullCompletely) { CulledLast++; continue; }
                     a.SkipWrite = true;
                     CulledLast++;
                 }
-                else if (OffScreenSkinned && Scene3D.EveryFrame && !a.SeenLastFrame() && (a.OnlySkinned() || a.TransformsOnly()))
+                else if (OffScreenSkinned && Scene3D.EveryFrame && ((Clock.FrameCount + a.Stagger) & 15) != 0 && !a.SeenLastFrame()
+                    && (a.OnlySkinned() || a.TransformsOnly()))
                 {
                     // nothing of it drawn last frame: its states move on, its pose is written only if a view draws it this
-                    // frame (PoseNewlySeen). The room's charms' idle animations (AlwaysAnimate) were most of the animators
-                    // updated in slot play, none of them on screen (rp14).
-                    a.SkipWrite = true;
-                    skippedPoses.Add(a);
-                    CulledLast++;
+                    // frame (PoseNewlySeen), or if it moves anywhere new (not Steady: a clip playing once, a transition),
+                    // or on one frame in 16 (a loop that would bring it into view). The room's charms' idle animations
+                    // (AlwaysAnimate) were most of the animators updated in slot play, none of them on screen (rp14).
+                    a.SkipWrite = true; a.SkipIfSteady = true;
                 }
                 a.Update(dt);
+                if (a.SkipIfSteady) { if (a.SkipWrite) { skippedPoses.Add(a); CulledLast++; } a.SkipIfSteady = false; }
                 Updated++;
                 if (census != null) { string k = a.CensusKey(); census[k] = census.TryGetValue(k, out int cn) ? cn + 1 : 1; }
                 if (!a.Destroyed) a.ReadAheadNext();

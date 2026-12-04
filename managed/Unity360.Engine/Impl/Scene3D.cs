@@ -360,6 +360,40 @@ namespace Unity360.Engine
             public float OverUiDepth;
             public readonly List<NLight> Lights = new List<NLight>();
             public Vector3 Eye;
+            /// <summary>The view-projection's six clip planes in world space (x, y, z, w: inside where x·p + w >= 0), each with
+            /// its normal's length (SphereOut).</summary>
+            public readonly float[] Planes = new float[24], PlaneLen = new float[6];
+            public void SetPlanes()
+            {
+                ref readonly var m = ref VP;
+                // GL clip space, as Culled has it: -w <= x, y, z <= w
+                Plane(0, m.m30 + m.m00, m.m31 + m.m01, m.m32 + m.m02, m.m33 + m.m03);
+                Plane(1, m.m30 - m.m00, m.m31 - m.m01, m.m32 - m.m02, m.m33 - m.m03);
+                Plane(2, m.m30 + m.m10, m.m31 + m.m11, m.m32 + m.m12, m.m33 + m.m13);
+                Plane(3, m.m30 - m.m10, m.m31 - m.m11, m.m32 - m.m12, m.m33 - m.m13);
+                Plane(4, m.m30 + m.m20, m.m31 + m.m21, m.m32 + m.m22, m.m33 + m.m23);
+                Plane(5, m.m30 - m.m20, m.m31 - m.m21, m.m32 - m.m22, m.m33 - m.m23);
+            }
+            void Plane(int i, float x, float y, float z, float w)
+            {
+                Planes[i * 4] = x; Planes[i * 4 + 1] = y; Planes[i * 4 + 2] = z; Planes[i * 4 + 3] = w;
+                PlaneLen[i] = MathF.Sqrt(x * x + y * y + z * z);
+            }
+            /// <summary>
+            /// A sphere wholly outside one of the planes: then every corner of the box inside it is outside that plane too,
+            /// and Culled says culled. With a margin, so only what Culled would cull is left out here; the rest goes on to it.
+            /// </summary>
+            public bool SphereOut(float cx, float cy, float cz, float r)
+            {
+                var p = Planes;
+                for (int i = 0; i < 6; i++)
+                {
+                    float d = p[i * 4] * cx + p[i * 4 + 1] * cy + p[i * 4 + 2] * cz + p[i * 4 + 3];
+                    float rr = r * PlaneLen[i];
+                    if (d < -rr * 1.001f - 1e-4f * (MathF.Abs(p[i * 4 + 3]) + 1f)) return true;
+                }
+                return false;
+            }
         }
 
         public static bool FogOn;
@@ -455,7 +489,24 @@ namespace Unity360.Engine
             public readonly Matrix4x4[] Mvp = new Matrix4x4[8];
             public readonly Vector3[] Center = new Vector3[8];
             public readonly NTransform[] Frame = new NTransform[8];
+            // the bounds' world sphere (SphereOut), kept while the world matrix and the mesh (or the root bone's frame) stay
+            public int SphereWorldVer = -1, SphereMdVer;
+            public object SphereOf;
+            public float Sx, Sy, Sz, Sr;
+            public void SphereFrom(in Matrix4x4 w, Bounds b)
+            {
+                var c = b.center; var e = b.extents;
+                Sx = w.m00 * c.x + w.m01 * c.y + w.m02 * c.z + w.m03;
+                Sy = w.m10 * c.x + w.m11 * c.y + w.m12 * c.z + w.m13;
+                Sz = w.m20 * c.x + w.m21 * c.y + w.m22 * c.z + w.m23;
+                // the box's half axes in the world; the sum of their lengths holds every corner (sheared ones too)
+                float ax = w.m00 * e.x, ay = w.m10 * e.x, az = w.m20 * e.x;
+                float bx = w.m01 * e.y, by = w.m11 * e.y, bz = w.m21 * e.y;
+                float qx = w.m02 * e.z, qy = w.m12 * e.z, qz = w.m22 * e.z;
+                Sr = MathF.Sqrt(ax * ax + ay * ay + az * az) + MathF.Sqrt(bx * bx + by * by + bz * bz) + MathF.Sqrt(qx * qx + qy * qy + qz * qz);
+            }
         }
+        static readonly bool sphereCull = Environment.GetEnvironmentVariable("U360_SPHERE_CULL") != "0";
         // each view slot's camera transform: a stamp that changes when its view-projection does
         static readonly Matrix4x4[] slotVp = new Matrix4x4[8];
         static readonly int[] vpStamp = { 1, 1, 1, 1, 1, 1, 1, 1 };
@@ -482,7 +533,7 @@ namespace Unity360.Engine
                 else d.SortLayer = defaultLayer >= 0 ? defaultLayer : (defaultLayer = SortingLayers.Index(0));
                 v.Transparent.Add(d);
             }
-            else v.Opaque.Add(d);
+            else { d.Sequence = v.Opaque.Count; v.Opaque.Add(d); }
         }
 
         /// <summary>
@@ -514,7 +565,12 @@ namespace Unity360.Engine
         static readonly Comparison<Draw> transparentOrder = (a, b) => a.SortLayer != b.SortLayer ? a.SortLayer.CompareTo(b.SortLayer)
             : a.SortOrder != b.SortOrder ? a.SortOrder.CompareTo(b.SortOrder)
             : a.Queue != b.Queue ? a.Queue.CompareTo(b.Queue) : a.Distance != b.Distance ? b.Distance.CompareTo(a.Distance) : a.Sequence.CompareTo(b.Sequence);
-        static readonly Comparison<Draw> opaqueOrder = (a, b) => a.Queue.CompareTo(b.Queue);
+        // Unity's order for opaque renderers: render queue, then roughly nearer first (Camera.opaqueSortMode Default on
+        // desktop GPUs); gathered order among equals. By queue alone (an unstable sort) two surfaces the PS1 snap puts at
+        // the same height came in any order: the desk polaroid 0.009 above the newspaper (a snap step is 1/64) went under
+        // it as the view moved (rp15). Nearer first also lets the GPU's hierarchical depth skip hidden pixels.
+        static readonly Comparison<Draw> opaqueOrder = (a, b) => a.Queue != b.Queue ? a.Queue.CompareTo(b.Queue)
+            : a.Distance != b.Distance ? a.Distance.CompareTo(b.Distance) : a.Sequence.CompareTo(b.Sequence);
 
         static Draw NewDraw()
         {
@@ -611,6 +667,7 @@ namespace Unity360.Engine
                 else { v = new View(); viewPool.Add(v); }
                 v.Camera = cam; v.ViewM = cam.WorldToCamera; v.Proj = cam.Projection; v.VP = v.Proj * v.ViewM; v.Pixel = cam.PixelRect; v.Target = cam.Target;
                 v.Clear = cam.ClearFlags; v.Background = cam.Background; v.Eye = cam.GameObject.Transform.Position;
+                v.SetPlanes();
                 v.Opaque.Clear(); v.Transparent.Clear(); v.OverUi.Clear(); v.Lights.Clear();
                 {
                     int slot = views.Count & 7;
@@ -830,6 +887,27 @@ namespace Unity360.Engine
             }
             if (md == null || md.Vertices.Length == 0) return;
             var tr0 = r.GameObject.Transform;
+            if (kind == 0 && sphereCull && md.Bounds.extents != Vector3.zero)
+            {
+                // a moving camera (free look) culls every renderer anew: its bounds' world sphere against the view's planes
+                // first, kept while the world matrix and the mesh stay; only a sphere touching the view goes on to the world
+                // matrix's copy, the MVP and the box's corners (the views were 10.7 ms of a late run's room frame, rp15)
+                int sslot = views.Count & 7;
+                var sc = r.CullCache as CullSlots;
+                if (sc == null) r.CullCache = sc = new CullSlots();
+                if (sc.SphereWorldVer != tr0.WorldVersion || !ReferenceEquals(sc.SphereOf, md) || sc.SphereMdVer != md.Version)
+                {
+                    sc.SphereFrom(in tr0.WorldRef, md.Bounds);
+                    sc.SphereWorldVer = tr0.WorldVersion; sc.SphereOf = md; sc.SphereMdVer = md.Version;
+                }
+                if (v.SphereOut(sc.Sx, sc.Sy, sc.Sz, sc.Sr))
+                {
+                    sc.Culled[sslot] = true;
+                    sc.WorldVer[sslot] = tr0.WorldVersion; sc.VpStamp[sslot] = vpStamp[sslot]; sc.Md[sslot] = md; sc.MdVer[sslot] = md.Version;
+                    CulledDraws++;
+                    return;
+                }
+            }
             var world = tr0.LocalToWorld;
             if (kind == 0)
             {
@@ -863,7 +941,12 @@ namespace Unity360.Engine
                 if (cs.WorldVer[slot] != ft.WorldVersion || cs.VpStamp[slot] != vpStamp[slot] || cs.Md[slot] != null || cs.MdVer[slot] != -2 || !ReferenceEquals(cs.Frame[slot], ft))
                 {
                     ref readonly var frame = ref ft.WorldRef;
-                    cs.Culled[slot] = Culled(v.VP, frame, skr.LocalBounds);
+                    if (sphereCull && (cs.SphereWorldVer != ft.WorldVersion || !ReferenceEquals(cs.SphereOf, ft)))
+                    {
+                        cs.SphereFrom(in frame, skr.LocalBounds);
+                        cs.SphereWorldVer = ft.WorldVersion; cs.SphereOf = ft; cs.SphereMdVer = -2;
+                    }
+                    cs.Culled[slot] = (sphereCull && v.SphereOut(cs.Sx, cs.Sy, cs.Sz, cs.Sr)) || Culled(v.VP, frame, skr.LocalBounds);
                     cs.Center[slot] = frame.MultiplyPoint3x4(skr.LocalBounds.center);
                     cs.WorldVer[slot] = ft.WorldVersion; cs.VpStamp[slot] = vpStamp[slot]; cs.Md[slot] = null; cs.MdVer[slot] = -2; cs.Frame[slot] = ft;
                 }

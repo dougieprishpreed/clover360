@@ -231,6 +231,9 @@ namespace Clover360.Player
             readonly uint[] host = new uint[22];
             readonly double[] hostSum = new double[22];
             static bool noAlloc;
+            // U360_HITCH_MS (PC checks): the time between frames a HITCH line is written over (50 ms)
+            static readonly double hitchMs = double.TryParse(Environment.GetEnvironmentVariable("U360_HITCH_MS"), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double hm) ? hm : 50;
 
             static long Allocated()
             {
@@ -258,10 +261,10 @@ namespace Clover360.Player
                 bool act = activation;
                 activation = false;
                 if (!act) { scene.Hist[bin]++; scene.Period += ms; scene.Periods++; }
-                if (ms <= 50) return;
+                if (ms <= hitchMs) return;
                 window.Hitches++;
                 if (!act) scene.Hitches++;
-                if (window.Hitches > 10)
+                if (window.Hitches > (hitchMs < 50 ? 300 : 10))
                 {
                     // where they were (the boot's window hid the logo's among the startup's: the twenty-sixth run)
                     if (window.Unsaid++ < 24) window.UnsaidAt.Append(window.Unsaid > 1 ? ", " : ": frames ").Append(lastFrame).Append(' ').Append(ms.ToString("0"));
@@ -301,6 +304,7 @@ namespace Clover360.Player
                 lastPhase[phases] = list; lastPhase[phases + 1] = submit;
                 lastGc0 = g0 - gcAt0; lastGc1 = g1 - gcAt1; lastGc2 = g2 - gcAt2; lastPauseMs = pause - pauseAt; lastAlloc = alloc - allocAt;
                 lastDecode = decode - decodeAt; lastLoaded = loads != loadsAt;
+                if (g2 != gcAt2) FullGcLine(n);
                 gcAt0 = g0; gcAt1 = g1; gcAt2 = g2; pauseAt = pause; allocAt = alloc; decodeAt = decode; loadsAt = loads;
                 // A frame that changed the scene counts to the scene it ended (the loading screen's: the
                 // activation, its GC); the new scene's tally starts after it.
@@ -317,6 +321,33 @@ namespace Clover360.Player
                 }
                 if (windowScenes.Length == 0) windowScenes = name ?? "?";
                 if (n % 300 == 0) Window(n);
+            }
+
+            /// <summary>
+            /// GCFULL: a full collection's sizes (each generation and the large object heap before and after it, what it
+            /// promoted, compacted or not), to tell what sets them off: they were 12 of the 12.4 s the console's
+            /// collections paused in a 23-minute run, 1.2 s each (rp15).
+            /// </summary>
+            static void FullGcLine(int n)
+            {
+                try
+                {
+                    var g = GC.GetGCMemoryInfo(GCKind.FullBlocking);
+                    var sb = new StringBuilder();
+                    sb.Append("GCFULL frame ").Append(n).Append(": #").Append(g.Index).Append(" gen").Append(g.Generation)
+                      .Append(g.Compacted ? " compacted" : " swept").Append(", paused ").Append(g.PauseDurations[0].TotalMilliseconds.ToString("0"))
+                      .Append(" ms; heap ").Append(g.HeapSizeBytes >> 20).Append(" MB, promoted ").Append(g.PromotedBytes >> 20).Append(" MB, fragmented ")
+                      .Append(g.FragmentedBytes >> 20).Append(" MB, committed ").Append(g.TotalCommittedBytes >> 20).Append(" MB; MB before/after:");
+                    var gi = g.GenerationInfo;
+                    string[] names = { "gen0", "gen1", "gen2", "large", "pinned" };
+                    for (int i = 0; i < gi.Length && i < names.Length; i++)
+                        sb.Append(' ').Append(names[i]).Append(' ').Append((gi[i].SizeBeforeBytes / 1048576.0).ToString("0.0")).Append('/')
+                          .Append((gi[i].SizeAfterBytes / 1048576.0).ToString("0.0"));
+                    var e = GC.GetGCMemoryInfo(GCKind.Ephemeral);
+                    sb.Append("; the last ephemeral one #").Append(e.Index).Append(" gen").Append(e.Generation);
+                    Console.WriteLine(sb.ToString());
+                }
+                catch (Exception ex) { Console.WriteLine("GCFULL frame " + n + ": " + ex.GetType().Name); }
             }
 
             void Add(Tally t, double game)

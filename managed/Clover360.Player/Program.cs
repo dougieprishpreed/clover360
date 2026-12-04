@@ -526,6 +526,86 @@ namespace Clover360.Player
         {
             if (debugDieAt > 0 && f == debugDieAt && GameplayMaster.instance != null)
                 Console.WriteLine($"DIE frame {f}: {GameplayMaster.instance.DieTry(GameplayMaster.DeathStep.startFalling, false)}");
+            // U360_DEBUG_NEAR=x,y,z,r@frame: the live renderers whose world bounds come within r of that point then (name, path,
+            // bounds, materials and their shaders, main textures, queues): what lies on the desk polaroid (rp15)
+            var near = Environment.GetEnvironmentVariable("U360_DEBUG_NEAR");
+            if (near != null && near.Split('@') is var np && np.Length == 2 && int.TryParse(np[1], out int nearAt) && f == nearAt)
+            {
+                var c = np[0].Split(',');
+                var inv = System.Globalization.CultureInfo.InvariantCulture;
+                var pt = new UnityEngine.Vector3(float.Parse(c[0], inv), float.Parse(c[1], inv), float.Parse(c[2], inv));
+                float rad = float.Parse(c[3], inv);
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset || !g.ActiveInHierarchy || !(g.Managed is UnityEngine.GameObject go)) continue;
+                    foreach (var rr in go.GetComponents<UnityEngine.Renderer>())
+                    {
+                        var b = rr.bounds;
+                        if (b.SqrDistance(pt) > rad * rad) continue;
+                        string path = g.Name;
+                        for (var t = g.Transform.Parent; t != null; t = t.Parent) path = t.GameObject.Name + "/" + path;
+                        var mats = string.Join("; ", System.Linq.Enumerable.Select(rr.sharedMaterials, m => m == null ? "null" : $"{m.name} [{m.shader?.name}] q{m.renderQueue} tex {(m.HasProperty("_MainTex") ? m.mainTexture?.name : "-")}"));
+                        Console.WriteLine($"NEAR {rr.GetType().Name} {path} enabled={rr.enabled} layer={go.layer} bounds {b.min.x:0.000},{b.min.y:0.0000},{b.min.z:0.000} .. {b.max.x:0.000},{b.max.y:0.0000},{b.max.z:0.000}: {mats}");
+                        var nmf = go.GetComponent<UnityEngine.MeshFilter>();
+                        var nmd = nmf != null && nmf.sharedMesh != null ? Unity360.Engine.MeshData.Of(nmf.sharedMesh) : null;
+                        if (nmd != null && nmd.Uv[0] != null && nmd.Uv[0].Length > 0)
+                        {
+                            float u0 = float.MaxValue, u1 = float.MinValue, v0 = float.MaxValue, v1 = float.MinValue;
+                            foreach (var uv in nmd.Uv[0]) { u0 = Math.Min(u0, uv.x); u1 = Math.Max(u1, uv.x); v0 = Math.Min(v0, uv.y); v1 = Math.Max(v1, uv.y); }
+                            var m0 = rr.sharedMaterial;
+                            Console.WriteLine($"NEAR   mesh {nmf.sharedMesh.name}: {nmd.Vertices.Length} vertices, uv {u0:0.###}..{u1:0.###} x {v0:0.###}..{v1:0.###}; tiling {m0?.mainTextureScale} offset {m0?.mainTextureOffset}; texture wrap {m0?.mainTexture?.wrapMode} filter {m0?.mainTexture?.filterMode}");
+                        }
+                    }
+                }
+            }
+            // U360_DEBUG_FIELDS=TypeName@frame: every live script of that class, its fields' values then
+            var dfields = Environment.GetEnvironmentVariable("U360_DEBUG_FIELDS");
+            if (dfields != null && dfields.Split('@') is var dfp && dfp.Length == 2 && int.TryParse(dfp[1], out int dfAt) && f == dfAt)
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset || !(g.Managed is UnityEngine.GameObject go)) continue;
+                    foreach (var mb in go.GetComponents<UnityEngine.MonoBehaviour>())
+                    {
+                        if (mb == null || mb.GetType().Name != dfp[0]) continue;
+                        var sbf = new System.Text.StringBuilder($"FIELDS {g.Name} {dfp[0]} enabled={mb.enabled}:");
+                        foreach (var fi in mb.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                            if (fi.FieldType.IsPrimitive || fi.FieldType.IsEnum) sbf.Append(' ').Append(fi.Name).Append('=').Append(fi.GetValue(mb));
+                        Console.WriteLine(sbf.ToString());
+                    }
+                }
+            // U360_DEBUG_FACING=frame: every live mesh renderer drawn with a built-in shader (not PSXEffects, sprites, UI,
+            // text): its first triangle's world normal (cross of its edges as wound), to tell faces Unity's Cull Back hides
+            if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_FACING"), out int facingAt) && f == facingAt)
+            {
+                foreach (var g in Typed.GameObjects)
+                {
+                    if (g.IsAsset || !g.ActiveInHierarchy || !(g.Managed is UnityEngine.GameObject go)) continue;
+                    var mr = go.GetComponent<UnityEngine.MeshRenderer>();
+                    var mf = go.GetComponent<UnityEngine.MeshFilter>();
+                    if (mr == null || mf == null || mf.sharedMesh == null) continue;
+                    var sh = mr.sharedMaterial != null && mr.sharedMaterial.shader != null ? mr.sharedMaterial.shader.name : "";
+                    if (sh.StartsWith("PSXEffects") || sh.StartsWith("Sprites") || sh.StartsWith("UI/") || sh.StartsWith("TextMeshPro")) continue;
+                    var md = Unity360.Engine.MeshData.Of(mf.sharedMesh);
+                    if (md == null || md.SubMeshes.Count == 0 || md.SubMeshes[0].Length < 3) continue;
+                    var tri = md.SubMeshes[0];
+                    var w = go.transform.localToWorldMatrix;
+                    var p0 = w.MultiplyPoint3x4(md.Vertices[tri[0]]); var p1 = w.MultiplyPoint3x4(md.Vertices[tri[1]]); var p2 = w.MultiplyPoint3x4(md.Vertices[tri[2]]);
+                    var n = UnityEngine.Vector3.Cross(p1 - p0, p2 - p0).normalized;
+                    string path = g.Name;
+                    for (var t = g.Transform.Parent; t != null; t = t.Parent) path = t.GameObject.Name + "/" + path;
+                    Console.WriteLine($"FACING {path} [{sh}] {mr.sharedMaterial?.name} enabled={mr.enabled} first triangle's normal {n.x:0.00},{n.y:0.00},{n.z:0.00} at {p0.x:0.00},{p0.y:0.000},{p0.z:0.00}");
+                }
+            }
+            // U360_DEBUG_TRIGGER=frame:Id[,Id...]: those charms' trigger animations then (PowerupTriggerAnimController, as a
+            // charm that triggers in slot play: it slides in from the right): rp15's check of the off-screen animator skip
+            var trig = Environment.GetEnvironmentVariable("U360_DEBUG_TRIGGER");
+            if (trig != null && trig.Split(':') is var tp && tp.Length == 2 && int.TryParse(tp[0], out int trAt) && f == trAt && PowerupTriggerAnimController.instance != null)
+                foreach (var nm in tp[1].Split(','))
+                    if (Enum.TryParse<PowerupScript.Identifier>(nm, out var tid) && PowerupScript.GetPowerup_Quick(tid) is PowerupScript pw)
+                    {
+                        PowerupTriggerAnimController.AddAnimation(pw, RunModifierScript.Identifier.defaultModifier, PowerupTriggerAnimController.AnimationCapsule.AnimationKind.normalTrigger);
+                        Console.WriteLine($"TRIGGER frame {f}: {tid}");
+                    }
             if (debugEquip == null || !(debugEquip.Split(':') is var eqp) || eqp.Length < 2 || !int.TryParse(eqp[0], out int eqAt) || f != eqAt) return;
             var ids = new List<PowerupScript.Identifier>();
             if (eqp[1] == "all")

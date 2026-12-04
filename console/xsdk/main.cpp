@@ -4586,11 +4586,15 @@ extern "C" int u360_plat_file_write(const char* path, const void* data, size_t n
     return 1;
 }
 
-// Whether a path is under the port's save folder (game:/save/...).
+// Whether a path is under the port's save folder (game:/save/...) or CloverPit's (game:/SaveData/..., its
+// File.WriteAllText handed here by Platform.WriteAllText).
 static bool save_path(const char* path) {
-    for (const char* p = path; *p; ++p)
+    for (const char* p = path; *p; ++p) {
         if ((p[0] == '/' || p[0] == '\\') && p[1] == 's' && p[2] == 'a' && p[3] == 'v' && p[4] == 'e' && (p[5] == '/' || p[5] == '\\' || p[5] == 0))
             return true;
+        if ((p[0] == '/' || p[0] == '\\') && strncmp(p + 1, "SaveData", 8) == 0 && (p[9] == '/' || p[9] == '\\' || p[9] == 0))
+            return true;
+    }
     return false;
 }
 

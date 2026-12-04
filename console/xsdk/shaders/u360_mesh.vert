@@ -32,6 +32,8 @@ layout(set = 2, binding = 0) uniform Env {
     vec4 lightPos[8];        // xyz, w 1 for a directional light (xyz towards it), else a point light at xyz
     vec4 lightColor[8];      // rgb (colour x intensity), w range
     mat4 vp;                 // the view-projection (the world snap)
+    vec4 eye;                // the eye, w the angle a pixel spans (0: orthographic): PS1Shader's depth offset
+    vec4 eyeClip;            // the eye's clip position (vp's)
 } E;
 
 layout(location = 0) out vec4 v_color;
@@ -84,6 +86,14 @@ void main() {
     vec3 ap = wp + vec3(E.snap.z, E.snap.w, E.fogColor.w);   // PS1Shader snaps relative to the camera (camSnapping)
     vec3 step3 = floor(ap * E.snap.x + 0.5) * E.snap.y - ap;
     clip = clip + (E.vp * vec4(step3, 0.0)) * on;
+
+    // PS1Shader's Offset [_Offset], 1 (D.sdf2.y the factor): Unity's slope bias as a pull toward the eye along the vertex's
+    // own ray, factor x pixel angle x tan(the normal's angle to the ray) of its distance (the console has no depth bias)
+    vec3 ray = wp - E.eye.xyz;
+    float cb = abs(dot(n, ray)) * inversesqrt(max(dot(ray, ray), 1e-12));
+    float tb = sqrt(max(1.0 - cb * cb, 0.0)) / max(cb, 0.05);
+    float pull = clamp(D.sdf2.y * E.eye.w * tb, 0.0, 0.25);
+    clip = clip + (E.eyeClip - clip) * pull;
 
     float flip = T.viewport.y < 0.0 ? -1.0 : 1.0;
     gl_Position = vec4(clip.x, clip.y * flip, (clip.z + clip.w) * 0.5, clip.w);

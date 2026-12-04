@@ -16,12 +16,30 @@ namespace Unity360.Engine
     /// </summary>
     public static class Json
     {
+        /// <summary>The last ToJson's time and length (the console's SAVE line).</summary>
+        public static double LastMs;
+        public static int LastChars;
+        static readonly bool checkWriter = Environment.GetEnvironmentVariable("U360_DEBUG_JSONCHECK") == "1";
+
         public static string ToJson(object obj, bool pretty)
         {
             if (obj == null) return "";
-            var sb = new StringBuilder();
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            var sb = new StringBuilder(32 * 1024);
             WriteObject(sb, obj, obj.GetType(), pretty, 0);
-            return sb.ToString();
+            string s = sb.ToString();
+            LastMs = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds; LastChars = s.Length;
+            if (checkWriter)
+            {
+                var old = new StringBuilder();
+                Slow.WriteObject(old, obj, obj.GetType(), pretty, 0);
+                string o = old.ToString();
+                int at = 0;
+                while (at < s.Length && at < o.Length && s[at] == o[at]) at++;
+                Log.Line(o == s ? $"JSONCHECK {obj.GetType().Name}: {s.Length} chars, the same as the old writer's"
+                    : $"JSONCHECK {obj.GetType().Name}: DIFFERS at {at} of {s.Length}/{o.Length}: new '{s.Substring(Math.Max(0, at - 40), Math.Min(80, s.Length - Math.Max(0, at - 40)))}' old '{o.Substring(Math.Max(0, at - 40), Math.Min(80, o.Length - Math.Max(0, at - 40)))}'");
+            }
+            return s;
         }
 
         static void Indent(StringBuilder sb, bool pretty, int level)
@@ -30,70 +48,171 @@ namespace Unity360.Engine
             sb.Append('\n').Append(' ', level * 4);
         }
 
-        static void WriteObject(StringBuilder sb, object obj, Type t, bool pretty, int level)
+        // What a type writes as, worked out once a type: NativeAOT's reflection answers (IsEnum, GetGenericArguments,
+        // a field's Name decoded from its metadata into a new string at each ask) were garbage enough at every save to
+        // set off a collection in it (rp15).
+        enum Kind : byte { Enum, Bool, Single, Double, String, Char, Signed, Unsigned, UObj, Seq, Obj }
+        sealed class TInfo
+        {
+            public Kind Kind;
+            public Type Type, Elem;
+            public TInfo ElemInfo;
+            public FieldInfo[] Fields;
+            public string[] Keys;        // each field's name, quoted and escaped
+            public bool[] DeepOk;        // Serialization.DepthAllows below depth 7
+            public TInfo[] FieldInfos;
+        }
+        static readonly Dictionary<Type, TInfo> infos = new Dictionary<Type, TInfo>();
+
+        static TInfo Info(Type t)
+        {
+            if (infos.TryGetValue(t, out var ti)) return ti;
+            ti = new TInfo { Type = t };
+            infos[t] = ti;   // before the element and field types: a type that holds itself
+            if (t.IsEnum) ti.Kind = Kind.Enum;
+            else
+                switch (Type.GetTypeCode(t))
+                {
+                    case TypeCode.Boolean: ti.Kind = Kind.Bool; break;
+                    case TypeCode.Single: ti.Kind = Kind.Single; break;
+                    case TypeCode.Double: ti.Kind = Kind.Double; break;
+                    case TypeCode.String: ti.Kind = Kind.String; break;
+                    case TypeCode.Char: ti.Kind = Kind.Char; break;
+                    case TypeCode.SByte: case TypeCode.Int16: case TypeCode.Int32: case TypeCode.Int64: ti.Kind = Kind.Signed; break;
+                    case TypeCode.Byte: case TypeCode.UInt16: case TypeCode.UInt32: case TypeCode.UInt64: ti.Kind = Kind.Unsigned; break;
+                    default:
+                        if (typeof(UObject).IsAssignableFrom(t)) ti.Kind = Kind.UObj;
+                        else if (t.IsArray || (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>)))
+                        {
+                            ti.Kind = Kind.Seq;
+                            ti.Elem = t.IsArray ? t.GetElementType() : t.GetGenericArguments()[0];
+                            ti.ElemInfo = Info(ti.Elem);
+                        }
+                        else ti.Kind = Kind.Obj;
+                        break;
+                }
+            if (ti.Kind == Kind.Obj)
+            {
+                var fs = Serialization.Fields(t);
+                ti.Fields = fs;
+                ti.Keys = new string[fs.Length];
+                ti.DeepOk = new bool[fs.Length];
+                ti.FieldInfos = new TInfo[fs.Length];
+                for (int i = 0; i < fs.Length; i++)
+                {
+                    var k = new StringBuilder();
+                    WriteString(k, fs[i].Name);
+                    ti.Keys[i] = k.ToString();
+                    ti.DeepOk[i] = Serialization.DepthAllows(fs[i].FieldType, 8);
+                }
+                for (int i = 0; i < fs.Length; i++) ti.FieldInfos[i] = Info(fs[i].FieldType);
+            }
+            return ti;
+        }
+
+        static void WriteObject(StringBuilder sb, object obj, Type t, bool pretty, int level) => WriteObject(sb, obj, Info(t), pretty, level);
+
+        static void WriteObject(StringBuilder sb, object obj, TInfo ti, bool pretty, int level)
         {
             sb.Append('{');
             bool first = true;
-            foreach (var f in Serialization.Fields(t))
+            var fs = ti.Fields;
+            for (int i = 0; i < fs.Length; i++)
             {
-                if (!Serialization.DepthAllows(f.FieldType, level)) continue;
+                if (level > 7 && !ti.DeepOk[i]) continue;
                 if (!first) sb.Append(',');
                 first = false;
                 Indent(sb, pretty, level + 1);
-                WriteString(sb, f.Name);
+                sb.Append(ti.Keys[i]);
                 sb.Append(pretty ? ": " : ":");
-                WriteValue(sb, f.GetValue(obj), f.FieldType, pretty, level + 1);
+                WriteValue(sb, fs[i].GetValue(obj), ti.FieldInfos[i], pretty, level + 1);
             }
             if (!first) Indent(sb, pretty, level);
             sb.Append('}');
         }
 
-        static void WriteValue(StringBuilder sb, object v, Type t, bool pretty, int level)
+        static void AppendSigned(StringBuilder sb, long x)
         {
-            if (t.IsEnum) { sb.Append(System.Convert.ToInt64(v, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)); return; }
-            switch (Type.GetTypeCode(t))
-            {
-                case TypeCode.Boolean: sb.Append((bool)v ? "true" : "false"); return;
-                case TypeCode.Single: sb.Append(Num((double)(float)v)); return;
-                case TypeCode.Double: sb.Append(Num((double)v)); return;
-                case TypeCode.String: WriteString(sb, (string)v ?? ""); return;
-                case TypeCode.Char: sb.Append((int)(char)v); return;
-                case TypeCode.Byte: case TypeCode.SByte: case TypeCode.Int16: case TypeCode.UInt16:
-                case TypeCode.Int32: case TypeCode.UInt32: case TypeCode.Int64: case TypeCode.UInt64:
-                    sb.Append(System.Convert.ToString(v, CultureInfo.InvariantCulture)); return;
-            }
-            if (typeof(UObject).IsAssignableFrom(t))
-            {
-                var o = v as UObject;
-                sb.Append("{\"instanceID\":").Append(o != null ? o.GetInstanceID() : 0).Append('}');
-                return;
-            }
-            if (t.IsArray || (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>)))
-            {
-                var et = t.IsArray ? t.GetElementType() : t.GetGenericArguments()[0];
-                sb.Append('[');
-                bool first = true;
-                if (v is IEnumerable e)
-                    foreach (var x in e)
-                    {
-                        if (!first) sb.Append(',');
-                        first = false;
-                        Indent(sb, pretty, level + 1);
-                        WriteValue(sb, x, et, pretty, level + 1);
-                    }
-                if (!first) Indent(sb, pretty, level);
-                sb.Append(']');
-                return;
-            }
-            if (v == null) v = FieldDecoder.New(t);   // Unity never writes null for serializable classes
-            WriteObject(sb, v, t, pretty, level);
+            Span<char> b = stackalloc char[24];
+            x.TryFormat(b, out int n, default, CultureInfo.InvariantCulture);
+            sb.Append(b.Slice(0, n));
         }
 
-        static string Num(double d)
+        static void AppendUnsigned(StringBuilder sb, ulong x)
         {
-            if (double.IsNaN(d) || double.IsInfinity(d)) return "0";
-            if (d == Math.Floor(d) && Math.Abs(d) < 1e15) return ((long)d).ToString(CultureInfo.InvariantCulture);
-            return d.ToString("R", CultureInfo.InvariantCulture);
+            Span<char> b = stackalloc char[24];
+            x.TryFormat(b, out int n, default, CultureInfo.InvariantCulture);
+            sb.Append(b.Slice(0, n));
+        }
+
+        // Num's text, written in place
+        static void AppendNum(StringBuilder sb, double d)
+        {
+            if (double.IsNaN(d) || double.IsInfinity(d)) { sb.Append('0'); return; }
+            if (d == Math.Floor(d) && Math.Abs(d) < 1e15) { AppendSigned(sb, (long)d); return; }
+            Span<char> b = stackalloc char[40];
+            if (d.TryFormat(b, out int n, "R", CultureInfo.InvariantCulture)) sb.Append(b.Slice(0, n));
+            else sb.Append(d.ToString("R", CultureInfo.InvariantCulture));
+        }
+
+        static void WriteValue(StringBuilder sb, object v, TInfo ti, bool pretty, int level)
+        {
+            switch (ti.Kind)
+            {
+                case Kind.Enum: AppendSigned(sb, System.Convert.ToInt64(v, CultureInfo.InvariantCulture)); return;
+                case Kind.Bool: sb.Append((bool)v ? "true" : "false"); return;
+                case Kind.Single: AppendNum(sb, (double)(float)v); return;
+                case Kind.Double: AppendNum(sb, (double)v); return;
+                case Kind.String: WriteString(sb, (string)v ?? ""); return;
+                case Kind.Char: AppendSigned(sb, (char)v); return;
+                case Kind.Signed: AppendSigned(sb, System.Convert.ToInt64(v, CultureInfo.InvariantCulture)); return;
+                case Kind.Unsigned: AppendUnsigned(sb, System.Convert.ToUInt64(v, CultureInfo.InvariantCulture)); return;
+                case Kind.UObj:
+                    {
+                        var o = v as UObject;
+                        sb.Append("{\"instanceID\":");
+                        AppendSigned(sb, o != null ? o.GetInstanceID() : 0);
+                        sb.Append('}');
+                        return;
+                    }
+                case Kind.Seq: WriteSeq(sb, v, ti, pretty, level); return;
+            }
+            if (v == null) v = FieldDecoder.New(ti.Type);   // Unity never writes null for serializable classes
+            WriteObject(sb, v, ti, pretty, level);
+        }
+
+        static void WriteSeq(StringBuilder sb, object v, TInfo ti, bool pretty, int level)
+        {
+            sb.Append('[');
+            bool first = true;
+            var ei = ti.ElemInfo;
+            void Next()
+            {
+                if (!first) sb.Append(',');
+                first = false;
+                Indent(sb, pretty, level + 1);
+            }
+            // the common element types without a box an element (by the declared element type: an enum or uint array
+            // passes as int[] too)
+            var et = ei.Type;
+            switch (v)
+            {
+                case int[] a when et == typeof(int): foreach (int x in a) { Next(); AppendSigned(sb, x); } break;
+                case long[] a when et == typeof(long): foreach (long x in a) { Next(); AppendSigned(sb, x); } break;
+                case float[] a when et == typeof(float): foreach (float x in a) { Next(); AppendNum(sb, x); } break;
+                case double[] a when et == typeof(double): foreach (double x in a) { Next(); AppendNum(sb, x); } break;
+                case bool[] a when et == typeof(bool): foreach (bool x in a) { Next(); sb.Append(x ? "true" : "false"); } break;
+                case string[] a when et == typeof(string): foreach (string x in a) { Next(); WriteString(sb, x ?? ""); } break;
+                case List<int> l when et == typeof(int): for (int i = 0; i < l.Count; i++) { Next(); AppendSigned(sb, l[i]); } break;
+                case List<long> l when et == typeof(long): for (int i = 0; i < l.Count; i++) { Next(); AppendSigned(sb, l[i]); } break;
+                case List<float> l when et == typeof(float): for (int i = 0; i < l.Count; i++) { Next(); AppendNum(sb, l[i]); } break;
+                case List<bool> l when et == typeof(bool): for (int i = 0; i < l.Count; i++) { Next(); sb.Append(l[i] ? "true" : "false"); } break;
+                case List<string> l when et == typeof(string): for (int i = 0; i < l.Count; i++) { Next(); WriteString(sb, l[i] ?? ""); } break;
+                case IList l: for (int i = 0; i < l.Count; i++) { Next(); WriteValue(sb, l[i], ei, pretty, level + 1); } break;
+                case IEnumerable e: foreach (var x in e) { Next(); WriteValue(sb, x, ei, pretty, level + 1); } break;
+            }
+            if (!first) Indent(sb, pretty, level);
+            sb.Append(']');
         }
 
         static void WriteString(StringBuilder sb, string s)
@@ -116,6 +235,76 @@ namespace Unity360.Engine
                 }
             }
             sb.Append('"');
+        }
+
+        /// <summary>The writer before rp15, kept for U360_DEBUG_JSONCHECK=1 (the new one's output compared with it).</summary>
+        static class Slow
+        {
+            public static void WriteObject(StringBuilder sb, object obj, Type t, bool pretty, int level)
+            {
+                sb.Append('{');
+                bool first = true;
+                foreach (var f in Serialization.Fields(t))
+                {
+                    if (!Serialization.DepthAllows(f.FieldType, level)) continue;
+                    if (!first) sb.Append(',');
+                    first = false;
+                    Indent(sb, pretty, level + 1);
+                    WriteString(sb, f.Name);
+                    sb.Append(pretty ? ": " : ":");
+                    WriteValue(sb, f.GetValue(obj), f.FieldType, pretty, level + 1);
+                }
+                if (!first) Indent(sb, pretty, level);
+                sb.Append('}');
+            }
+
+            static void WriteValue(StringBuilder sb, object v, Type t, bool pretty, int level)
+            {
+                if (t.IsEnum) { sb.Append(System.Convert.ToInt64(v, CultureInfo.InvariantCulture).ToString(CultureInfo.InvariantCulture)); return; }
+                switch (Type.GetTypeCode(t))
+                {
+                    case TypeCode.Boolean: sb.Append((bool)v ? "true" : "false"); return;
+                    case TypeCode.Single: sb.Append(Num((double)(float)v)); return;
+                    case TypeCode.Double: sb.Append(Num((double)v)); return;
+                    case TypeCode.String: WriteString(sb, (string)v ?? ""); return;
+                    case TypeCode.Char: sb.Append((int)(char)v); return;
+                    case TypeCode.Byte: case TypeCode.SByte: case TypeCode.Int16: case TypeCode.UInt16:
+                    case TypeCode.Int32: case TypeCode.UInt32: case TypeCode.Int64: case TypeCode.UInt64:
+                        sb.Append(System.Convert.ToString(v, CultureInfo.InvariantCulture)); return;
+                }
+                if (typeof(UObject).IsAssignableFrom(t))
+                {
+                    var o = v as UObject;
+                    sb.Append("{\"instanceID\":").Append(o != null ? o.GetInstanceID() : 0).Append('}');
+                    return;
+                }
+                if (t.IsArray || (t.IsGenericType && t.GetGenericTypeDefinition() == typeof(List<>)))
+                {
+                    var et = t.IsArray ? t.GetElementType() : t.GetGenericArguments()[0];
+                    sb.Append('[');
+                    bool first = true;
+                    if (v is IEnumerable e)
+                        foreach (var x in e)
+                        {
+                            if (!first) sb.Append(',');
+                            first = false;
+                            Indent(sb, pretty, level + 1);
+                            WriteValue(sb, x, et, pretty, level + 1);
+                        }
+                    if (!first) Indent(sb, pretty, level);
+                    sb.Append(']');
+                    return;
+                }
+                if (v == null) v = FieldDecoder.New(t);
+                WriteObject(sb, v, t, pretty, level);
+            }
+
+            static string Num(double d)
+            {
+                if (double.IsNaN(d) || double.IsInfinity(d)) return "0";
+                if (d == Math.Floor(d) && Math.Abs(d) < 1e15) return ((long)d).ToString(CultureInfo.InvariantCulture);
+                return d.ToString("R", CultureInfo.InvariantCulture);
+            }
         }
 
         // ------------------------------------------------------------ reading

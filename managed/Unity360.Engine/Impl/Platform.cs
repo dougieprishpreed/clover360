@@ -349,6 +349,54 @@ namespace Unity360.Engine
         /// </summary>
         public static StreamWriter FileWriter(string path) => new StreamWriter(new WholeFileStream(path));
 
+        static byte[] writeAllBuf;
+        /// <summary>Saves timed (SAVE line): the last game save's JSON, cipher and hand-over, for the console's log.</summary>
+        public static double LastWriteMs;
+        /// <summary>
+        /// The game's File.Copy(from, to) (CloverPit's save backup at every launch, PlatformMaster): read here, the copy
+        /// handed whole to the host to write (WriteFileLater) as File.WriteAllText's are. As File.Copy, an existing
+        /// destination is an IOException (the game moves the older backups away first).
+        /// </summary>
+        public static void CopyFile(string sourceFileName, string destFileName)
+        {
+            if (WriteFileLater == null || savePlain || sourceFileName == null || destFileName == null) { File.Copy(sourceFileName, destFileName); return; }
+            if (File.Exists(destFileName)) throw new IOException("The file '" + destFileName + "' already exists.");
+            byte[] bytes = File.ReadAllBytes(sourceFileName);
+            if (!WriteFileLater(Path.GetFullPath(destFileName), bytes, bytes.Length)) File.WriteAllBytes(destFileName, bytes);
+        }
+
+        /// <summary>
+        /// The game's File.WriteAllText(path, text) (CloverPit's saves, Data.SaveGame through PlatformDataMaster): the
+        /// text as UTF-8 without a byte order mark, as File.WriteAllText writes it, handed whole to the host
+        /// (WriteFileLater: on the console another thread writes it; opening it again waits for that). The console's
+        /// USB writes of each 150 KB save were part of a ~500 ms stall at every save: starting the slot, the phone, the
+        /// deadline's coin, the round's end (rp15).
+        /// </summary>
+        public static void WriteAllText(string path, string contents)
+        {
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
+            {
+                if (WriteFileLater != null && !savePlain && path != null)
+                {
+                    contents ??= "";
+                    var enc = new System.Text.UTF8Encoding(false);
+                    int max = enc.GetMaxByteCount(contents.Length);
+                    if (writeAllBuf == null || writeAllBuf.Length < max) writeAllBuf = new byte[Math.Max(max, 64 * 1024)];
+                    int n = enc.GetBytes(contents, 0, contents.Length, writeAllBuf, 0);
+                    if (WriteFileLater(Path.GetFullPath(path), writeAllBuf, n)) return;
+                }
+                File.WriteAllText(path, contents);
+            }
+            finally
+            {
+                LastWriteMs = System.Diagnostics.Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
+                // the JSON's time when this text is it (the save's cipher keeps the length)
+                string json = Json.LastChars == (contents?.Length ?? -1) ? $"its JSON written in {Json.LastMs:0.0} ms, " : "";
+                Log.Line($"SAVE {Path.GetFileName(path)}: {contents?.Length ?? 0} characters; {json}handed over in {LastWriteMs:0.0} ms (frame {Clock.FrameCount})");
+            }
+        }
+
         sealed class WholeFileStream : MemoryStream
         {
             readonly string path;

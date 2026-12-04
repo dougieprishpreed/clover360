@@ -521,6 +521,10 @@ internal static class Program
         ["System.Void System.Xml.Serialization.XmlSerializer::.ctor(System.Type)"] = "XmlSerializerFor",
         ["System.Void System.Xml.Serialization.XmlSerializer::Serialize(System.IO.TextWriter,System.Object)"] = "XmlSerialize",
         ["System.Void System.IO.StreamWriter::.ctor(System.String)"] = "FileWriter",
+        // CloverPit's saves (PlatformDataMaster._Save_Desktop): the whole file handed to the host, written off the frame
+        ["System.Void System.IO.File::WriteAllText(System.String,System.String)"] = "WriteAllText",
+        // and its save backup at every launch (PlatformMaster): the copy written off the frame as well
+        ["System.Void System.IO.File::Copy(System.String,System.String)"] = "CopyFile",
         // NativeAOT keeps no metadata tokens (InvalidOperationException): PPv2 orders its parameters by them.
         ["System.Int32 System.Reflection.MemberInfo::get_MetadataToken()"] = "MetadataToken",
     };

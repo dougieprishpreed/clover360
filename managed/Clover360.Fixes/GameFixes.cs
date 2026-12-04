@@ -322,9 +322,18 @@ namespace Clover360.Fixes
                 int at = UnityEngine.Mathf.FloorToInt(UnityEngine.Mathf.Repeat(j + shift, n));
                 mixed[j] = (char)(key[at] ^ key[j]);
             }
-            var outc = new char[data.Length];
-            for (int k = 0; k < outc.Length; k++) outc[k] = (char)(data[k] ^ mixed[k % n]);
-            return new string(outc);
+            // straight into the new string: a 150 KB save's text and a copy of it were two large objects a save (the
+            // large object heap's growth sets off full collections, 1.2 s each on the console: rp15)
+            return string.Create(data.Length, (data, mixed), static (span, st) =>
+            {
+                var (d, m) = st;
+                int len = m.Length, j = 0;
+                for (int k = 0; k < span.Length; k++)
+                {
+                    span[k] = (char)(d[k] ^ m[j]);
+                    if (++j == len) j = 0;
+                }
+            });
         }
 
         // ---- the slot machine's auto spin: one lever pull a spin ----

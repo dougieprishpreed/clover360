@@ -63,6 +63,27 @@ namespace Clover360.Player
         /// global value as cells (32) for every material: twice to eight times coarser (rp09: decals and shadows
         /// flickering against what they lie on, charms wobbling in the trigger animation). 0: off.
         /// </summary>
+        /// <summary>
+        /// PS1Shader's depth offset: its pass has Offset [_Offset], 1, _Offset PSXEffects' polygonInaccuracy (2 in the room),
+        /// its slope term pulling each PS1 surface toward the eye by about two pixels' depth (u360_mesh.vert, the console has
+        /// no depth bias). The desk polaroid lies 0.003 under the shelf's soft shadow (a Standard quad, no offset): pulled,
+        /// it shows over the shadow as in the original (the Steam shot: the polaroid lit, the newspaper beside it shaded);
+        /// without it, the shadow darkened it at most camera angles (rp15). U360_PS1_OFFSET: the factor (0 off).
+        /// </summary>
+        static readonly int offsetId = ShaderProps.Id("_Offset");
+        static readonly float offsetOverride = float.TryParse(Environment.GetEnvironmentVariable("U360_PS1_OFFSET"), System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out float oo) ? oo : -1f;
+        static readonly Dictionary<Shader, bool> ps1Offset = new Dictionary<Shader, bool>();
+        static float PolyOffset(MaterialState ms)
+        {
+            var sh = ms?.Shader;
+            if (sh == null) return 0f;
+            if (!ps1Offset.TryGetValue(sh, out bool has)) ps1Offset[sh] = has = (Objects.Of(sh)?.Name ?? "") == "PSXEffects/PS1Shader";
+            if (!has) return 0f;
+            if (offsetOverride >= 0f) return offsetOverride;
+            return ShaderProps.Globals.Floats.TryGetValue(offsetId, out var g) && g > 0f ? g : 0f;
+        }
+
         static float SnapCells(MaterialState ms)
         {
             if (Snap >= 0f) return Snap;
@@ -281,6 +302,11 @@ namespace Clover360.Player
             float cp = ShaderProps.Globals.Floats.TryGetValue(camPosFlagId, out var cpv) ? cpv : 0f;
             var anchor = cp != 0f ? (v.Eye + v.Camera.GameObject.Transform.Rotation * Vector3.forward * 100f) * cp : Vector3.zero;
             e[123] = anchor.x; e[124] = anchor.y; e[125] = anchor.z;
+            // PS1Shader's depth offset (Offset [_Offset], 1): the eye and the angle a pixel of this view spans (perspective
+            // views; 0: none), for the vertices' pull toward the eye (u360_mesh.vert)
+            e[126] = v.Eye.x; e[127] = v.Eye.y; e[128] = v.Eye.z;
+            float ph = v.Pixel.height > 0 ? v.Pixel.height : 720f;
+            e[129] = v.Camera != null && !v.Camera.Ortho && v.Proj.m11 > 1e-6f ? 2f / (v.Proj.m11 * ph) : 0f;
             DrawEnv(e);
         }
 
@@ -332,6 +358,7 @@ namespace Clover360.Player
             f[30] = w.m20; f[31] = w.m21; f[32] = w.m22; f[33] = w.m23;
             f[34] = d.Color.r; f[35] = d.Color.g; f[36] = d.Color.b; f[37] = d.Color.a;
             f[38] = (d.Kind == 0 || d.Kind == 3 || d.Kind == 4) && PsxSnapped(ms) ? SnapCells(ms) : 0f;
+            f[43] = (d.Kind == 0 || d.Kind == 3) && d.Pass == 0 ? PolyOffset(ms) : 0f;
             a[39] = d.Kind == 4 && d.Pass == 0 ? 2 : 0;   // cull: the old hull's front faces
             // a PS1Shader material culling faces (keyword BFC, Cull [_Cul]: Unity's 1 front, 2 back): the alarm siren's dome
             // hid its light behind its own back faces (rp07)
@@ -392,7 +419,7 @@ namespace Clover360.Player
         static void DrawFrame3D(List<RenderList.View> ui)
         {
             float* vh = stackalloc float[13];
-            float* env = stackalloc float[11 + 8 * 12 + 16 + 3];   // the view-projection at 107, the snap anchor at 123 (u360_draw3d.inc)
+            float* env = stackalloc float[11 + 8 * 12 + 16 + 3 + 4];   // the view-projection at 107, the snap anchor at 123, the eye and pixel angle at 126 (u360_draw3d.inc)
             int* a = stackalloc int[ItemSlots > 52 ? ItemSlots : 52];
             int* m = stackalloc int[52];
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();

@@ -657,6 +657,49 @@ User: work on the 3D views (25% of the LHS slot frame) and the charms' idle anim
 - LHS slot frames (13 charms, same windows as rp13's last): 4.6/3.9/4.1/6.8/6.2 -> 3.1/2.8/3.7/5.2/5.3 ms after the
   animator skip and the Gather fast path, 2.9/2.7/3.4/4.3/3.7 with the canvas and ActiveChain caches. CHECK3D exact.
 
+## Fifteenth console run (rp15, 2026-12-03; log, shots and the save in work/rp15)
+
+User: the charms no longer slide in from the right when they trigger in slot play; the desk polaroid black after a slight
+camera move (two shots: shown, then dark); a long black wait at boot; pauses before almost everything (A to start a
+round, the store's restock, a new run, the round's end); frame rate still falls over a run.
+- Charms' slide-in: rp14's off-screen animator skip (transforms only, nothing drawn last frame) held
+  PowerupTriggerAnimController's animator: its "play" clip moves the charm in from off screen, so it was never drawn and
+  never written. NAnimator.Steady: skipped only while every weighted layer sits in one state, no transition or play
+  pending, the clip the one last written, looping, or played once at a sampled time that hasn't moved (held at its
+  end, or at speed 0: the reels' ~160 pooled symbols sit at 0.000 of their one-shot clips; the first rule, "held at
+  its end", wrote all of them every frame on host_native_lhs: 1,850-3,000 writes a frame), or no motion; asked after the states move
+  (UpdateNow), so a trigger set this frame is written this frame. Each skipped animator is written one frame in 16
+  anyway (Stagger), for a loop that would bring it into view. U360_DEBUG_TRIGGER=frame:Id,... plays charms' trigger
+  animations (PC check: 29 frames the same as U360_ANIM_OFFSCREEN=0, the charms in view).
+- Polaroid: two looks of one quad. The shelf's soft shadow (Standard, Fade, 5 x 5, y 3.752, its texture 54-96% black
+  there) lies 0.003 over the polaroid (PS1Shader, y 3.749, snapped within +-1/128): over it at ~69% of view angles.
+  PS1Shader's pass has Offset [_Offset], 1 (_Offset = PSXEffects.polygonInaccuracy = 2; m_State offsetFactor/Units);
+  the Steam shot (polaroid lit, the newspaper beside it shaded) and the user's "always shows" fit a pull toward the
+  eye (~0.010 of height at the desk's angle: shown ~96%), not a push away (never shown). vulkan4xenon has no depth bias:
+  u360_mesh.vert / vertex3d / gpu_vs_ref pull each PS1Shader pass-0 vertex toward the eye along its ray by
+  factor x pixel angle x tan(normal to ray) of its distance (draw word 43 -> block 41; env 126-129 eye and pixel angle
+  -> env block 96-103 with the eye's clip position; U360_ENV3D 104). U360_PS1_OFFSET=factor (0 off). Not confirmed on
+  the console yet. Also: opaque draws now sorted queue, then nearer first, then gathered order (an unstable sort by
+  queue alone before), as Unity's default opaque sort. U360_DEBUG_NEAR=x,y,z,r@frame, U360_DEBUG_FIELDS=Type@frame,
+  U360_DEBUG_FACING=frame list what lies at a point, a script's fields, built-in-shader meshes' facing.
+- Saves (Data.SaveGame at the slot's start, the phone, the deadline's coin, the round's end, death, new game): ~500 ms
+  of update each on the console with ~1.7 MB allocated, under 24 ms on host_native_lhs: the USB write. File.WriteAllText
+  and File.Copy (the launch's backup) redirected to Platform.WriteAllText / CopyFile: UTF-8 without BOM to the host's
+  save thread (FileWriteLater; save_path now matches SaveData so opening one waits for the queue). Json.ToJson keeps a
+  plan per type (field names quoted once: NativeAOT decoded FieldInfo.Name into a new string each ask, enough garbage
+  to set off a collection in the save), numbers written in place, typed arrays unboxed; U360_DEBUG_JSONCHECK=1 compares
+  with the old writer (the same 150,823 characters). The cipher writes straight into one string (one large object a
+  save, not two). SAVE lines give each save's JSON and hand-over times.
+- Collections: the log's full collections were 12 of 12.4 s of GC pause in 23 minutes (1.2 s each; host_native_lhs had
+  one of 593 ms in the save frame). GCFULL lines now give each one's generation sizes before/after, promoted, compacted.
+- Views: free look culled every renderer anew (10.7 ms of a late room frame): each renderer's bounds keep a world
+  sphere (CullSlots.Sx..Sr, by world version and mesh) tested against the view's six planes first (View.SetPlanes,
+  SphereOut with a margin: only what Culled would cull is left out). U360_SPHERE_CULL=0 off. U360_HITCH_MS lowers the
+  HITCH threshold (PC).
+- Boot: first scene 5.0 s (00LoadingScene built 3.4 s with 2 full collections, activated 1.5 s with 2 more), then 1.2 s
+  in frame 4's fixed step (the launch's version, settings, save and backup files: the backup's copy and the version file
+  now written off the frame). New run: 8.0 s (pump 2.8, fixed 4.9, GC 2.8 s). Not reduced further this round.
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.

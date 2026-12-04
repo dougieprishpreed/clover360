@@ -74,7 +74,23 @@ static struct {
     light3d light[8];
     float vp[16];   /* the view's view-projection, the camera's rect folded in (the world snap) */
     float anchor[3];   /* the snap grid's origin: the camera (PSXEffects' camSnapping), else 0 */
+    float eye[3], pix;   /* the eye and the angle a pixel spans (0: an orthographic view), for PS1Shader's depth offset */
 } env3d;
+/* The draw's PS1Shader depth offset factor (Offset [_Offset], 1: PSXEffects' polygonInaccuracy), for vertex3d */
+static float vtx_poly;
+
+/* PS1Shader's depth offset: Unity's slope bias (factor x the depth's steepest change a pixel) as a pull of the vertex toward
+ * the eye along its own ray, by factor x pixel angle x tan(the angle between its normal and the ray) of its distance: the
+ * screen position stays, the depth moves as the bias would (the console has no depth bias). u360_mesh.vert's arithmetic. */
+static float poly_pull(float factor, float pix, float wx, float wy, float wz, float nx, float ny, float nz, const float* eye) {
+    float rx = wx - eye[0], ry = wy - eye[1], rz = wz - eye[2];
+    float r2 = rx * rx + ry * ry + rz * rz;
+    float cb = (float)fabs(nx * rx + ny * ry + nz * rz) / (float)sqrt(r2 > 1e-12f ? r2 : 1e-12f);
+    float s2 = 1.0f - cb * cb;
+    float tb = (float)sqrt(s2 > 0.0f ? s2 : 0.0f) / (cb > 0.05f ? cb : 0.05f);
+    float pull = factor * pix * tb;
+    return pull < 0.0f ? 0.0f : pull > 0.25f ? 0.25f : pull;
+}
 
 const u360_mesh3d* u360_mesh3d_at(unsigned id) {
     return id < meshes3d_cap && meshes3d[id].m.n ? &meshes3d[id].m : NULL;
@@ -277,6 +293,9 @@ static int env_block(float snap) {
     e[12] = snap; e[13] = snap > 0.0f ? 1.0f / snap : 0.0f;
     e[14] = env3d.anchor[0]; e[15] = env3d.anchor[1]; e[11] = env3d.anchor[2];   /* snap.zw, fogColor.w */
     memcpy(e + 80, env3d.vp, 16 * sizeof(float));
+    e[96] = env3d.eye[0]; e[97] = env3d.eye[1]; e[98] = env3d.eye[2]; e[99] = env3d.pix;
+    for (i = 0; i < 4; i++)   /* the eye's clip position (the camera's rect folded in, as vp) */
+        e[100 + i] = env3d.vp[i] * env3d.eye[0] + env3d.vp[4 + i] * env3d.eye[1] + env3d.vp[8 + i] * env3d.eye[2] + env3d.vp[12 + i];
     for (i = 0; i < env3d.lights; i++) {
         const light3d* l = &env3d.light[i];
         float* lp = e + 16 + i * 4;
@@ -317,6 +336,11 @@ void i4_u3608_drawX5Fenv(wasmModuleInstance* inst, U32 args) {
     env3d.anchor[0] = env3d.anchor[1] = env3d.anchor[2] = 0.0f;
     if (srt_mem_ok(args, 492 + 12))
         for (i = 0; i < 3; i++) env3d.anchor[i] = lef(p + 492 + 4 * i);
+    env3d.eye[0] = env3d.eye[1] = env3d.eye[2] = env3d.pix = 0.0f;
+    if (srt_mem_ok(args, 504 + 16)) {
+        for (i = 0; i < 3; i++) env3d.eye[i] = lef(p + 504 + 4 * i);
+        env3d.pix = lef(p + 516);
+    }
     draw_env_cur = -1;   /* the next GPU draw makes this env's block */
 }
 
@@ -389,6 +413,26 @@ static void vertex3d(u360_vertex3d* o, const float* mvp, const float* w, const f
         cy += V[1] * dx + V[5] * dy + V[9] * dz;
         cz += V[2] * dx + V[6] * dy + V[10] * dz;
         cw += V[3] * dx + V[7] * dy + V[11] * dz;
+    }
+    if (vtx_poly > 0.0f && env3d.pix > 0.0f) {
+        float wx = w[0] * x + w[1] * y + w[2] * z + w[3];
+        float wy = w[4] * x + w[5] * y + w[6] * z + w[7];
+        float wz = w[8] * x + w[9] * y + w[10] * z + w[11];
+        float nx = 0.0f, ny = 1.0f, nz = 0.0f, ec[4], s;
+        unsigned i;
+        if (nrm) {
+            float len;
+            nx = w[0] * nrm[0] + w[1] * nrm[1] + w[2] * nrm[2];
+            ny = w[4] * nrm[0] + w[5] * nrm[1] + w[6] * nrm[2];
+            nz = w[8] * nrm[0] + w[9] * nrm[1] + w[10] * nrm[2];
+            len = nx * nx + ny * ny + nz * nz;
+            len = 1.0f / (float)sqrt(len > 1e-12f ? len : 1e-12f);
+            nx *= len; ny *= len; nz *= len;
+        }
+        s = poly_pull(vtx_poly, env3d.pix, wx, wy, wz, nx, ny, nz, env3d.eye);
+        for (i = 0; i < 4; i++)
+            ec[i] = env3d.vp[i] * env3d.eye[0] + env3d.vp[4 + i] * env3d.eye[1] + env3d.vp[8 + i] * env3d.eye[2] + env3d.vp[12 + i];
+        cx += (ec[0] - cx) * s; cy += (ec[1] - cy) * s; cz += (ec[2] - cz) * s; cw += (ec[3] - cw) * s;
     }
     o->x = cx; o->y = cy; o->z = cz; o->w = cw;
     o->u = uv ? uv[0] : 0.0f;
@@ -477,6 +521,11 @@ static void gpu_vs_ref(const float* D, const float* E, const float* pos, const f
         cw += (V[3] * dx + V[7] * dy + V[11] * dz) * s;
         (void)t;
     }
+    {
+        /* PS1Shader's depth offset (D 41 the factor, E 96-99 the eye and pixel angle, E 100-103 the eye's clip position) */
+        float pull = poly_pull(D[41], E[99], wx, wy, wz, nx, ny, nz, E + 96);
+        cx += (E[100] - cx) * pull; cy += (E[101] - cy) * pull; cz += (E[102] - cz) * pull; cw += (E[103] - cw) * pull;
+    }
     out[0] = cx; out[1] = cy; out[2] = cz; out[3] = cw;
     for (i = 0; i < 4; i++) out[4 + i] = c[i] < 0.0f ? 0.0f : c[i] > 1.0f ? 1.0f : c[i];
     out[8] = D[34];
@@ -513,6 +562,8 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
     for (k = 0; k < 4; k++) tint[k] = lef(p + 136 + k * 4);
     snap = lef(p + 152);
     cull = le32(p + 156);
+    vtx_poly = lef(p + 172);   /* PS1Shader's depth offset factor (0: none) */
+    if (!(vtx_poly > 0.0f && vtx_poly < 64.0f)) vtx_poly = 0.0f;
     if (flags & 32) { sdf_scale = lef(p + 160); sdf_du = lef(p + 164); sdf_dv = lef(p + 168); }
     fold_view_rect(mvp);
     if (flags & 16) {
@@ -564,7 +615,8 @@ void i4_u3609_drawX5Fmesh(wasmModuleInstance* inst, U32 args) {
         } else b[36] = b[37] = 1.0f;
         b[38] = sdf_du; b[39] = sdf_dv;
         b[40] = (flags & 2048) ? 1.0f : 0.0f;
-        b[41] = b[42] = b[43] = 0.0f;
+        b[41] = vtx_poly;   /* PS1Shader's depth offset factor */
+        b[42] = b[43] = 0.0f;
         it = &draw_items[draw_item_count++];
         memset(it, 0, sizeof(*it));
         it->texture = tex >= 0 ? draw_texture(tex) : -1;
