@@ -64,16 +64,19 @@ namespace Clover360.Player
         /// flickering against what they lie on, charms wobbling in the trigger animation). 0: off.
         /// </summary>
         /// <summary>
-        /// PS1Shader's depth offset: its pass has Offset [_Offset], 1, _Offset PSXEffects' polygonInaccuracy (2 in the room),
-        /// its slope term pulling each PS1 surface toward the eye by about two pixels' depth (u360_mesh.vert, the console has
-        /// no depth bias). The desk polaroid lies 0.003 under the shelf's soft shadow (a Standard quad, no offset): pulled,
-        /// it shows over the shadow as in the original (the Steam shot: the polaroid lit, the newspaper beside it shaded);
-        /// without it, the shadow darkened it at most camera angles (rp15). U360_PS1_OFFSET: the factor (0 off).
+        /// PS1Shader's depth offset: its pass has Offset [_Offset], 1, _Offset PSXEffects' polygonInaccuracy (2 in the room;
+        /// no material has its own), its slope term pushing each PS1 surface away from the eye by about two pixels' depth
+        /// as Unity's Offset does (u360_mesh.vert, the console has no depth bias): the soft shadows and decals over PS1
+        /// surfaces stay on top as the view moves. rp15 pulled toward the eye (for the desk polaroid): the slot machine's
+        /// soft shadow on the desk and the "20%" painted by the magazines flickered (rp16). U360_PS1_OFFSET: the factor (0 off).
         /// </summary>
         static readonly int offsetId = ShaderProps.Id("_Offset");
         /// <summary>U360_TRACE_DRAW=name part (env.txt beside the XEX on the console): one line a frame for the first draw of a
         /// renderer whose name holds it, as handed to the host (rp15: the slot's TOTAL text missing on the console only).</summary>
         static readonly string traceDraw = Environment.GetEnvironmentVariable("U360_TRACE_DRAW");
+        /// <summary>U360_TRACE_SKIN=name part: each frame such a skinned draw is posed, whether its bones moved, whether the
+        /// pose was made again and its bones' matrices' translations (the trapdoor's leaves stayed shut on the console, rp16).</summary>
+        static readonly string traceSkin = Environment.GetEnvironmentVariable("U360_TRACE_SKIN");
         static int traceDrawFrame = -1;
         static readonly float offsetOverride = float.TryParse(Environment.GetEnvironmentVariable("U360_PS1_OFFSET"), System.Globalization.NumberStyles.Float,
             System.Globalization.CultureInfo.InvariantCulture, out float oo) ? oo : -1f;
@@ -183,7 +186,13 @@ namespace Clover360.Player
                 slot.Version = Clock.FrameCount;
                 var last0 = lastPose.GetValue(slot, _ => new LastPose());
                 // no bone (nor the renderer) moved since the pose the slot holds: nothing to make or compare
-                if (!d.Skin.BonesMoved() && last0.Mesh == md.Id && last0.MeshVersion == md.Version) return slot.Id;
+                bool moved = d.Skin.BonesMoved();
+                bool tr = traceSkin != null && d.Name != null && d.Name.Contains(traceSkin, StringComparison.Ordinal);
+                if (!moved && last0.Mesh == md.Id && last0.MeshVersion == md.Version)
+                {
+                    if (tr) Unity360.Engine.Log.Line($"TRACE skin frame {Clock.FrameCount} {d.Name}: no bone moved, the slot's pose kept");
+                    return slot.Id;
+                }
                 int nb = d.Skin.SkinMatrices(md, ref skinMats);
                 // The same bones as the pose the slot holds (the reels' idle symbols, still charms): its vertices stay
                 // (mesh_skin was 4% of host_native's room frame). A new source mesh version poses again.
@@ -191,6 +200,12 @@ namespace Clover360.Player
                 int nf = nb * 12;
                 bool same = last.Mesh == md.Id && last.MeshVersion == md.Version && last.Count == nf;
                 if (same) for (int i = 0; i < nf; i++) if (last.Mats[i] != skinMats[i]) { same = false; break; }
+                if (tr)
+                {
+                    var sb = new System.Text.StringBuilder();
+                    for (int i = 0; i < nb && i < 6; i++) sb.Append($" [{skinMats[i * 12 + 3]:0.00} {skinMats[i * 12 + 7]:0.00} {skinMats[i * 12 + 11]:0.00} r{skinMats[i * 12 + 5]:0.00}]");
+                    Unity360.Engine.Log.Line($"TRACE skin frame {Clock.FrameCount} {d.Name}: moved {moved} same {same} bones {nb} slot {slot.Id} mesh {md.Id} v{md.Version}:{sb}");
+                }
                 if (!same)
                 {
                     fixed (float* sm = skinMats) MeshSkin(slot.Id, md.Id, nb, sm);

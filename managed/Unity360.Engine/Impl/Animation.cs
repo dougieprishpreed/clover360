@@ -1243,6 +1243,20 @@ namespace Unity360.Engine
                     sb.Append($" L{li} w{l.Weight:0.##} {cs?.NameId:X8} {ClipAt(li, cs)?.Name ?? "-"} {l.Current.Time:0.000}/{StateLength(li, l.Current.State):0.000}");
                     if (ns != null) sb.Append($" ->{ns.NameId:X8} {l.TransitionTime:0.000}/{l.TransitionLength:0.000}");
                 }
+                sb.Append($" | cull {CullingMode} skip {SkipWrite} steady-skip {SkipIfSteady} seen {SeenLastFrame()}");
+                // the current clip's first bindings: what each is bound to (or why not) and its last value
+                var tc = Layers.Length > 0 ? ClipAt(0, StateAt(0, Layers[0].Current.State)) : null;
+                if (tc != null)
+                {
+                    var tt = TargetsOf(tc);
+                    for (int bi = 0; bi < tt.Length && bi < 4; bi++)
+                    {
+                        var tb = tt[bi];
+                        sb.Append($" | b{bi} path {tc.Bindings[bi].Path:X8} type {tc.Bindings[bi].TypeId} attr {tc.Bindings[bi].Attribute}: ");
+                        sb.Append(tb.Unbound != null ? "unbound " + tb.Unbound
+                            : $"{tb.Transform?.GameObject?.Name ?? "-"} v {tb.Value[0]:0.###},{tb.Value[1]:0.###},{tb.Value[2]:0.###},{tb.Value[3]:0.###} wv {tb.Transform?.WorldVersion}");
+                    }
+                }
                 Log.Line(sb.ToString());
             }
             if (SkipWrite && SkipIfSteady && !Steady()) SkipWrite = false;   // its pose moves: written, seen or not

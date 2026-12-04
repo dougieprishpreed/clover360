@@ -576,6 +576,8 @@ namespace Unity360.Engine
         internal int[] CullWv, CullVp;
         internal Vector3[] CullMin, CullMax;
         internal bool[] CullRes;
+        /// <summary>Scene3D's uv copy and CPU-clipped mesh of it (fields: the weak tables' lookups were per element per camera).</summary>
+        internal object UvCache, ClipCache;
 
         public override void CopyFrom(NComponent src, Dictionary<NObject, NObject> map)
         {
@@ -585,6 +587,20 @@ namespace Unity360.Engine
 
         /// <summary>Alpha after the CanvasGroups above it (Unity's inherited alpha).</summary>
         public float InheritedAlpha => AlphaFrom(GameObject.Transform);
+
+        int alphaFrame = int.MinValue;
+        float alphaThisFrame;
+        /// <summary>InheritedAlpha worked out once a frame (Scene3D walks a world canvas once per camera, and each element's
+        /// alpha walked its parents' components to the root every time).</summary>
+        public float InheritedAlphaThisFrame
+        {
+            get
+            {
+                int f = Clock.FrameCount;
+                if (alphaFrame != f) { alphaThisFrame = AlphaFrom(GameObject.Transform); alphaFrame = f; }
+                return alphaThisFrame;
+            }
+        }
 
         /// <summary>The CanvasGroups' alpha for renderers on t (InheritedAlpha from t up).</summary>
         public static float AlphaFrom(NTransform t)

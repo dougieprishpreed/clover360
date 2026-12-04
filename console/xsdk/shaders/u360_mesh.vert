@@ -87,13 +87,14 @@ void main() {
     vec3 step3 = floor(ap * E.snap.x + 0.5) * E.snap.y - ap;
     clip = clip + (E.vp * vec4(step3, 0.0)) * on;
 
-    // PS1Shader's Offset [_Offset], 1 (D.sdf2.y the factor): Unity's slope bias as a pull toward the eye along the vertex's
-    // own ray, factor x pixel angle x tan(the normal's angle to the ray) of its distance (the console has no depth bias)
+    // PS1Shader's Offset [_Offset], 1 (D.sdf2.y the factor): Unity's slope bias, which pushes a polygon away from the
+    // camera, as a move away from the eye along the vertex's own ray, factor x pixel angle x tan(the normal's angle to
+    // the ray) of its distance (the console has no depth bias)
     vec3 ray = wp - E.eye.xyz;
     float cb = abs(dot(n, ray)) * inversesqrt(max(dot(ray, ray), 1e-12));
     float tb = sqrt(max(1.0 - cb * cb, 0.0)) / max(cb, 0.05);
     float pull = clamp(D.sdf2.y * E.eye.w * tb, 0.0, 0.25);
-    clip = clip + (E.eyeClip - clip) * pull;
+    clip = clip - (E.eyeClip - clip) * pull;
 
     float flip = T.viewport.y < 0.0 ? -1.0 : 1.0;
     gl_Position = vec4(clip.x, clip.y * flip, (clip.z + clip.w) * 0.5, clip.w);

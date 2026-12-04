@@ -463,8 +463,12 @@ namespace Unity360.Engine
                     || NGameObject.AssetVersion != assetAt || NRenderer.Created != createdAt || !ReferenceEquals(of, all))
                 {
                     active.Clear();
-                    foreach (var r in all)
-                        if (!r.Destroyed && r.GameObject != null && !r.GameObject.IsAsset && r.GameObject.ActiveInHierarchy) active.Add(r);
+                    for (int i = 0; i < all.Count; i++)
+                    {
+                        var r = all[i];
+                        var go = r.GameObject;
+                        if (!r.Destroyed && go != null && !go.IsAsset && go.ActiveInHierarchy) active.Add(r);
+                    }
                     count = all.Count; activeAt = NGameObject.ActiveVersion; hierAt = NTransform.HierarchyVersion; assetAt = NGameObject.AssetVersion;
                     createdAt = NRenderer.Created; of = all;
                 }
@@ -849,7 +853,7 @@ namespace Unity360.Engine
                         // a skinned mesh, culled by its root bone's frame (as below)
                         if (r is NSkinnedMeshRenderer sk0)
                         {
-                            var ft0 = sk0.RootBone != null && Objects.Of(sk0.RootBone) is NTransform rb0 ? rb0 : go0.Transform;
+                            var ft0 = Objects.Of(sk0.RootBone) is NTransform rb0 ? rb0 : go0.Transform;   // (Objects.Of: null for a null or destroyed one, as Unity's != null)
                             if (ReferenceEquals(fc.Frame[fs], ft0) && fc.WorldVer[fs] == ft0.WorldVersion && sk0.LocalBounds.extents != Vector3.zero
                                 && fc.Md[fs] == null) { CulledDraws++; return; }
                         }
@@ -933,7 +937,7 @@ namespace Unity360.Engine
             if (kind == 0 && md.Bounds.extents != Vector3.zero) { centered = true; center = world.MultiplyPoint3x4(md.Bounds.center); }
             if (kind == 3 && r is NSkinnedMeshRenderer skr && skr.LocalBounds.extents != Vector3.zero)
             {
-                var ft = skr.RootBone != null && Objects.Of(skr.RootBone) is NTransform rb ? rb : tr0;
+                var ft = Objects.Of(skr.RootBone) is NTransform rb ? rb : tr0;
                 // kept per view slot while the frame's world matrix and the camera stay (the reels' symbols at rest)
                 int slot = views.Count & 7;
                 var cs = r.CullCache as CullSlots;
@@ -1285,11 +1289,10 @@ namespace Unity360.Engine
 
         // A canvas mesh's uv0 as Vector2s, kept while its mesh data and version stay (they were copied every frame).
         sealed class CanvasUv { public MeshData Mesh; public int Version = -1; public Vector2[] Uv; }
-        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NCanvasRenderer, CanvasUv> canvasUvs = new System.Runtime.CompilerServices.ConditionalWeakTable<NCanvasRenderer, CanvasUv>();
 
         static Vector2[] UvOf(NCanvasRenderer cr, MeshData md)
         {
-            var c = canvasUvs.GetOrCreateValue(cr);
+            var c = cr.UvCache as CanvasUv ?? (CanvasUv)(cr.UvCache = new CanvasUv());
             if (ReferenceEquals(c.Mesh, md) && c.Version == md.Version && c.Uv != null && c.Uv.Length == md.Vertices.Length) return c.Uv;
             var u4 = md.Uv[0];
             var uv = c.Uv != null && c.Uv.Length == md.Vertices.Length ? c.Uv : new Vector2[md.Vertices.Length];
@@ -1313,7 +1316,6 @@ namespace Unity360.Engine
             public Matrix4x4 Key0, Key1; public Rect R0, R1; public int Count = -1;
             public Vector2[] Uv = Array.Empty<Vector2>();
         }
-        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NCanvasRenderer, Clipped> clippedOf = new System.Runtime.CompilerServices.ConditionalWeakTable<NCanvasRenderer, Clipped>();
         static readonly List<Vector3> cpPos = new List<Vector3>();
         static readonly List<Vector4> cpUv = new List<Vector4>();
         static readonly List<Color32> cpCol = new List<Color32>();
@@ -1337,7 +1339,7 @@ namespace Unity360.Engine
                 }
             }
             if (inside) return md;
-            var c = clippedOf.GetOrCreateValue(cr);
+            var c = cr.ClipCache as Clipped ?? (Clipped)(cr.ClipCache = new Clipped());
             var m0 = clips[0].ToLocal * world; var m1 = n > 1 ? clips[1].ToLocal * world : default;
             if (ReferenceEquals(c.Source, md) && c.SourceVersion == md.Version && c.Count == n && c.Key0 == m0 && c.R0 == clips[0].R
                 && (n < 2 || (c.Key1 == m1 && c.R1 == clips[1].R)))
@@ -1401,9 +1403,11 @@ namespace Unity360.Engine
         {
             if (!t.GameObject.ActiveSelf || !t.CanvasRendererBelow()) return;
             int depthHere = clipDepth;
-            foreach (var comp in t.GameObject.Components)
+            // indexed loops: the translated List enumerators cost a call a step (per element, per camera, per frame)
+            var comps = t.GameObject.Components;
+            for (int ci = 0; ci < comps.Count; ci++)
             {
-                if (!(comp is NCanvasRenderer cr)) continue;
+                if (!(comps[ci] is NCanvasRenderer cr)) continue;
                 if (traceCanvas != null && cr.Name.Contains(traceCanvas))
                     Log.Line($"CANVAS3D {cr.Name}: mesh {(cr.Mesh == null ? "none" : cr.Mesh.Vertices.Length + " verts")} alpha {cr.InheritedAlpha} color {cr.Color} tex {cr.Texture?.name} cull {cr.Cull} materials {cr.Materials.Length}");
                 if (cr.Mesh == null || cr.Mesh.Vertices.Length == 0) continue;
@@ -1430,7 +1434,7 @@ namespace Unity360.Engine
                     clips[clipDepth++] = new Clip3D { ToLocal = inv, R = Rect.MinMaxRect(x0, y0, x1, y1) };
                 }
                 if (colorMask == 0) continue;   // stencil only
-                float alpha = cr.InheritedAlpha;
+                float alpha = cr.InheritedAlphaThisFrame;
                 if (alpha <= 0.003f || cr.Color.a <= 0.003f) continue;
                 if (mat == null && cr.Texture == null) continue;   // no material and no texture: Unity draws nothing
                 // out of the view (its mesh's box): not drawn, and not counted as seen (PlayerLoop.OffScreen pauses the
@@ -1463,7 +1467,7 @@ namespace Unity360.Engine
                 else if (n > 0) md = ClipCanvasMesh(cr, md, world, n);
                 tris = md.SubMeshes[0];
                 if (tris.Length == 0) continue;
-                var uv = ReferenceEquals(md, cr.Mesh) ? UvOf(cr, md) : clippedOf.GetOrCreateValue(cr).Uv;
+                var uv = ReferenceEquals(md, cr.Mesh) ? UvOf(cr, md) : (cr.ClipCache as Clipped ?? (Clipped)(cr.ClipCache = new Clipped())).Uv;
                 var col = cr.Color; col.a *= alpha;
                 var tex = cr.Texture;
                 // TextMesh Pro hands its canvas renderers no texture: the font atlas is the material's
@@ -1476,7 +1480,8 @@ namespace Unity360.Engine
                 d.Sequence = canvasSeq++;
                 v.Transparent.Add(d);
             }
-            foreach (var ch in t.Children) WalkCanvas(v, root, ch, dist);
+            var kids = t.Children;
+            for (int k = 0; k < kids.Count; k++) WalkCanvas(v, root, kids[k], dist);
             clipDepth = depthHere;
         }
 
@@ -1567,18 +1572,46 @@ namespace Unity360.Engine
         sealed class SpriteVerts { public object Info; public bool FlipX, FlipY; public Vector3[] Verts; }
         static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NSpriteRenderer, SpriteVerts> spriteVerts = new System.Runtime.CompilerServices.ConditionalWeakTable<NSpriteRenderer, SpriteVerts>();
 
+        /// <summary>A sprite's cull per view slot, kept while its sprite, flips and world matrix (version) stay, with its
+        /// world centre: every live sprite (316 with every charm out, the reels' symbols' shadows 150 a camera) had its
+        /// world matrix copied and its box tested against every camera every frame (rp16).</summary>
+        sealed class SpriteCull
+        {
+            public Sprite Sprite; public bool FlipX, FlipY, HasCenter; public int WorldVer = -1;
+            public readonly int[] Stamp = { -1, -1, -1, -1, -1, -1, -1, -1 };   // the view slot's stamp its bit was made for
+            public int Culled;   // a bit per view slot
+            public Vector3 Center;
+        }
+
         static void GatherSprite(View v, NSpriteRenderer r)
         {
+            int slot = views.Count & 7, bit = 1 << slot;
+            var tr = r.GameObject.Transform;
+            var sc = r.CullCache as SpriteCull;
+            if (sc == null || !gatherFast || sc.WorldVer != tr.WorldVersion || !ReferenceEquals(sc.Sprite, r.Sprite) || sc.FlipX != r.FlipX || sc.FlipY != r.FlipY)
+            {
+                if (sc == null) r.CullCache = sc = new SpriteCull();
+                sc.Sprite = r.Sprite; sc.FlipX = r.FlipX; sc.FlipY = r.FlipY; sc.WorldVer = tr.WorldVersion; sc.HasCenter = false; sc.Culled = 0;
+                for (int k = 0; k < 8; k++) sc.Stamp[k] = -1;
+            }
+            else if (sc.Stamp[slot] == vpStamp[slot] && (sc.Culled & bit) != 0) { CulledDraws++; return; }
             var info = Sprites.Of(r.Sprite);
             if (info == null || info.Vertices.Length == 0) return;
             Vector3 spriteCenter;
+            var world = tr.LocalToWorld;
             {
                 // outside the view: not drawn (the slot's reel symbols' shadow sprites, 150 a camera)
                 var box = info.LocalBounds;   // x0, y0, x1, y1
                 var lb = new Bounds(new Vector3((box.x + box.z) * 0.5f, (box.y + box.w) * 0.5f, 0f), new Vector3(box.z - box.x, box.w - box.y, 0.0001f));
                 if (r.FlipX || r.FlipY) { var c = lb.center; lb.center = new Vector3(r.FlipX ? -c.x : c.x, r.FlipY ? -c.y : c.y, c.z); }
-                if (Culled(v.VP, r.GameObject.Transform.LocalToWorld, lb)) { CulledDraws++; return; }
-                spriteCenter = r.GameObject.Transform.LocalToWorld.MultiplyPoint3x4(lb.center);
+                if (sc.Stamp[slot] != vpStamp[slot])
+                {
+                    sc.Stamp[slot] = vpStamp[slot];
+                    if (Culled(v.VP, world, lb)) sc.Culled |= bit; else sc.Culled &= ~bit;
+                }
+                if ((sc.Culled & bit) != 0) { CulledDraws++; return; }
+                if (!sc.HasCenter) { sc.Center = world.MultiplyPoint3x4(lb.center); sc.HasCenter = true; }
+                spriteCenter = sc.Center;
                 r.VisibleFrame = Clock.FrameCount;
             }
             var uv = Sprites.RenderUvs(r.Sprite);
@@ -1587,7 +1620,7 @@ namespace Unity360.Engine
                 var sm = MeshOf(info, r.FlipX, r.FlipY, uv);
                 var mat1 = r.Materials.Length > 0 ? r.Materials[0] : null;
                 var d1 = NewDraw();
-                d1.Kind = 1; d1.Mesh = sm.Mesh; d1.SubMesh = 0; d1.World = r.GameObject.Transform.LocalToWorld; d1.Material = mat1; d1.Mat = MaterialState.Of(mat1);
+                d1.Kind = 1; d1.Mesh = sm.Mesh; d1.SubMesh = 0; d1.World = world; d1.Material = mat1; d1.Mat = MaterialState.Of(mat1);
                 d1.Texture = Sprites.BoundTexture(r.Sprite); d1.Color = r.Color; d1.Queue = 3000; d1.Vertices = sm.Verts; d1.Uv = uv; d1.Triangles = sm.TrisFrom;
                 d1.Renderer = (Renderer)r.Managed; d1.Name = r.Name; d1.Centered = true; d1.Center = spriteCenter;
                 Add(v, d1);
@@ -1607,7 +1640,7 @@ namespace Unity360.Engine
             var mat = r.Materials.Length > 0 ? r.Materials[0] : null;
             var ms = MaterialState.Of(mat);
             var d = NewDraw();
-            d.Kind = 1; d.World = r.GameObject.Transform.LocalToWorld; d.Material = mat; d.Mat = ms; d.Texture = Sprites.BoundTexture(r.Sprite);
+            d.Kind = 1; d.World = world; d.Material = mat; d.Mat = ms; d.Texture = Sprites.BoundTexture(r.Sprite);
             d.Color = r.Color; d.Queue = 3000; d.Vertices = sv.Verts; d.Uv = uv; d.Triangles = info.Triangles32; d.Renderer = (Renderer)r.Managed; d.Name = r.Name;
             d.Centered = true; d.Center = spriteCenter;
             Add(v, d);

@@ -13,7 +13,7 @@ A playable folder needs two things, made separately:
 1. **The program** (`default.xex` and `GameData\PLAYER.DAT`): built from this source with your game's
    assemblies, by the steps below.
 2. **The game's data** (scenes, textures, sounds, intro videos): converted from your game by
-   **360convert.exe**.
+   **360convert** (`360convert.cmd` in the `360convert` folder).
 
 ## What you need
 
@@ -46,26 +46,33 @@ read `nolog.txt` (no log at all).
 
 ## The game's data: 360convert
 
-Put `360convert.exe` in the folder that holds (or will hold) your `clover360` folder, for example
-`D:\Xbox`, and run it. It asks for `CloverPit.exe` in your Steam folder (Steam: right-click
-CloverPit, Manage, Browse local files), converts the game, and writes `clover360\GameData`, making
-the `clover360` folder if there isn't one. It takes several minutes; its log is `360convert.log`
-next to it. It never touches `default.xex` or `PLAYER.DAT`, so it can run before or after the build.
+Extract the `360convert` folder, for example to `D:\Xbox\360convert`, and run `360convert.cmd` in it
+(double-click it, or drop `CloverPit.exe` on it). It asks for `CloverPit.exe` in your Steam folder
+(Steam: right-click CloverPit, Manage, Browse local files), converts the game, and writes
+`clover360\GameData` beside itself, making the `clover360` folder if there isn't one. It takes several
+minutes; its log is `360convert.log` next to it. It never touches `default.xex` or `PLAYER.DAT`, so it
+can run before or after the build. It runs on the official Python from python.org, which it carries in
+its `python` folder: there is nothing to install.
 
 Copy the `clover360` folder to the console's drive (for example `Apps\clover360` on a USB drive) and
 start `default.xex`. Saves go to `save\` beside it.
 
-### Building 360convert.exe
+### Building the 360convert folder
 
 ```
-python tools\convert360\build_exe.py                            # work\convert360\dist\360convert.exe
+py -3.13 tools\convert360\build_360convert.py     # work\convert360\release\360convert (and 360convert.zip)
 ```
 
-It needs PyInstaller besides the packages above, and packs `tools\convert360\360convert.py`, the
-converters and the `ffmpeg.exe` from the PATH (or `--ffmpeg <path>`) into one file. ffmpeg is
-distributed under its own licence (LGPL or GPL, depending on the build): ship its licence text and
-a link to its source with the exe. From a source checkout the same converter runs as
-`python tools\convert360\360convert.py`.
+Run it with the 64-bit Python 3.13 from python.org that has the packages above. The folder holds no
+program of ours, so antivirus engines have nothing new to flag (a PyInstaller `360convert.exe` is a new,
+unsigned program, and some engines and browsers flag those): `360convert.cmd`; `python\`, that Python
+laid out as python.org's embeddable package (`python.exe` and its DLLs, signed by the Python Software
+Foundation; the standard library compiled into `python313.zip`; a `._pth` that keeps it to the folder);
+`packages\`, the converter's packages as pip installed them from PyPI; `app\`, `360convert.py` and the
+converter steps; and `ffmpeg\`, the `ffmpeg.exe` from the PATH (or `--ffmpeg <path>`) with its licence
+notice and source link (ffmpeg is LGPL or GPL, depending on the build). The build ends with a probe of
+the folder's Python (its paths, every import, a worker process, FMOD, ffmpeg). From a source checkout
+the same converter runs as `python tools\convert360\360convert.py`.
 
 ## Development
 

@@ -22,6 +22,7 @@ namespace Clover360.Player
                 if (!string.IsNullOrEmpty(Platform.SaveRoot)) Clover360.Fixes.ModSettings.Load(System.IO.Path.Combine(Platform.SaveRoot, "clover360_mods.ini"));
             }
             AutoMode();
+            Clover360.Fixes.ModFeatures.PerFrame();
             HeapTrim();
             PromptHold();
             if (ConsoleHost.Diag) PromptTrace();   // (not in a quiet run or a release build)
@@ -104,7 +105,8 @@ namespace Clover360.Player
         /// screen text, but nothing calls it; the PC's AutoSpin mod binds it). The View button (the game's social action,
         /// only its Twitch polls use it) toggles it at the machine; with the setting Kept it comes back on each round, which
         /// the game starts in manual mode. As the AutoSpin mod does by default, the red button lighting up turns it off (the
-        /// charm trigger is the player's call); turned on again while it is lit, it keeps going. Settings > Others
+        /// charm trigger is the player's call; Settings > Gameplay's Red Button: Pause Auto); turned on again while it is
+        /// lit, it keeps going. Keep Spinning leaves it on; Auto Press presses the button (ModFeatures). Settings > Others
         /// (Clover360.Fixes.ModSettings).
         /// </summary>
         static void AutoMode()
@@ -121,7 +123,8 @@ namespace Clover360.Player
                 Console.WriteLine($"AUTO mode {(autoWanted ? "on" : "off")} (frame {UnityEngine.Time.frameCount})");
             }
             bool red = RedButtonScript.ButtonIsFlashing();
-            if (red && !redWasFlashing && sm.IsAutoSpinning() && (st == SlotMachineScript.State.idle || st == SlotMachineScript.State.spinning))
+            if (red && !redWasFlashing && Clover360.Fixes.ModSettings.RedButton == Clover360.Fixes.ModSettings.RedButtonMode.Pause
+                && sm.IsAutoSpinning() && (st == SlotMachineScript.State.idle || st == SlotMachineScript.State.spinning))
             {
                 sm.AutoSpinToggle();
                 autoWanted = false;

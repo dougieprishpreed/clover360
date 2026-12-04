@@ -732,13 +732,76 @@ descriptions slow and sloppy when browsing; and the xSDK findings from the other
   (isaac360: 2-7% less CPU; the GC gives back in 64 KB units already, but commits late in a run with ~27 MB free are a
   risk to test first); hot float loops (Culled, MulAffine, ClipData.Sample) into host C.
 
+## Sixteenth console run (rp16, 2026-12-04; log and shots in work/rp16)
+
+User: a large flickering shadow on the slot table and a flickering sign by the magazines as the view moves (two shots
+each); charms' slide-in back; the TOTAL overlay drawn the first time only (later just the orange box); FPS better,
+"let's improve it more"; pauses better; store charm descriptions still drawn roughly; on a lost run the trapdoor never
+opens while the camera falls through; add the other mod features; 360convert as a .cmd like isaac360's.
+- Console log: game-scene windows 38.5 ms/frame on average (worst 77.8); late slot play 25-31 ms (update 8.2,
+  submit 10.5-15.7, animators 1.6).
+- Flicker: rp15's PS1Shader depth offset pulled toward the eye; Unity's Offset pushes away. u360_mesh.vert, vertex3d
+  and gpu_vs_ref now move the vertex away from the eye by the same amount: soft shadows and decals (Standard, no offset)
+  over PS1 surfaces stay on top as the view moves. The desk polaroid under the shelf's shadow (rp15's reason for the
+  pull) is the open check.
+- TOTAL: the off-screen TextAnimator pause (PlayerLoop) judged a world text whose mesh was empty: the slot clears the
+  TOTAL text when it hides, its animator writes the letters (TMP doesn't draw under it), so the second TOTAL stayed
+  paused with no letters. A text with nothing on its mesh is no longer paused.
+- Store descriptions: the inspector sets its texts in its own Update, after the TextAnimators' Updates: the text came a
+  frame after the box. PlayerLoop.AfterUpdate (after Update, coroutines and the custom Update systems, before the
+  animators) runs GameFixes.TextAnimatorLatePass: the TextAnimators that ran this frame and whose text changed since
+  are updated again, the letters written the same frame.
+- Trapdoor: no port bug found. The controller "Grata Animator" starts in trema (one shake at room load);
+  DeathPhaseBehaviour.startFalling sets the camera's Falling position and the Open trigger together; the camera falls
+  with gravity 24 x transitionSpeed from y 6. The halves (Grata1/Grata2) swing only ~0.42 s after "open", ~0.1 s before
+  the camera passes the floor at transition speed 1 (the user's save; work/rp16/save_ts1 is the test save with 1): on the
+  console's 57-68 ms death frames that is 1-2 frames. The port plays the game's own clip and controller (speed 1, no
+  blend or offset). Frame rate is the lever. U360_TRACE_SKIN=name part: each frame a skinned draw is posed, whether its
+  bones moved, the bones' translations.
+- Mods (Clover360.Fixes/ModFeatures.cs, ModSettings.cs): all of Cloverclocked and AutoSpin's red-button choice, each
+  switchable: Settings > Gameplay (a page the port adds: Red Button Pause/Keep/Press, Interest, Memory Packs, Safe
+  Deposit (Y on the ATM's deposit button), Spin Speed, Pattern Speed, 666 slowdown, Pattern Pauses, Coin Plate, No More
+  Spins, Debt Clear, Interest and Tickets, Transition Speeds X8/X16 in Settings > Others), clover360_mods.ini beside the
+  save. The patcher's [IlEdit(type, method, pattern, At, Kind, After)] edits single IL spots (coroutines: their
+  MoveNext; the build fails when a pattern is gone). Cloverclocked's pattern-pause skip flips "timer > 0" to "<= 0": the
+  applause wait's timer is (1 - 1) / 2 = 0 in this build, so it would wait for ever after a jackpot of more than 15
+  patterns; ours skips the wait (PauseGoesOn). PC checks (JIT, work/rp16/bet_*): spins 121-130 frames -> 65-70, a
+  winning spin with TOTAL 465 -> 120 (same coins); the round end with all on: no "no more spins" screen, the interest
+  and tickets scene 228 frames -> 7, the interest collected by itself (coins 40 -> 42), tickets +1 as in the original;
+  the picture after it right. Not exercised on PC: the red button press, safe deposit, memory packs, debt clear skip.
+- PC recipe for a real round: U360_DEBUG_GAMBLE=1800 U360_DEBUG_GAMBLE_MENU=1 and A at 1860 (work/rp16/bet2.txt): the
+  debug spins now use the lever's own path (FCall_SlotSpinTry, a spin used up). Gambling before the intro's
+  preparation phase (1302 on save_ts1) leaves the intro step pending, and the round end finishes it instead of the
+  interest scene. U360_TRACE_PHASE=1 prints PHASE (with coins, deposit, interest, tickets), SLOT (state changes, the
+  active diegetic menu) and TICKETS (the interest and tickets scene's steps, the camera) lines.
+- Menu input scripts: the first Down after the pause menu opens is ignored (add a throwaway press); in submenus every
+  press counts (work/rp16/menu3.txt reaches Settings > Gameplay).
+- Views (host_native_lhs late run, work/rp16/prof_late.txt: Scene3D.Build 24.4% of the game thread, Gather self 5.1%):
+  sprites keep a cull per view slot like meshes (SpriteCull: world version, sprite, flips, view stamp; the centre
+  once); canvas renderers keep their uv and clip caches as fields (no ConditionalWeakTable lookups) and their inherited
+  alpha once a frame (InheritedAlphaThisFrame); WalkCanvas and ActiveList.Of use indexed loops; root bones through
+  Objects.Of (no Unity null compare). PC A/B: U360_GATHER_FAST=0 against default, 5 preview frames byte-identical.
+  host_native_lhs, the same late run sampled again (work/rp16/prof_late2.txt): slot-play windows 1801-3900 went from
+  3.7-5.6 ms/frame (mean 4.4) to 3.1-3.4 (mean 3.2), submit 1.5-2.2 -> 1.2 ms; Scene3D.Build 24.4% -> 21.3% of
+  fewer samples (2,936 -> 1,980 in the same 20 s). Next candidates: Gather's fast path (CullSlots' eight arrays per
+  renderer into one struct array), Animators 7-9%, TextAnimator ~5%, PowerupScript.UpdateAllVisibles ~4%, the
+  EventSystem's mouse raycast ~3%, UI.WillRender ~4%.
+- 360convert: shipped as a folder with 360convert.cmd (isaac360's way; its PyInstaller exe was flagged):
+  tools/convert360/build_360convert.py (py -3.13) lays out python.org's signed embeddable Python, the PyPI packages,
+  app\ and ffmpeg\ into work/convert360/release/360convert and 360convert.zip (68.8 MB); the build ends with a probe of
+  the folder's Python (paths, imports, FMOD, ffmpeg, a worker process). Checked: 360convert.cmd --no-pause CloverPit.exe
+  from a copy of the folder converted the game in 56 s; its GameData equals work/stage_pc's byte for byte but
+  AUDIO0.PAK (same size, the Ogg serials). build_exe.py is gone.
+- Staged to E:\Apps\clover360 (default.xex c345a4ac, PLAYER.DAT 155d822a); env.txt keeps the TOTAL traces
+  (U360_TRACE_DRAW / U360_TRACE_CANVAS3D "Total Coins") until the console shows the second TOTAL.
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.
 1b. Performance, next: by those lines; candidates: Scene3D.Build's Gather (LocalToWorld copies, per-renderer draws kept
    while nothing changes), a broad phase for raycasts, GPU skinning, the EventSystem's mouse raycast; a locked 30 once
    frames are under 33 ms.
-2. Cloverclocked, once play is in good shape (user: "All, each switchable"): speed options (double spin speed, exponential pattern speed, no 66/666
+2. (Done in rp16: ModFeatures, Settings > Gameplay.) Cloverclocked, once play is in good shape (user: "All, each switchable"): speed options (double spin speed, exponential pattern speed, no 66/666
    slowdown, no pre-jackpot pauses), auto-collect interest, auto-flip memory cards, ATM "deposit what still buys max
    spins" (a pad button), auto red button, cutscene skips; experimental transition speeds 5-16 would need
    CloverPlusPlus's camera clamp. Settings: more menu lines need a page of their own (MainMenuScript's menuIndex) or

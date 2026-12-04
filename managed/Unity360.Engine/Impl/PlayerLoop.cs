@@ -55,6 +55,9 @@ namespace Unity360.Engine
         public static Action AnimationStep;
         public static Action RenderFrame;
         public static Action InputUpdate;
+        /// <summary>After every Update, its coroutines and the custom Update systems, before the animators: the host's
+        /// work on what the Updates changed (the player: TextAnimators whose text changed after their own Update ran).</summary>
+        public static Action AfterUpdate;
 
         // The update passes' order: script execution order, then creation. Behaviours made during a
         // pass join after it (they wait for the next frame, as before).
@@ -189,6 +192,7 @@ namespace Unity360.Engine
             SyncContextTasks();
             NVideoPlayer.StepAll(Clock.DeltaTime, Clock.UnscaledDeltaTime);
             CustomLoop.Run(CustomLoop.Update, true);
+            AfterUpdate?.Invoke();
             CustomLoop.Run(CustomLoop.PreLateUpdate, false);
             AnimationStep?.Invoke();
             P(4); Animators.Step();
@@ -419,7 +423,12 @@ namespace Unity360.Engine
                     if (cr != null && root != null && root.Mode == UnityEngine.RenderMode.WorldSpace) { b.OffKind = 1; b.OffCr = cr; }
                 }
             }
-            return b.OffKind == 1 && Scene3D.EveryFrame && !b.OffCr.Destroyed && b.OffCr.DrawnFrame < Clock.FrameCount - 1;
+            // a text with nothing on its mesh is not judged: its animator writes the letters (TMP doesn't draw under it), so
+            // paused it could never be drawn and never be updated again. The slot's TOTAL text is cleared when it hides;
+            // the second TOTAL of a session stayed paused, its box shown without the text (rp16).
+            var cm = b.OffKind == 1 ? b.OffCr.Mesh : null;
+            return b.OffKind == 1 && Scene3D.EveryFrame && !b.OffCr.Destroyed && cm != null && cm.Vertices.Length > 0
+                && b.OffCr.DrawnFrame < Clock.FrameCount - 1;
         }
         static readonly bool textOffScreen = Environment.GetEnvironmentVariable("U360_TEXT_OFFSCREEN") != "0";
         static readonly string traceTexts = Environment.GetEnvironmentVariable("U360_TRACE_CANVAS3D");

@@ -676,7 +676,12 @@ internal static class Program
                     // own calls to the original are pointed at it (other modules call by name).
                     var orig = m;
                     var fresh = new MethodDefinition(orig.Name, orig.Attributes & ~(MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.Abstract), orig.ReturnType);
-                    foreach (var p in orig.Parameters) fresh.Parameters.Add(new ParameterDefinition(p.Name, p.Attributes, p.ParameterType));
+                    foreach (var p in orig.Parameters)
+                    {
+                        var np = new ParameterDefinition(p.Name, p.Attributes, p.ParameterType);
+                        if (p.HasConstant) np.Constant = p.Constant;   // (an optional parameter's default)
+                        fresh.Parameters.Add(np);
+                    }
                     orig.Name += "__u360_original";
                     orig.IsPublic = true;
                     t.Methods.Add(fresh);
@@ -697,9 +702,153 @@ internal static class Program
                 il.Append(il.Create(OpCodes.Ret));
                 n++;
             }
+        int edits = ApplyIlEdits(fixes, types);
         File.Copy(fixesPath, Path.Combine(outDir, Path.GetFileName(fixesPath)), true);
-        Console.WriteLine($"fixes: {n} game methods call {Path.GetFileNameWithoutExtension(fixesPath)}");
+        Console.WriteLine($"fixes: {n} game methods call {Path.GetFileNameWithoutExtension(fixesPath)}, {edits} IL edits");
         return n;
+    }
+
+    // [IlEdit("Type", "Method", "pattern", ...)] on a static fix method (an attribute of that name, the fixes' own): a
+    // small edit inside a game method's IL (an iterator's or async method's MoveNext when Method is one), where a whole
+    // [Replaces] body would mean copying a long method. The pattern is instructions separated by ';', each an opcode
+    // name (a trailing '*': any opcode starting so) and optionally an operand: a number or a string compared whole, a
+    // member found in its full name ('*' around it allowed). The edit applies at the pattern's instruction At:
+    //   Replace (the default): that instruction becomes a call of the fix (an ldc or a call: the fix takes and gives the
+    //     same stack values); a conditional branch becomes a call of the fix (the branch's values in, bool out) and a
+    //     brtrue to the same place;
+    //   InsertBefore / InsertAfter: a call of the fix before or after it (the fix takes nothing and gives nothing, or
+    //     takes the top value and gives one of the same type). Branches to the instruction still reach it, not the call.
+    // After: a pattern found first, the search starting past it. All: every match, else the first. A pattern that
+    // finds nothing fails the build (the game changed).
+    static int ApplyIlEdits(AssemblyDefinition fixes, Dictionary<string, TypeDefinition> types)
+    {
+        var byMethod = new Dictionary<MethodDefinition, List<(MethodDefinition Fix, CustomAttribute Attr)>>();
+        foreach (var ft in AllTypes(fixes.MainModule))
+            foreach (var fm in ft.Methods)
+                foreach (var attr in fm.CustomAttributes.Where(a => a.AttributeType.Name == "IlEditAttribute"))
+                {
+                    if (!fm.IsStatic) throw new InvalidOperationException("IL edit " + fm.FullName + " must be static");
+                    string typeName = (string)attr.ConstructorArguments[0].Value, methodName = (string)attr.ConstructorArguments[1].Value;
+                    if (!types.TryGetValue(typeName, out var t)) throw new InvalidOperationException("IL edit " + fm.FullName + ": no type " + typeName);
+                    var m = t.Methods.FirstOrDefault(x => x.Name == methodName && x.HasBody)
+                        ?? throw new InvalidOperationException("IL edit " + fm.FullName + ": no " + typeName + "::" + methodName);
+                    var sm = m.CustomAttributes.FirstOrDefault(a => a.AttributeType.Name is "IteratorStateMachineAttribute" or "AsyncStateMachineAttribute");
+                    if (sm != null) m = ((TypeReference)sm.ConstructorArguments[0].Value).Resolve().Methods.First(x => x.Name == "MoveNext");
+                    if (!byMethod.TryGetValue(m, out var list)) byMethod[m] = list = new();
+                    list.Add((fm, attr));
+                }
+        int n = 0;
+        foreach (var (m, edits) in byMethod)
+        {
+            // every pattern is found in the game's own IL first, then the edits are made
+            var code = m.Body.Instructions.ToList();
+            var plan = new List<(Instruction At, string Kind, MethodDefinition Fix)>();
+            foreach (var (fix, attr) in edits)
+            {
+                string pattern = (string)attr.ConstructorArguments[2].Value;
+                string where = $"IL edit {fix.Name} in {m.DeclaringType.FullName}::{m.Name} ({pattern})";
+                int at = attr.Properties.Where(p => p.Name == "At").Select(p => (int)p.Argument.Value).FirstOrDefault();
+                string kind = attr.Properties.Where(p => p.Name == "Kind").Select(p => (string)p.Argument.Value).FirstOrDefault() ?? "Replace";
+                string? after = attr.Properties.Where(p => p.Name == "After").Select(p => (string)p.Argument.Value).FirstOrDefault();
+                bool all = attr.Properties.Any(p => p.Name == "All" && p.Argument.Value is bool b && b);
+                int from = 0;
+                if (after != null)
+                {
+                    var a = IlMatches(code, after, 0);
+                    if (a.Count == 0) throw new InvalidOperationException(where + ": After pattern not found: " + after);
+                    from = a[0] + after.Split(';', StringSplitOptions.RemoveEmptyEntries).Length;
+                }
+                var found = IlMatches(code, pattern, from);
+                if (found.Count == 0) throw new InvalidOperationException(where + ": not found");
+                foreach (int i in all ? found : found.Take(1)) plan.Add((code[i + at], kind, fix));
+            }
+            var body = m.Body;
+            var il = body.GetILProcessor();
+            Mono.Cecil.Rocks.MethodBodyRocks.SimplifyMacros(body);
+            foreach (var (ins, kind, fix) in plan)
+            {
+                string where = $"IL edit {fix.Name} at {ins} in {m.DeclaringType.FullName}::{m.Name}";
+                var call = m.Module.ImportReference(fix);
+                string ret = fix.ReturnType.FullName;
+                switch (kind)
+                {
+                    case "Replace" when ins.OpCode.FlowControl == FlowControl.Cond_Branch && ins.OpCode.Code != Code.Switch:
+                    {
+                        int pops = ins.OpCode.Code is Code.Brtrue or Code.Brfalse ? 1 : 2;
+                        if (fix.Parameters.Count != pops || ret != "System.Boolean") throw new InvalidOperationException(where + ": the fix must take " + pops + " values and give bool");
+                        var target = (Instruction)ins.Operand;
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = call;
+                        il.InsertAfter(ins, il.Create(OpCodes.Brtrue, target));
+                        break;
+                    }
+                    case "Replace":
+                    {
+                        (int pops, string push) = ins.Operand is MethodReference mr && ins.OpCode.Code is Code.Call or Code.Callvirt
+                            ? (mr.Parameters.Count + (mr.HasThis ? 1 : 0), mr.ReturnType.FullName)
+                            : ins.OpCode.Code switch
+                            {
+                                Code.Ldc_R4 => (0, "System.Single"), Code.Ldc_R8 => (0, "System.Double"),
+                                Code.Ldc_I4 => (0, "System.Int32"), Code.Ldc_I8 => (0, "System.Int64"),
+                                _ => throw new InvalidOperationException(where + ": only an ldc, a call or a branch can be replaced"),
+                            };
+                        if (fix.Parameters.Count != pops || ret != push) throw new InvalidOperationException(where + $": the fix must take {pops} values and give {push}");
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = call;
+                        break;
+                    }
+                    case "InsertBefore":
+                    case "InsertAfter":
+                    {
+                        bool same = fix.Parameters.Count == 1 && fix.Parameters[0].ParameterType.FullName == ret;
+                        if (!(fix.Parameters.Count == 0 && ret == "System.Void") && !same)
+                            throw new InvalidOperationException(where + ": the fix must take and give nothing, or take and give one value of a type");
+                        if (kind == "InsertBefore") il.InsertBefore(ins, il.Create(OpCodes.Call, call));
+                        else il.InsertAfter(ins, il.Create(OpCodes.Call, call));
+                        break;
+                    }
+                    default: throw new InvalidOperationException(where + ": no edit kind " + kind);
+                }
+                n++;
+            }
+            Mono.Cecil.Rocks.MethodBodyRocks.OptimizeMacros(body);
+            Console.WriteLine($"IL edits: {m.DeclaringType.FullName}::{m.Name}: {string.Join(", ", plan.Select(p => p.Fix.Name).Distinct())}");
+        }
+        return n;
+    }
+
+    static List<int> IlMatches(List<Instruction> code, string pattern, int from)
+    {
+        var tokens = pattern.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var found = new List<int>();
+        for (int i = from; i + tokens.Length <= code.Count; i++)
+        {
+            int k = 0;
+            while (k < tokens.Length && IlTokenMatches(code[i + k], tokens[k])) k++;
+            if (k == tokens.Length) found.Add(i);
+        }
+        return found;
+    }
+
+    static bool IlTokenMatches(Instruction ins, string token)
+    {
+        int sp = token.IndexOf(' ');
+        string op = sp < 0 ? token : token[..sp], name = ins.OpCode.Name;
+        if (op.EndsWith('*') ? !name.StartsWith(op[..^1], StringComparison.Ordinal) : name != op) return false;
+        if (sp < 0) return true;
+        string want = token[(sp + 1)..].Trim();
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        return ins.Operand switch
+        {
+            MemberReference mr => mr.FullName.Contains(want.Trim('*'), StringComparison.Ordinal),
+            string s => s == want,
+            float f => f.ToString(inv) == want,
+            double d => d.ToString(inv) == want,
+            int v => v.ToString(inv) == want,
+            sbyte v => v.ToString(inv) == want,
+            long v => v.ToString(inv) == want,
+            _ => false,
+        };
     }
 
     static int CacheEnumNames(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)

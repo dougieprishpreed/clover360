@@ -16,6 +16,26 @@ namespace Clover360.Fixes
     }
 
     /// <summary>
+    /// A small edit inside a game method's IL (the patcher's fixes pass; for a coroutine, its MoveNext): at the instruction
+    /// At of the first instruction run matching Pattern (after the run matching After, if given), a call of this static
+    /// method. Kind: "Replace" (an ldc or a call: this method gives the same values; a conditional branch: this method
+    /// takes its two values and says whether to branch), "InsertBefore" or "InsertAfter" (this method takes nothing, or
+    /// takes the stack's top value and gives it back). The build fails if the pattern is not found.
+    /// </summary>
+    [AttributeUsage(AttributeTargets.Method, AllowMultiple = true)]
+    public sealed class IlEditAttribute : Attribute
+    {
+        public IlEditAttribute(string type, string method, string pattern) { Type = type; Method = method; Pattern = pattern; }
+        public string Type { get; }
+        public string Method { get; }
+        public string Pattern { get; }
+        public int At { get; set; }
+        public string Kind { get; set; }
+        public string After { get; set; }
+        public bool All { get; set; }
+    }
+
+    /// <summary>
     /// CloverPit's own methods, as the port runs them: the same rules and results, cheaper or without an overflow
     /// (CloverPlusPlus's fixes that the port needed, written for the port). Only the game's public API is used:
     /// Assembly-CSharp keeps its visibility.
@@ -300,7 +320,34 @@ namespace Clover360.Fixes
             bool changed = tmp != null && !string.Equals(tmp.text, self.text, StringComparison.Ordinal);
             textAnimatorUpdate(self);
             if (changed && sameFrameText && string.Equals(tmp.text, self.text, StringComparison.Ordinal)) textAnimatorUpdate(self);
+            if (!inLatePass) ranThisFrame.Add(self);
         }
+
+        /// <summary>
+        /// After the frame's Updates (the engine's PlayerLoop.AfterUpdate, set by the player): the TextAnimators whose Update
+        /// ran before something changed their text this frame (the store's inspector sets its texts in its own Update,
+        /// after theirs): updated again now, so the new text is on the mesh this frame, not the next. The store's charm
+        /// description box came a frame before its text, on two slow frames (rp16). Animators the engine left out this frame
+        /// (a world text off the view) are not on the list.
+        /// </summary>
+        public static void TextAnimatorLatePass()
+        {
+            if (!sameFrameText || ranThisFrame.Count == 0) { ranThisFrame.Clear(); return; }
+            inLatePass = true;
+            try
+            {
+                for (int i = 0; i < ranThisFrame.Count; i++)
+                {
+                    var a = ranThisFrame[i];
+                    if (a == null || !a.isActiveAndEnabled) continue;
+                    var tmp = a.tmproText;
+                    if (tmp != null && !string.Equals(tmp.text, a.text, StringComparison.Ordinal)) TextAnimator_Update(a);
+                }
+            }
+            finally { inLatePass = false; ranThisFrame.Clear(); }
+        }
+        static readonly List<Febucci.UI.TextAnimator> ranThisFrame = new List<Febucci.UI.TextAnimator>();
+        static bool inLatePass;
         static Action<Febucci.UI.TextAnimator> textAnimatorUpdate;
         static readonly bool sameFrameText = Environment.GetEnvironmentVariable("U360_TEXT_SAMEFRAME") != "0";
 

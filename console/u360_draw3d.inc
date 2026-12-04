@@ -79,9 +79,11 @@ static struct {
 /* The draw's PS1Shader depth offset factor (Offset [_Offset], 1: PSXEffects' polygonInaccuracy), for vertex3d */
 static float vtx_poly;
 
-/* PS1Shader's depth offset: Unity's slope bias (factor x the depth's steepest change a pixel) as a pull of the vertex toward
- * the eye along its own ray, by factor x pixel angle x tan(the angle between its normal and the ray) of its distance: the
- * screen position stays, the depth moves as the bias would (the console has no depth bias). u360_mesh.vert's arithmetic. */
+/* PS1Shader's depth offset: Unity's slope bias (factor x the depth's steepest change a pixel), which pushes a polygon
+ * away from the camera, as a move of the vertex away from the eye along its own ray, by factor x pixel angle x tan(the
+ * angle between its normal and the ray) of its distance: the screen position stays, the depth moves as the bias would
+ * (the console has no depth bias). u360_mesh.vert's arithmetic. The first build pulled toward the eye: the slot
+ * machine's soft shadow on the desk and the "20%" painted by the magazines flickered as the view moved (rp16). */
 static float poly_pull(float factor, float pix, float wx, float wy, float wz, float nx, float ny, float nz, const float* eye) {
     float rx = wx - eye[0], ry = wy - eye[1], rz = wz - eye[2];
     float r2 = rx * rx + ry * ry + rz * rz;
@@ -432,7 +434,7 @@ static void vertex3d(u360_vertex3d* o, const float* mvp, const float* w, const f
         s = poly_pull(vtx_poly, env3d.pix, wx, wy, wz, nx, ny, nz, env3d.eye);
         for (i = 0; i < 4; i++)
             ec[i] = env3d.vp[i] * env3d.eye[0] + env3d.vp[4 + i] * env3d.eye[1] + env3d.vp[8 + i] * env3d.eye[2] + env3d.vp[12 + i];
-        cx += (ec[0] - cx) * s; cy += (ec[1] - cy) * s; cz += (ec[2] - cz) * s; cw += (ec[3] - cw) * s;
+        cx -= (ec[0] - cx) * s; cy -= (ec[1] - cy) * s; cz -= (ec[2] - cz) * s; cw -= (ec[3] - cw) * s;
     }
     o->x = cx; o->y = cy; o->z = cz; o->w = cw;
     o->u = uv ? uv[0] : 0.0f;
@@ -524,7 +526,7 @@ static void gpu_vs_ref(const float* D, const float* E, const float* pos, const f
     {
         /* PS1Shader's depth offset (D 41 the factor, E 96-99 the eye and pixel angle, E 100-103 the eye's clip position) */
         float pull = poly_pull(D[41], E[99], wx, wy, wz, nx, ny, nz, E + 96);
-        cx += (E[100] - cx) * pull; cy += (E[101] - cy) * pull; cz += (E[102] - cz) * pull; cw += (E[103] - cw) * pull;
+        cx -= (E[100] - cx) * pull; cy -= (E[101] - cy) * pull; cz -= (E[102] - cz) * pull; cw -= (E[103] - cw) * pull;
     }
     out[0] = cx; out[1] = cy; out[2] = cz; out[3] = cw;
     for (i = 0; i < 4; i++) out[4 + i] = c[i] < 0.0f ? 0.0f : c[i] > 1.0f ? 1.0f : c[i];
