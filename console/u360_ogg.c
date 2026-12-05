@@ -43,6 +43,7 @@ typedef struct u360_ogg {
     int borrowed;        /* its bytes are a kept clip's (cache_borrow), given back at its close */
     int seek_asked;      /* ogg_seek while loading: where to start once it's open */
     U32 seek_frame;
+    int pcm_used;        /* decoded whole once (pcm_decode): not parked at its close */
 } u360_ogg;
 
 static u360_ogg oggs[OGG_MAX];
@@ -644,6 +645,132 @@ void i4_u36011_oggX5Fpreload(wasmModuleInstance* inst, U32 path, U32 len, U32 ba
     srt_mutex_unlock(load_lock);
 }
 
+/* Parked decoders. A streamed clip (longer than the engine's StreamOver) is opened at each play and closed when
+ * it ends, and each open set its decoder up again from the clip's headers (stb_vorbis's codebooks and Huffman
+ * tables, mallocs and a sort): the slot machine's longer sounds at every spin and the charms' as they trigger,
+ * part of the 100-150 ms frames at each auto spin on the console (rp17). A streamed clip's decoder closed on the
+ * game's thread is parked with its bytes (its own, or a kept clip's still borrowed) and the clip's next open takes
+ * it back, at its start: every open is followed by a seek to where the voice starts (ogg_seek; 0 is
+ * stb_vorbis_seek_start), so the samples are the ones a fresh decoder gives. The oldest go first (closed, their
+ * bytes to the cache as at a close). */
+enum { PARK_MAX = 8, PARK_CLIP_MAX = 512 * 1024, PARK_OWN_BYTES = 2 * 1024 * 1024 };
+typedef struct ogg_parked {
+    stb_vorbis* v;
+    unsigned char* data;
+    int size, file, borrowed, channels;
+    unsigned offset, age;
+} ogg_parked;
+static ogg_parked parked[PARK_MAX];
+static unsigned park_clock, park_own_bytes, park_reused, park_opened;
+
+static void park_drop(int i) {
+    ogg_parked* p = &parked[i];
+    stb_vorbis_close(p->v);
+    if (p->borrowed) cache_return(p->file, p->offset);
+    else {
+        park_own_bytes -= (unsigned)p->size;
+        cache_put(p->data, p->size, p->file, p->offset);
+    }
+    p->v = NULL;
+    p->data = NULL;
+}
+
+/* A streamed clip's decoder at its close (the game's thread, the mixer held, the voices carried on with it
+ * forgotten): parked, or 0 when it can't be (then closed as before). */
+static int park_take(U32 h) {
+    u360_ogg* o = &oggs[h];
+    int i, slot = -1;
+    if (o->v == NULL || o->pcm_used || o->pcm_owner >= 0 || o->file < 0 || o->size > PARK_CLIP_MAX || o->loading) return 0;
+    for (;;) {
+        int oldest = -1;
+        slot = -1;
+        for (i = 0; i < PARK_MAX; i++) {
+            if (parked[i].v == NULL) {
+                if (slot < 0) slot = i;
+            } else if (oldest < 0 || parked[i].age < parked[oldest].age)
+                oldest = i;
+        }
+        if (slot >= 0 && (o->borrowed || park_own_bytes + (unsigned)o->size <= PARK_OWN_BYTES)) break;
+        if (oldest < 0) return 0;
+        park_drop(oldest);
+    }
+    ogg_lock(h);
+    parked[slot].v = o->v;
+    parked[slot].data = o->data;
+    parked[slot].size = o->size;
+    parked[slot].file = o->file;
+    parked[slot].offset = o->offset;
+    parked[slot].borrowed = o->borrowed;
+    parked[slot].channels = o->channels;
+    parked[slot].age = ++park_clock;
+    if (!o->borrowed) park_own_bytes += (unsigned)o->size;
+    free(o->ring);
+    free(o->sbuf);
+    o->ring = NULL;
+    o->sbuf = NULL;
+    o->v = NULL;
+    o->data = NULL;
+    o->borrowed = 0;
+    o->pcm_owner = -1;
+    o->close_asked = 0;
+    ogg_unlock(h);
+    return 1;
+}
+
+/* The clip's parked decoder into handle h (opened as by ogg_open), or 0 if none is parked. */
+static int park_give(int h, const U8* path, U32 len, U32 info) {
+    u360_pack_entry e;
+    U32 slash = len, end = len;
+    unsigned length;
+    stb_vorbis_info vi;
+    int i;
+    ogg_parked p;
+    while (slash > 0 && path[slash - 1] != '/') slash--;
+    if (end - slash > 4 && memcmp(path + end - 4, ".ogg", 4) == 0) end -= 4;
+    if (!u360_pack_find(audio_pack, (const char*)path + slash, end - slash, &e)) return 0;
+    for (i = 0; i < PARK_MAX; i++)
+        if (parked[i].v != NULL && parked[i].file == e.file && parked[i].offset == e.offset && parked[i].size == (int)e.size) break;
+    if (i == PARK_MAX) return 0;
+    p = parked[i];
+    parked[i].v = NULL;
+    parked[i].data = NULL;
+    if (!p.borrowed) park_own_bytes -= (unsigned)p.size;
+    stb_vorbis_seek_start(p.v);
+    vi = stb_vorbis_get_info(p.v);
+    length = stb_vorbis_stream_length_in_samples(p.v);
+    if (length >= AHEAD_MIN_LENGTH) ahead_start();
+    ogg_lock((U32)h);
+    oggs[h].v = p.v;
+    oggs[h].data = p.data;
+    oggs[h].borrowed = p.borrowed;
+    oggs[h].size = p.size;
+    oggs[h].file = p.file;
+    oggs[h].offset = p.offset;
+    oggs[h].channels = vi.channels;
+    oggs[h].head = oggs[h].count = 0;
+    oggs[h].ended = 0;
+    oggs[h].sstart = oggs[h].sframes = 0;
+    oggs[h].ring = length >= AHEAD_MIN_LENGTH && ahead_state > 0
+                       ? (float*)malloc((size_t)AHEAD_FRAMES * vi.channels * sizeof(float)) : NULL;
+    ogg_unlock((U32)h);
+    if (oggs[h].ring != NULL) ahead_wake();
+    put_u32(srt_mem_ptr(info), (U32)vi.channels);
+    put_u32(srt_mem_ptr(info) + 4, (U32)vi.sample_rate);
+    put_u32(srt_mem_ptr(info) + 8, (U32)length);
+    park_reused++;
+    return 1;
+}
+
+/* Parked decoders and how often an open took one (the audio memory line). */
+void u360_audio_parked(unsigned out[3]) {
+    int i;
+    out[0] = 0;
+    for (i = 0; i < PARK_MAX; i++)
+        if (parked[i].v != NULL) out[0]++;
+    out[1] = park_reused;
+    out[2] = park_opened;
+}
+
 U32 i4_u3608_oggX5Fopen(wasmModuleInstance* inst, U32 path, U32 len, U32 info) {
     char full[1024];
     size_t root = strlen(ogg_root);
@@ -675,10 +802,13 @@ U32 i4_u3608_oggX5Fopen(wasmModuleInstance* inst, U32 path, U32 len, U32 info) {
     oggs[h].pcm_owner = -1;
     oggs[h].close_asked = 0;
     oggs[h].borrowed = 0;
+    oggs[h].pcm_used = 0;
     if (audio_pack == -2) audio_pack = u360_pack_open(ogg_root, "AUDIO");
     oggs[h].file = -1;
     oggs[h].offset = 0;
     if (audio_pack >= 0) {
+        if (park_give(h, srt_mem_ptr(path), len, info)) return (U32)h;
+        park_opened++;
         if (open_async(h, srt_mem_ptr(path), len, info)) return (U32)h;
         data = read_packed(srt_mem_ptr(path), len, &size, &oggs[h].file, &oggs[h].offset, &borrowed);
         if (data == NULL) return (U32)-1;
@@ -860,7 +990,7 @@ void i4_u3609_oggX5Fclose(wasmModuleInstance* inst, U32 h) {
         game_unlock();
         return;
     }
-    ogg_close_now(h);
+    if (!park_take(h)) ogg_close_now(h);
     game_unlock();
 }
 
@@ -1017,6 +1147,7 @@ U32 i4_u36010_pcmX5Fdecode(wasmModuleInstance* inst, U32 h, U32 out) {
     pcms[id].decoded = 0;
     pcms[id].h = (int)h;
     o->pcm_owner = id;
+    o->pcm_used = 1;
     pcm_pending++;
     /* its first frames now (all of a short clip), the rest as it plays (pcm_more) */
     pcm_more(id, u360_pcm_whole || length <= 2 * PCM_FIRST_FRAMES ? length : PCM_FIRST_FRAMES);

@@ -4106,8 +4106,11 @@ void host_report() {
          g_audio_underruns, (unsigned)(u360_mix_carried() / 48), g_tweens_drawn);
     unsigned am[7];
     u360_audio_memory(am);
-    diagf("audio memory: %u clips decoded %u KB (peak %u), compressed %u KB open + %u KB kept, stream buffers %u KB, %u decoders",
-         am[0], am[1], am[2], am[3], am[4], am[5], am[6]);
+    unsigned ap[3];
+    u360_audio_parked(ap);
+    diagf("audio memory: %u clips decoded %u KB (peak %u), compressed %u KB open + %u KB kept, stream buffers %u KB, %u decoders "
+         "(%u parked; %u opens took a parked one, %u opened anew)",
+         am[0], am[1], am[2], am[3], am[4], am[5], am[6], ap[0], ap[1], ap[2]);
     g_renderer->gpu_wait_ms = g_renderer->present_ms = 0;
     g_report_due = false;
 }

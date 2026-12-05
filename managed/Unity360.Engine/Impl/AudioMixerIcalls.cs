@@ -63,15 +63,45 @@ namespace Unity360.Engine
 
         static float F(object v) => v switch { float f => f, double d => (float)d, long l => l, _ => 0f };
 
-        public static uint Crc32(string s)
+        /// <summary>CRC-32 of s's UTF-8 bytes (Unity's path and property hashes).</summary>
+        public static uint Crc32(string s) => ~Crc32Update(0xFFFFFFFFu, s);
+
+        // The same CRC a byte at a time from a table, without the UTF-8 copy for an ASCII string: an animator's
+        // activation hashed every path it walked, bit by bit after a copy (each reel symbol at every spin, rp17).
+        static readonly uint[] crcTable = MakeCrcTable();
+        static uint[] MakeCrcTable()
         {
-            uint c = 0xFFFFFFFFu;
-            foreach (byte b in System.Text.Encoding.UTF8.GetBytes(s))
+            var t = new uint[256];
+            for (uint n = 0; n < 256; n++)
             {
-                c ^= b;
+                uint c = n;
                 for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (uint)-(int)(c & 1));
+                t[n] = c;
             }
-            return ~c;
+            return t;
+        }
+
+        /// <summary>The CRC-32 state (not yet inverted) carried on over s's UTF-8 bytes.</summary>
+        public static uint Crc32Update(uint c, string s)
+        {
+            var t = crcTable;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char ch = s[i];
+                if (ch >= 0x80) return Crc32Utf8(c, s, i);
+                c = t[(c ^ ch) & 0xFF] ^ (c >> 8);
+            }
+            return c;
+        }
+
+        /// <summary>The CRC-32 state carried on over one ASCII character.</summary>
+        public static uint Crc32Update(uint c, char ascii) => crcTable[(c ^ ascii) & 0xFF] ^ (c >> 8);
+
+        // from the first character past ASCII (the ones before it are whole UTF-8 characters of one byte each)
+        static uint Crc32Utf8(uint c, string s, int from)
+        {
+            foreach (byte b in System.Text.Encoding.UTF8.GetBytes(s.Substring(from))) c = crcTable[(c ^ b) & 0xFF] ^ (c >> 8);
+            return c;
         }
 
         public static MixerState Mixer(AudioMixer m)

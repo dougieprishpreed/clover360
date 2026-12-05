@@ -82,9 +82,10 @@ namespace Unity360.Engine
         {
             // The whole subtree is recorded first: a grandchild's anchoredPosition
             // depends on its parent's rect, which this change may resize.
-            var snap = Snapshot(this);
+            var snap = SnapshotPooled(this);
             change();
             Restore(snap, 0, true);
+            Recycle(snap);
         }
 
         /// <summary>Unity's OnRectTransformDimensionsChange (UGUI graphics and layout react to it).</summary>
@@ -108,17 +109,40 @@ namespace Unity360.Engine
         public static List<(NRectTransform t, Vector2 ap, Vector2 size)> Snapshot(NTransform root)
         {
             var list = new List<(NRectTransform, Vector2, Vector2)>();
-            void Walk(NTransform t, bool top)
-            {
-                var r = t as NRectTransform;
-                if (r != null) list.Add((r, r.AnchoredPosition, r.Size));
-                // Only a stretching rect's size follows its parent, so only its children can move.
-                if (top || r == null || r.AnchorMin != r.AnchorMax)
-                    foreach (var c in t.Children) Walk(c, false);
-            }
-            Walk(root, true);
+            SnapWalk(list, root, true);
             return list;
         }
+
+        static void SnapWalk(List<(NRectTransform t, Vector2 ap, Vector2 size)> list, NTransform t, bool top)
+        {
+            var r = t as NRectTransform;
+            if (r != null) list.Add((r, r.AnchoredPosition, r.Size));
+            // Only a stretching rect's size follows its parent, so only its children can move.
+            if (top || r == null || r.AnchorMin != r.AnchorMax)
+            {
+                var children = t.Children;
+                for (int i = 0; i < children.Count; i++) SnapWalk(list, children[i], false);
+            }
+        }
+
+        /// <summary>
+        /// Snapshot into a list from a pool (Recycle it after its Restore): SetParent made a list and a closure at every
+        /// call (the reel symbols moved at each spin; 1.2 MB of lists a jackpot run's half minute, rp17). A pool, not one
+        /// list: a Restore's OnRectTransformDimensionsChange can reparent again.
+        /// </summary>
+        public static List<(NRectTransform t, Vector2 ap, Vector2 size)> SnapshotPooled(NTransform root)
+        {
+            var list = snapPool.Count > 0 ? snapPool.Pop() : new List<(NRectTransform, Vector2, Vector2)>();
+            SnapWalk(list, root, true);
+            return list;
+        }
+
+        public static void Recycle(List<(NRectTransform t, Vector2 ap, Vector2 size)> list)
+        {
+            list.Clear();
+            if (snapPool.Count < 16 && list.Capacity <= 4096) snapPool.Push(list);
+        }
+        static readonly Stack<List<(NRectTransform t, Vector2 ap, Vector2 size)>> snapPool = new Stack<List<(NRectTransform t, Vector2 ap, Vector2 size)>>();
 
         /// <summary>Re-apply a Snapshot (from entry <paramref name="from"/> on) after the hierarchy moved.</summary>
         public static void Restore(List<(NRectTransform t, Vector2 ap, Vector2 size)> snap, int from, bool notify)
@@ -190,6 +214,14 @@ namespace Unity360.Engine
         public bool IsRoot => Parent == null;
 
         /// <summary>Unity sizes a screen-space root canvas to its screen or camera every frame.</summary>
+        // The canvas's rect driven to the screen (apart: FitRoot's every call made the change's closure at its start,
+        // changed or not; each root canvas each frame, 2 MB a jackpot run's half minute, rp17)
+        static void Refit(NRectTransform rt, Vector2 size) => rt.Change(() =>
+        {
+            rt.AnchorMin = Vector2.zero; rt.AnchorMax = Vector2.zero; rt.SizeDelta = size;
+            rt.Pivot = new Vector2(0.5f, 0.5f);   // driven by the canvas
+        });
+
         public void FitRoot()
         {
             if (!IsRoot || Mode == RenderMode.WorldSpace || !(GameObject.Transform is NRectTransform rt)) return;
@@ -198,11 +230,7 @@ namespace Unity360.Engine
             float sf = ScaleFactor <= 0 ? 1f : ScaleFactor;
             var size = new Vector2(px.width / sf, px.height / sf);
             if (rt.AnchorMin != Vector2.zero || rt.AnchorMax != Vector2.zero || rt.SizeDelta != size || rt.Pivot != new Vector2(0.5f, 0.5f))
-                rt.Change(() =>
-                {
-                    rt.AnchorMin = Vector2.zero; rt.AnchorMax = Vector2.zero; rt.SizeDelta = size;
-                    rt.Pivot = new Vector2(0.5f, 0.5f);   // driven by the canvas
-                });
+                Refit(rt, size);
             Vector3 pos; Quaternion rot; float scale;
             if (cam == null)
             {

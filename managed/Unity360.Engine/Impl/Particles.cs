@@ -689,11 +689,28 @@ namespace Unity360.Engine
             }
         }
 
+        // Without a closure and its delegate per call (each charm's EffectScript asks every frame: 6 MB a jackpot run's
+        // half minute, rp17), and done at the first system alive (Alive only reads).
         internal static bool AnyAlive(IntPtr self, bool withChildren)
         {
-            bool alive = false;
-            Each(self, withChildren, p => { if (p.Alive) alive = true; });
-            return alive;
+            var ps = Ps(self);
+            if (ps == null) return false;
+            if (ps.Alive) return true;
+            return withChildren && ps.GameObject != null && AliveBelow(ps.GameObject.Transform);
+        }
+
+        static bool AliveBelow(NTransform t)
+        {
+            var children = t.Children;
+            for (int i = 0; i < children.Count; i++)
+            {
+                var ch = children[i];
+                if (ch.GameObject == null) continue;
+                var comps = ch.GameObject.Components;
+                for (int k = 0; k < comps.Count; k++) if (comps[k] is NParticleSystem p && p.Alive) return true;
+                if (AliveBelow(ch)) return true;
+            }
+            return false;
         }
     }
 

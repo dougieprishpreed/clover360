@@ -246,14 +246,17 @@ namespace Unity360.Engine
             foreach (var a in l)
             {
                 if (a.Type != 0) continue;
-                foreach (var n in new[] { a.Pos, a.AltPos })
-                {
-                    int c = Code(n);
-                    if (c < 0) continue;
-                    if (edge == 0 ? Key(c) : edge > 0 ? KeyPressed(c) : KeyReleased(c)) return true;
-                }
+                // its two keys in turn (an array of the two was made per axis at every ask: Rewired asks every frame)
+                if (ButtonKey(a.Pos, edge) || ButtonKey(a.AltPos, edge)) return true;
             }
             return false;
+        }
+
+        static bool ButtonKey(string n, int edge)
+        {
+            int c = Code(n);
+            if (c < 0) return false;
+            return edge == 0 ? Key(c) : edge > 0 ? KeyPressed(c) : KeyReleased(c);
         }
 
         /// <summary>The names as Unity lists them: one array kept while the same pads are connected (Rewired asks every fixed step).</summary>

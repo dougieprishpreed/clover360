@@ -822,8 +822,13 @@ namespace Unity360.Engine
         public int[] Ints = new int[0];
         public bool[] Bools = new bool[0];
         // Bound targets and their default values (write defaults).
-        readonly Dictionary<(uint path, uint attr, int type, int custom, Type script), Target> targets = new Dictionary<(uint, uint, int, int, Type), Target>();
+        Dictionary<(uint path, uint attr, int type, int custom, Type script), Target> targets = new Dictionary<(uint, uint, int, int, Type), Target>();
         readonly List<Target> controlled = new List<Target>();
+        // The targets of the two binds before this one (Rebind turns them round): the older one's are made over for this
+        // bind's same keys, where every activation made all its targets new (each reel symbol at every spin: 4 MB a
+        // jackpot run's half minute, rp17). The last bind's stay as they were: a write going on as the animator was
+        // activated again (a script told of its value) goes on with those.
+        Dictionary<(uint path, uint attr, int type, int custom, Type script), Target> lastTargets, spareTargets;
 
         public sealed class StatePlay
         {
@@ -899,6 +904,13 @@ namespace Unity360.Engine
         public void Rebind(bool keepState)
         {
             if (TraceName != null && GameObject != null && GameObject.Name.Contains(TraceName)) Log.Line($"TRACE animator {GameObject.Name} Rebind(keep={keepState}) frame {Clock.FrameCount} {Environment.StackTrace}");
+            if (targets.Count > 0)
+            {
+                var fresh = spareTargets ?? new Dictionary<(uint, uint, int, int, Type), Target>();
+                spareTargets = lastTargets;
+                lastTargets = targets;
+                targets = fresh;
+            }
             targets.Clear();
             clipTargets.Clear();
             controlled.Clear();
@@ -924,8 +936,17 @@ namespace Unity360.Engine
             }
             Mirror();
             // Every property any clip of the controller animates is under the animator's control.
-            foreach (var c in Data.Clips)
-                if (c != null) foreach (var b in c.Bindings) Bind(b);
+            bool walk = pathWalkOwner == null && GameObject != null;
+            if (walk) { pathWalkOwner = this; pathSeen.Clear(); pathStack.Clear(); pathStack.Add((GameObject.Transform, 0, 0xFFFFFFFFu, true)); }
+            try
+            {
+                foreach (var c in Data.Clips)
+                    if (c != null) foreach (var b in c.Bindings) Bind(b);
+            }
+            finally
+            {
+                if (walk) { pathWalkOwner = null; pathSeen.Clear(); pathStack.Clear(); }
+            }
         }
 
         int Entry(ControllerData.Machine m)
@@ -1584,24 +1605,55 @@ namespace Unity360.Engine
         };
         static readonly HashSet<string> unboundLogged = new HashSet<string>();
 
+        /// <summary>
+        /// The first object below the animator, in the walk's order (each child, then the objects below it, then the
+        /// next child), whose path from the animator hashes to path. Rebind walks once for all its bindings, going on
+        /// from where the last lookup stopped; each binding walked from the top before, joining and hashing each path's
+        /// string on the way (every reel symbol's activation at each spin: part of a 100-150 ms frame on the console, rp17).
+        /// </summary>
         NTransform PathTarget(uint path)
         {
             var root = GameObject.Transform;
             if (path == 0) return root;
-            NTransform found = null;
-            void Walk(NTransform t, string prefix)
+            if (!ReferenceEquals(pathWalkOwner, this)) return PathWalk(root, 0xFFFFFFFFu, true, path);
+            if (pathSeen.TryGetValue(path, out var seen)) return seen;
+            while (pathStack.Count > 0)
             {
-                foreach (var c in t.Children)
-                {
-                    if (found != null) return;
-                    string p = prefix.Length == 0 ? c.GameObject.Name : prefix + "/" + c.GameObject.Name;
-                    if (Icalls.Crc32(p) == path) { found = c; return; }
-                    Walk(c, p);
-                }
+                int top = pathStack.Count - 1;
+                var (t, next, crc, empty) = pathStack[top];
+                if (next >= t.Children.Count) { pathStack.RemoveAt(top); continue; }
+                pathStack[top] = (t, next + 1, crc, empty);
+                var c = t.Children[next];
+                string name = c.GameObject.Name;
+                // the path is the name alone under an empty path, else the parent's path, "/" and the name
+                uint cc = empty ? Icalls.Crc32Update(0xFFFFFFFFu, name) : Icalls.Crc32Update(Icalls.Crc32Update(crc, '/'), name);
+                bool ce = empty && name.Length == 0;
+                pathSeen.TryAdd(~cc, c);
+                pathStack.Add((c, 0, cc, ce));
+                if (~cc == path) return c;
             }
-            Walk(root, "");
-            return found;
+            return null;
         }
+
+        // The same walk for one lookup (a binding made after Rebind, when a clip first plays).
+        static NTransform PathWalk(NTransform t, uint crc, bool empty, uint path)
+        {
+            for (int i = 0; i < t.Children.Count; i++)
+            {
+                var c = t.Children[i];
+                string name = c.GameObject.Name;
+                uint cc = empty ? Icalls.Crc32Update(0xFFFFFFFFu, name) : Icalls.Crc32Update(Icalls.Crc32Update(crc, '/'), name);
+                if (~cc == path) return c;
+                var f = PathWalk(c, cc, empty && name.Length == 0, path);
+                if (f != null) return f;
+            }
+            return null;
+        }
+
+        // Rebind's walk below its animator (one Rebind at a time: the owner's lookups go on from where it stopped)
+        static NAnimator pathWalkOwner;
+        static readonly Dictionary<uint, NTransform> pathSeen = new Dictionary<uint, NTransform>();
+        static readonly List<(NTransform t, int next, uint crc, bool empty)> pathStack = new List<(NTransform, int, uint, bool)>();
 
         // Each clip's bindings' targets in the clip's order, kept until Rebind (as targets is): Accumulate looked each
         // up by its five-part key every frame (3% of host_native's room frame, the hash of a Type included).
@@ -1625,7 +1677,16 @@ namespace Unity360.Engine
         // The first binding of a curve (kept apart: its lambdas allocate on every call of the method holding them).
         Target BindNew(ClipData.Binding b, (uint, uint, int, int, Type) key)
         {
-            var tg = new Target { B = b };
+            Target tg;
+            if (spareTargets != null && spareTargets.Remove(key, out tg))
+            {
+                // made over as new
+                tg.Transform = null; tg.Component = null; tg.Field = null; tg.DefaultObj = null; tg.Obj = null; tg.Clip = null;
+                tg.Written = false; tg.Unbound = null; tg.Set = null; tg.SetObj = null; tg.Notify = null; tg.Get = null; tg.GetObj = null;
+                Array.Clear(tg.Default); Array.Clear(tg.Value);
+                tg.B = b;
+            }
+            else tg = new Target { B = b };
             targets[key] = tg;
             var tr = PathTarget(b.Path);
             if (tr == null) { tg.Unbound = "path " + b.Path; return tg; }

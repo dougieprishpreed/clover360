@@ -138,20 +138,49 @@ namespace Unity360.Engine
         /// </summary>
         static void ActivateTree(NTransform t)
         {
-            var behaviours = new List<NBehaviour>();
+            var behaviours = spareBehaviours.Count > 0 ? spareBehaviours.Pop() : new List<NBehaviour>();
             Collect(t, behaviours);
             Wake(behaviours);
+            behaviours.Clear();
+            spareBehaviours.Push(behaviours);
         }
 
         static void Collect(NTransform t, List<NBehaviour> behaviours)
         {
             var go = t.GameObject;
             if (!go.ActiveSelf) return;
-            foreach (var c in go.Components.ToArray())
-                if (c is NBehaviour b) behaviours.Add(b);
-                else Builtins.OnActivated(c, true);
-            foreach (var child in t.Children.ToArray()) Collect(child, behaviours);
+            var comps = Snapshot(go.Components);
+            for (int i = 0; i < comps.Count; i++)
+                if (comps[i] is NBehaviour b) behaviours.Add(b);
+                else Builtins.OnActivated(comps[i], true);
+            Recycle(comps);
+            var children = Snapshot(t.Children);
+            for (int i = 0; i < children.Count; i++) Collect(children[i], behaviours);
+            Recycle(children);
         }
+
+        // The walks' copies of an object's components and children (taken before its calls, which may change them) and
+        // the activations' behaviour lists, from pools: a new array of each at every object of every tree turned on or
+        // off, and a list per activation (each reel symbol spawned at every spin, its outline turned on and off as it
+        // animates; part of the spin start's garbage, rp17). Pools, not one of each: OnEnable and OnDisable activate
+        // and deactivate other trees inside a walk.
+        static readonly Stack<List<NBehaviour>> spareBehaviours = new Stack<List<NBehaviour>>();
+        static readonly Stack<List<NComponent>> spareComps = new Stack<List<NComponent>>();
+        static readonly Stack<List<NTransform>> spareChildren = new Stack<List<NTransform>>();
+        static List<NComponent> Snapshot(List<NComponent> src)
+        {
+            var l = spareComps.Count > 0 ? spareComps.Pop() : new List<NComponent>();
+            l.AddRange(src);
+            return l;
+        }
+        static List<NTransform> Snapshot(List<NTransform> src)
+        {
+            var l = spareChildren.Count > 0 ? spareChildren.Pop() : new List<NTransform>();
+            l.AddRange(src);
+            return l;
+        }
+        static void Recycle(List<NComponent> l) { l.Clear(); spareComps.Push(l); }
+        static void Recycle(List<NTransform> l) { l.Clear(); spareChildren.Push(l); }
 
         static void Wake(List<NBehaviour> behaviours)
         {
@@ -176,17 +205,22 @@ namespace Unity360.Engine
         {
             var go = t.GameObject;
             if (!top && !go.ActiveSelf) return;   // was inactive already
-            foreach (var c in go.Components.ToArray())
+            var comps = Snapshot(go.Components);
+            for (int i = 0; i < comps.Count; i++)
             {
+                var c = comps[i];
                 if (c is NBehaviour b)
                 {
-                    if (b.Awoken && b.Enabled) Behaviours.Send(b, b.Messages.OnDisable);
+                    Behaviours.Deactivate(b, b.Awoken && b.Enabled, "deactivate");
                     // A GameObject going inactive stops its behaviours' coroutines.
                     Coroutines.StopAll(b);
                 }
                 else Builtins.OnActivated(c, false);
             }
-            foreach (var child in t.Children.ToArray()) DeactivateTree(child, false);
+            Recycle(comps);
+            var children = Snapshot(t.Children);
+            for (int i = 0; i < children.Count; i++) DeactivateTree(children[i], false);
+            Recycle(children);
         }
 
         /// <summary>Unity's end-of-frame destruction of a GameObject or component.</summary>
@@ -210,7 +244,7 @@ namespace Unity360.Engine
             {
                 if (c is NBehaviour b)
                 {
-                    if (active && b.Awoken && b.Enabled) Behaviours.Send(b, b.Messages.OnDisable);
+                    Behaviours.Deactivate(b, active && b.Awoken && b.Enabled, "destroy");
                     if (b.Awoken) Behaviours.Send(b, b.Messages.OnDestroy);
                     Coroutines.StopAll(b);
                 }
@@ -227,7 +261,7 @@ namespace Unity360.Engine
         {
             if (c is NBehaviour b)
             {
-                if (c.GameObject.ActiveInHierarchy && b.Awoken && b.Enabled) Behaviours.Send(b, b.Messages.OnDisable);
+                Behaviours.Deactivate(b, c.GameObject.ActiveInHierarchy && b.Awoken && b.Enabled, "destroy component");
                 if (b.Awoken) Behaviours.Send(b, b.Messages.OnDestroy);
                 Coroutines.StopAll(b);
             }
@@ -243,7 +277,7 @@ namespace Unity360.Engine
             for (var p = parent; p != null; p = p.Parent) if (p == t) return;   // no cycles
             bool wasActive = t.GameObject.ActiveInHierarchy;
             Vector3 wp = t.Position; Quaternion wr = t.Rotation; Vector3 ws = t.LossyScale;
-            var layout = NRectTransform.Snapshot(t);
+            var layout = NRectTransform.SnapshotPooled(t);
             if (t.Parent != null) t.Parent.Children.Remove(t);
             else Scenes.RemoveRoot(t.GameObject);
             t.Parent = parent;
@@ -264,6 +298,7 @@ namespace Unity360.Engine
             // Rects keep their anchored positions under the new parent (the moved
             // rect itself only when its local values stay).
             NRectTransform.Restore(layout, worldPositionStays && layout.Count > 0 && layout[0].t == t ? 1 : 0, true);
+            NRectTransform.Recycle(layout);
             t.Invalidate();
             // Activation follows the hierarchy.
             bool nowActive = t.GameObject.ActiveInHierarchy;

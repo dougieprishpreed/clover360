@@ -60,7 +60,7 @@ namespace Unity360.Engine
         public int Layer;
         public string Tag = "Untagged";
         bool activeSelf = true, isAsset, building;
-        public bool ActiveSelf { get => activeSelf; set { if (activeSelf != value) { activeSelf = value; ActiveVersion++; Transform?.CanvasDirty(); } } }
+        public bool ActiveSelf { get => activeSelf; set { if (activeSelf != value) { activeSelf = value; ActiveVersion++; InvalidateChain(); Transform?.CanvasDirty(); } } }
         /// <summary>Scene handle; 0 after DontDestroyOnLoad.</summary>
         public int Scene;
         public bool DontDestroy;
@@ -75,41 +75,61 @@ namespace Unity360.Engine
         public static int ActiveVersion;
         /// <summary>Changes when any GameObject's IsAsset changes (Scene3D's list of scene renderers).</summary>
         public static int AssetVersion;
-        // ActiveInHierarchy's answer while no flag above and no parent changed (it walked up the
-        // hierarchy at every ask: per sprite drawn, behaviour updated and collider queried).
-        bool activeCached;
-        int activeAt = -1, activeHierarchyAt = -1;
 
         public bool ActiveInHierarchy
         {
             get
             {
-                if (activeAt == ActiveVersion && activeHierarchyAt == NTransform.HierarchyVersion) return activeCached;
                 bool on = !isAsset && !building && ActiveChain;
-                activeCached = on;
-                activeAt = ActiveVersion;
-                activeHierarchyAt = NTransform.HierarchyVersion;
+                if (verifyActive) VerifyActive(on);
                 return on;
             }
         }
 
-        bool chainCached;
-        int chainAt = -1, chainHierarchyAt = -1;
+        // U360_VERIFY_ACTIVE=1 (PC check): every answer against a walk to the root; mismatches logged (first 20)
+        static readonly bool verifyActive = Environment.GetEnvironmentVariable("U360_VERIFY_ACTIVE") == "1";
+        static int verifyBad;
+        void VerifyActive(bool on)
+        {
+            bool walk = !isAsset && !building;
+            if (walk && !activeSelf) walk = false;
+            for (var t = Transform?.Parent; walk && t != null && t.GameObject != null; t = t.Parent) if (!t.GameObject.activeSelf) walk = false;
+            if (walk != on && verifyBad++ < 20) Log.Line($"VERIFY ActiveInHierarchy {Name}: kept {on}, walk {walk} (frame {Clock.FrameCount})");
+        }
+
+        bool chainCached, chainValid;
         /// <summary>
-        /// This object and every parent active (ActiveSelf), each object's answer kept for the same versions as above: after
-        /// any activation the next asks walked every object's whole parent chain again (in slot play the pooled symbols
-        /// change a frame in three; 4% of the frame), now only up to the first parent already worked out.
+        /// This object and every parent active (ActiveSelf), each object's answer kept until its own ActiveSelf or the
+        /// ActiveSelf or parent of an object above it changes (InvalidateChain marks that object's subtree). Kept per
+        /// global version before, every activation anywhere made the next asks walk every object's whole parent chain
+        /// again: in a jackpot's pattern display the symbols and effects change several times a frame, and the asks
+        /// (Scene3D's activation lists, every behaviour's update) were 6% of the frame (rp17).
         /// </summary>
         bool ActiveChain
         {
             get
             {
-                if (chainAt == ActiveVersion && chainHierarchyAt == NTransform.HierarchyVersion) return chainCached;
+                if (chainValid) return chainCached;
                 var parent = Transform?.Parent;
                 bool on = activeSelf && (parent == null || parent.GameObject == null || parent.GameObject.ActiveChain);
-                chainCached = on; chainAt = ActiveVersion; chainHierarchyAt = NTransform.HierarchyVersion;
+                chainCached = on; chainValid = true;
                 return on;
             }
+        }
+
+        /// <summary>
+        /// This object's and its subtree's ActiveChain answers worked out again at their next ask. An answer is kept only
+        /// after its parent's (ActiveChain asks up first), so below an object whose answer is not kept none is: the walk
+        /// stops there.
+        /// </summary>
+        public void InvalidateChain()
+        {
+            if (!chainValid) return;
+            chainValid = false;
+            var t = Transform;
+            if (t == null) return;
+            var ch = t.Children;
+            for (int i = 0; i < ch.Count; i++) ch[i].GameObject?.InvalidateChain();
         }
     }
 
@@ -140,7 +160,7 @@ namespace Unity360.Engine
         public Vector3 LocalScale = Vector3.one;
         NTransform parent;
         // (the new parent marked itself: this one may be dirty already, new, and the mark would stop here)
-        public NTransform Parent { get => parent; set { parent?.CanvasDirty(); parent = value; HierarchyVersion++; crDirty = true; value?.CanvasDirty(); } }
+        public NTransform Parent { get => parent; set { parent?.CanvasDirty(); parent = value; HierarchyVersion++; crDirty = true; GameObject?.InvalidateChain(); value?.CanvasDirty(); } }
         /// <summary>
         /// Changes when any transform's parent changes or a rigidbody is added or released:
         /// colliders keep the body they found (NCollider2D.Rigidbody) while it holds.

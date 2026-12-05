@@ -15,6 +15,13 @@ namespace Unity360.Engine
     {
         public MessageSet Messages;
         public bool Awoken, Started, StartQueued;
+        /// <summary>
+        /// OnEnable sent and no OnDisable since (Unity's "added to the manager"): the two messages come in pairs, from
+        /// whichever change comes first. TextMesh Pro's text disables its sprite sub-meshes in its own OnDisable while their
+        /// GameObject goes inactive with it: by flags alone neither path sent theirs, so Graphic.OnDisable never cleared
+        /// their renderers and a reopened store description showed the last charm's icons for a frame (rp17).
+        /// </summary>
+        public bool Live;
         /// <summary>PlayerLoop.OffScreen: -1 not known yet, 0 always updated, 1 a world-space text's TextAnimator (OffCr its renderer).</summary>
         internal int OffKind = -1;
         internal NCanvasRenderer OffCr;
@@ -341,11 +348,27 @@ namespace Unity360.Engine
                 Send(b, b.Messages.Awake);
                 if (b.Destroyed || !b.GameObject.ActiveInHierarchy) return;
             }
-            if (b.Enabled)
+            if (traceLive && b.Enabled && b.Live) Log.Line($"LIVE f{Clock.FrameCount} kept a second OnEnable: {b.Managed?.GetType().Name} on {b.GameObject.Name}");
+            if (b.Enabled && !b.Live)
             {
+                b.Live = true;
                 Send(b, b.Messages.OnEnable);
                 QueueStart(b);
+                BecameLive?.Invoke(b.Managed);
             }
+        }
+
+        /// <summary>After a behaviour's OnEnable (set by the player: the TextAnimators enabled during a frame's Updates).</summary>
+        public static Action<object> BecameLive;
+        static readonly bool traceLive = Environment.GetEnvironmentVariable("U360_TRACE_LIVE") == "1";
+
+        /// <summary>OnDisable for a live behaviour (its OnEnable's pair).</summary>
+        public static void Deactivate(NBehaviour b, bool oldRule = false, string site = null)
+        {
+            if (traceLive && oldRule != b.Live) Log.Line($"LIVE f{Clock.FrameCount} {site}: {(b.Live ? "sends" : "no longer sends")} OnDisable to {b.Managed?.GetType().Name} on {b.GameObject.Name} (awoken {b.Awoken}, started {b.Started}, active {b.GameObject.ActiveInHierarchy})");
+            if (!b.Live) return;
+            b.Live = false;
+            Send(b, b.Messages.OnDisable);
         }
 
         public static void QueueStart(NBehaviour b)
@@ -359,14 +382,8 @@ namespace Unity360.Engine
         {
             if (b.Enabled == value) return;
             b.Enabled = value;
-            if (!b.GameObject.ActiveInHierarchy) return;
-            if (value)
-            {
-                if (!b.Awoken) { Activate(b); return; }
-                Send(b, b.Messages.OnEnable);
-                QueueStart(b);
-            }
-            else Send(b, b.Messages.OnDisable);
+            if (!value) { Deactivate(b, b.GameObject.ActiveInHierarchy, "enabled=false"); return; }
+            if (b.GameObject.ActiveInHierarchy) Activate(b);
         }
 
         public static void Invoke(NBehaviour b, string method, float time, float repeat)

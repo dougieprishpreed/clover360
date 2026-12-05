@@ -235,6 +235,9 @@ void u360_ogg_root(const char* root_dir);
 /* The audio's memory: decoded clips, their KB and peak KB, open and kept compressed KB, stream buffer KB,
  * open decoders (u360_ogg.c). */
 void u360_audio_memory(unsigned out[7]);
+/* Streamed clips' decoders parked at their close for their next play, the opens that took one, the ones opened
+ * anew (u360_ogg.c). */
+void u360_audio_parked(unsigned out[3]);
 /* The platform's audio thread, its output running low before the game's next mix: the last mix's voices
  * mixed on for frames more, straight to u360_plat_audio_native; the frames, or 0 (the game is mixing,
  * or nothing plays). */

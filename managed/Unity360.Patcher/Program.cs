@@ -618,10 +618,40 @@ internal static class Program
         ("Outline", "SmoothNormals"),   // Quick Outline: LINQ grouping of every vertex at each outlined object's Awake
     };
 
+    // Unity's own managed methods whose whole body becomes a call to the engine's Platform method named (an instance
+    // method's receiver first, then its arguments): the same answers without the bindings' copies.
+    static readonly (string type, string method, string target)[] EngineBodyReplacements =
+    {
+        // the name through the out-string binding: a native copy, a new string from it and the copy freed, every ask
+        // (CloverPit asks each frame by name: SurgeryMachine, FanScript, Sound.Find; 11 MB a jackpot run's half minute)
+        ("UnityEngine.Object", "GetName", "ObjectGetName"),
+    };
+
     static int ReplaceBodies(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)
     {
         var platform = engine.MainModule.GetType(EngineNamespace + ".Platform")
             ?? throw new InvalidOperationException("no Platform type in the engine");
+        int done = 0;
+        foreach (var asm in assemblies)
+            foreach (var t in AllTypes(asm.MainModule))
+                foreach (var m in t.Methods)
+                {
+                    if (!m.HasBody || m.HasGenericParameters) continue;
+                    var entry = EngineBodyReplacements.FirstOrDefault(e => e.type == t.FullName && e.method == m.Name);
+                    if (entry.target == null) continue;
+                    var want = (m.HasThis ? new[] { t.FullName } : Array.Empty<string>()).Concat(m.Parameters.Select(q => q.ParameterType.FullName)).ToList();
+                    var target = platform.Methods.FirstOrDefault(x => x.Name == entry.target && x.IsStatic && x.ReturnType.FullName == m.ReturnType.FullName
+                        && x.Parameters.Select(q => q.ParameterType.FullName).SequenceEqual(want));
+                    if (target == null) throw new InvalidOperationException("no Platform." + entry.target + " matching " + m.FullName);
+                    m.Body = new MethodBody(m);
+                    var il = m.Body.GetILProcessor();
+                    for (int i = 0; i < want.Count; i++) il.Append(il.Create(OpCodes.Ldarg, ArgAt(m, i)));
+                    il.Append(il.Create(OpCodes.Call, m.Module.ImportReference(target)));
+                    il.Append(il.Create(OpCodes.Ret));
+                    done++;
+                }
+        Console.WriteLine($"engine body replacements: {done} of {EngineBodyReplacements.Length} methods call Platform");
+        if (done != EngineBodyReplacements.Length) throw new InvalidOperationException("an engine body replacement found no method");
         int n = 0;
         foreach (var asm in assemblies)
             foreach (var t in AllTypes(asm.MainModule))

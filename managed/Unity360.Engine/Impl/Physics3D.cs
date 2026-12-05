@@ -98,6 +98,8 @@ namespace Unity360.Engine
 
         static float Len(float x, float y, float z) => (float)Math.Sqrt(x * x + y * y + z * z);
 
+        static Vector3[] worldScratch = Array.Empty<Vector3>();
+
         public void EnsureWorld()
         {
             var tr = GameObject.Transform;
@@ -152,14 +154,16 @@ namespace Unity360.Engine
                     if (md != null)
                         for (int s = 0; s < md.SubMeshes.Count; s++)
                             if (s >= md.Topologies.Count || md.Topologies[s] == MeshTopology.Triangles) n += md.SubMeshes[s].Length / 3;
-                    Tris = new Vector3[n * 3];
-                    TriBounds = new Bounds[n];
+                    // the arrays kept while the triangle count stays (a moving mesh collider made them anew at each move)
+                    if (Tris.Length != n * 3) Tris = new Vector3[n * 3];
+                    if (TriBounds.Length != n) TriBounds = new Bounds[n];
                     var min = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
                     var max = -min;
                     int at = 0;
                     if (md != null)
                     {
-                        var world = new Vector3[md.Vertices.Length];
+                        if (worldScratch.Length < md.Vertices.Length) worldScratch = new Vector3[md.Vertices.Length];
+                        var world = new Span<Vector3>(worldScratch, 0, md.Vertices.Length);
                         for (int i = 0; i < world.Length; i++) { world[i] = m.MultiplyPoint3x4(md.Vertices[i]); min = Vector3.Min(min, world[i]); max = Vector3.Max(max, world[i]); }
                         for (int s = 0; s < md.SubMeshes.Count; s++)
                         {

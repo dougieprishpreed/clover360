@@ -138,6 +138,7 @@ namespace Clover360.Player
             if (Environment.GetEnvironmentVariable("U360_TRACE_FIELDS") == "1") FieldDecoder.Trace = Console.WriteLine;
             // TextAnimators whose text changed after their Update ran: the new text on this frame's mesh (Clover360.Fixes)
             PlayerLoop.AfterUpdate = Clover360.Fixes.GameFixes.TextAnimatorLatePass;
+            Unity360.Engine.Behaviours.BecameLive = Clover360.Fixes.GameFixes.TextAnimatorEnabled;
             // U360_DEBUG_INSPECT: its charm shown inside the frame's Update phase, as the store's inspector does (after the
             // TextAnimators' own Updates), so the late pass is what puts the new text on the mesh
             if (Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT") != null)
@@ -647,7 +648,18 @@ namespace Clover360.Player
             if (dinsp != null && InspectorScript.instance != null)
             {
                 var dp = dinsp.Split(':');
-                if (int.TryParse(dp[0], out int diAt) && f >= diAt && (f - diAt) % 12 == 0)
+                // U360_DEBUG_INSPECT_GAP=n: closed at each step and opened n frames later, as moving between the store's
+                // boxes does (StoreAutoEnableCheck closes on the frame the hovered box changes, opens on a later one)
+                int gap = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_GAP"), out int dg) ? dg : 0;
+                if (Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_SUBS") == "1") InspectSubsTrace(f, "before");
+                if (gap > 0 && int.TryParse(dp[0], out int diAt0) && f >= diAt0 && (f - diAt0) % 12 == 0)
+                {
+                    InspectorScript.Close();
+                    Console.WriteLine($"INSPECT frame {f}: closed");
+                    if (Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_SUBS") == "1") InspectSubsTrace(f, "after close");
+                    return;
+                }
+                if (int.TryParse(dp[0], out int diAt) && f >= diAt + gap && (f - diAt - gap) % 12 == 0)
                 {
                     inspectIds ??= dp.Length > 1 ? new List<string>(dp[1].Split(',')) : new List<string> { "LuckyCat", "Ankh", "HorseShoe", "FortuneCookie", "Stonks", "Calendar", "Wallet" };
                     var nm = inspectIds[((f - diAt) / 12) % inspectIds.Count];
@@ -658,12 +670,35 @@ namespace Clover360.Player
                         long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                         InspectorScript.Close();
                         InspectorScript.Open_AsPowerup(ip);
+                        if (Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_SUBS") == "1") InspectSubsTrace(f, "after open");
                         long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
                         double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
                         Console.WriteLine($"INSPECT frame {f} {nm}: description {desc?.Length ?? 0} characters in {(t1 - t0) * k:0.00} ms, open {(t2 - t1) * k:0.00} ms");
                     }
                 }
             }
+        }
+
+        // U360_DEBUG_INSPECT_SUBS=1: the inspector texts' canvas renderers (the text's and its sprite sub-meshes') each frame
+        static void InspectSubsTrace(int f, string when)
+        {
+            var ins = InspectorScript.instance;
+            if (ins == null) return;
+            var sb = new System.Text.StringBuilder($"SUBS f{f} {when} open={InspectorScript.IsEnabled()}:");
+            foreach (var t in new TMPro.TextMeshProUGUI[] { ins.titleText, ins.descriptionText })
+            {
+                if (t == null) continue;
+                foreach (var cr in t.GetComponentsInChildren<UnityEngine.CanvasRenderer>(true))
+                {
+                    var n = Unity360.Engine.Objects.Of(cr) as Unity360.Engine.NCanvasRenderer;
+                    sb.Append($" [{cr.gameObject.name} act={cr.gameObject.activeInHierarchy} verts={n?.Mesh?.Vertices.Length ?? -1} mats={n?.Materials.Length ?? -1}");
+                    foreach (var mb in cr.GetComponents<UnityEngine.MonoBehaviour>())
+                        if (Unity360.Engine.Objects.Of(mb) is Unity360.Engine.NBehaviour nb)
+                            sb.Append($" {mb.GetType().Name}:aw={nb.Awoken},en={nb.Enabled},dis={(nb.Messages?.OnDisable != null ? nb.Messages.OnDisable.DeclaringType.Name : "none")}");
+                    sb.Append("]");
+                }
+            }
+            Console.WriteLine(sb.ToString());
         }
 
         static void DebugGamble(int f)
@@ -679,12 +714,19 @@ namespace Clover360.Player
                 typeof(GameplayMaster).GetMethod("_GotoGambling_Free", BindingFlags.Instance | BindingFlags.NonPublic)?.Invoke(GameplayMaster.instance, null);
                 Console.WriteLine($"GAMBLE frame {f}: phase {GameplayMaster.GetGamePhase()}");
             }
-            if (f > gambleAt && (f - gambleAt) % 600 == 120 && SlotMachineScript.instance != null)
+            // U360_DEBUG_GAMBLE_EVERY=n: a spin every n frames (600 by default); 0: as soon as the machine stands idle (as the
+            // auto mode plays). U360_DEBUG_LUCK=n: the game's own ForceNextLuck_Set(n) before each such spin, n of the 15
+            // places given one symbol (15: a jackpot each spin; the PC check of pattern-heavy spins with many charms)
+            bool spinNow = f > gambleAt && SlotMachineScript.instance != null && (gambleEvery > 0
+                ? (f - gambleAt) % gambleEvery == 120 % gambleEvery
+                : f - gambleAt >= 120 && SlotMachineScript.StateGet() == SlotMachineScript.State.idle && !SlotMachineScript.IsSpinning());
+            if (spinNow)
             {
+                if (debugLuck > 0) SlotMachineScript.instance.ForceNextLuck_Set(debugLuck);
                 // after the bet menu, the lever's own path (it uses up a spin, so the round ends as in play)
                 if (Environment.GetEnvironmentVariable("U360_DEBUG_GAMBLE_MENU") == "1") GameplayMaster.instance?.FCall_SlotSpinTry(false);
                 else SlotMachineScript.instance.Spin();
-                Console.WriteLine($"GAMBLE frame {f}: spin");
+                Console.WriteLine($"GAMBLE frame {f}: spin{(debugLuck > 0 ? " luck " + debugLuck : "")}");
             }
             // U360_DEBUG_TOTAL=n: the TOTAL screen n frames after the gamble starts (shown by the game for multi-pattern wins)
             if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_TOTAL"), out int totalAt) && f == gambleAt + totalAt && SlotMachineScript.instance != null)
@@ -694,6 +736,8 @@ namespace Clover360.Player
             gambleTotal = total;
         }
         static bool gambleTotal;
+        static readonly int gambleEvery = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_GAMBLE_EVERY"), out int ge) && ge >= 0 ? ge : 600;
+        static readonly int debugLuck = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_LUCK"), out int dl) ? dl : 0;
         static FieldInfo ticketsPhaseField;
         static string lastTicketsPhase;
         static void TracePhase(int f)

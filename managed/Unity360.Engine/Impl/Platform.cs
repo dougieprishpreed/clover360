@@ -13,6 +13,18 @@ namespace Unity360.Engine
     public static class Platform
     {
         /// <summary>
+        /// UnityEngine.Object.GetName (the patcher's engine body replacements): Unity's checks (a destroyed or never made
+        /// object throws as there), then the engine object's own name string, where Unity's binding copied it out to native
+        /// memory and made a new string of the copy at each ask.
+        /// </summary>
+        public static string ObjectGetName(UnityEngine.Object obj)
+        {
+            IntPtr p = obj.m_CachedPtr;
+            if (p == IntPtr.Zero) throw new NullReferenceException();
+            return Objects.At(p)?.Name ?? "";
+        }
+
+        /// <summary>
         /// Quick Outline's Outline.SmoothNormals (the patcher's body replacements): each vertex's normal averaged with
         /// those of the vertices at the same position (Vector3.Equals, as LINQ's GroupBy compared them), summed in the
         /// same order, without a box and an enumerator per vertex. A mesh without normals throws as the original did.

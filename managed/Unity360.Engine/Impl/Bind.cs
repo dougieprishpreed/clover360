@@ -24,6 +24,27 @@ namespace Unity360.Engine
             return new string((char*)s.begin, 0, s.length);
         }
 
+        /// <summary>
+        /// Str for names asked again and again (input axes and buttons): the same string each time for the same
+        /// characters, not a new one a call (Rewired asks for its axes every frame: 2.8 MB a jackpot run's half minute,
+        /// rp17). The first 128 names are kept.
+        /// </summary>
+        public static string Name(ref ManagedSpanWrapper s)
+        {
+            if (s.begin == null) return null;
+            if (s.length == 0) return string.Empty;
+            var span = new ReadOnlySpan<char>(s.begin, s.length);
+            for (int i = 0; i < names.Count; i++)
+            {
+                var n = names[i];
+                if (n.Length == span.Length && span.SequenceEqual(n)) return n;
+            }
+            var str = new string(span);
+            if (names.Count < 128) names.Add(str);
+            return str;
+        }
+        static readonly System.Collections.Generic.List<string> names = new System.Collections.Generic.List<string>();
+
         public static ReadOnlySpan<char> Span(ref ManagedSpanWrapper s) =>
             s.begin == null || s.length == 0 ? ReadOnlySpan<char>.Empty : new ReadOnlySpan<char>(s.begin, s.length);
 

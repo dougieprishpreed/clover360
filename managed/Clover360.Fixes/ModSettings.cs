@@ -26,14 +26,15 @@ namespace Clover360.Fixes
 
         public static RedButtonMode RedButton = RedButtonMode.Pause;
 
-        // Cloverclocked's switches, with its defaults
-        public static bool AutoInterest = true;            // AutoCollectInterest
-        public static bool AutoMemoryPacks = true;         // AutoFlipCards
-        public static bool SafeDeposit = true;             // RightClickDeposit (Y on the ATM's deposit button)
-        public static bool DoubleSpin = true;              // DoubleSpinSpeed
-        public static bool RisingPatternSpeed = true;      // ExponentialPatternSpeed
-        public static bool No666Slowdown = true;           // NoSlow666
-        public static bool SkipPatternPauses = true;       // SkipBigPatternAndJackpotWaits
+        // Cloverclocked's switches: all off until the player turns them on in Settings > Gameplay (the game as it comes;
+        // of the optional features only the auto mode is on, user 2026-12-04)
+        public static bool AutoInterest;                  // AutoCollectInterest
+        public static bool AutoMemoryPacks;                // AutoFlipCards
+        public static bool SafeDeposit;                    // RightClickDeposit (Y on the ATM's deposit button)
+        public static bool DoubleSpin;                     // DoubleSpinSpeed
+        public static bool RisingPatternSpeed;             // ExponentialPatternSpeed
+        public static bool No666Slowdown;                  // NoSlow666
+        public static bool SkipPatternPauses;              // SkipBigPatternAndJackpotWaits
         public static bool SkipCoinPlate;                  // SkipCoinPlate
         public static bool SkipNoMoreSpins;                // SkipNoMoreSpins
         public static bool SkipDebtClear;                  // SkipDebtClear

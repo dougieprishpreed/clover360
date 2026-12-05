@@ -31,7 +31,7 @@ Beyond the game's own settings:
 - **Settings > Others > Auto Mode**: the View button turns the slot machine's auto mode on and off (Kept: it stays on
   between rounds).
 - **Settings > Video and Audio > Brightness**: lifts the picture for TVs that show it dark.
-- **Settings > Gameplay**: quality-of-life options, each switchable (More pages through them):
+- **Settings > Gameplay**: quality-of-life options, all off until you turn them on (More pages through them):
   - Red Button: the auto mode pauses when it lights up, keeps spinning, or presses it by itself.
   - Interest: collected by itself. Memory Packs: flipped by themselves.
   - Safe Deposit (Y): Y (or the right mouse button) on the ATM's deposit button deposits only what still buys the

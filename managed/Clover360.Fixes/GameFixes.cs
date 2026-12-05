@@ -275,30 +275,28 @@ namespace Clover360.Fixes
         /// GameplayData._EnsurePowerupDataArray, the game's own pass run only when the array may have changed: it checks
         /// all 205 charm entries by name (and repairs their order after a save from another version), and every charm's
         /// MaterialRefresh and MaterialColorReset call it each frame: with many charms, a fifth of a slot frame (rp13).
-        /// Once a pass leaves the array in order, another pass over the same array and the same entries changes nothing
-        /// (an entry's name is set only when it is made): skipped then. A save load or a new run brings a new array.
+        /// Once a pass leaves the array in order, another pass over the same array changes nothing: an entry's name is set
+        /// only when it is made, and the array's entries are written only by this pass (its one other reader,
+        /// PowerupDataGetCapsules, only reads them). Skipped then, on the array alone: comparing its 205 entries at each
+        /// of the two calls per charm per frame was most of what was left of it (rp17). A save load or a new run brings a
+        /// new array.
         /// </summary>
         [Replaces("GameplayData", "_EnsurePowerupDataArray", KeepOriginal = true)]
         public static void GameplayData_EnsurePowerupDataArray(GameplayData inst)
         {
             var a = inst != null ? PowerupsDataOf(inst) : null;
-            if (a != null && ReferenceEquals(a, ensuredArray) && a.Length == ensuredEntries.Length)
-            {
-                int i = 0;
-                while (i < a.Length && ReferenceEquals(a[i], ensuredEntries[i])) i++;
-                if (i == a.Length) return;
-            }
+            if (a != null && ReferenceEquals(a, ensuredArray) && a.Length == ensuredLength) return;
             ensureOriginal ??= (Action<GameplayData>)Delegate.CreateDelegate(typeof(Action<GameplayData>),
                 typeof(GameplayData).GetMethod("_EnsurePowerupDataArray__u360_original",
                     System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic));
             ensureOriginal(inst);
             a = inst != null ? PowerupsDataOf(inst) : null;
             ensuredArray = a;
-            ensuredEntries = a != null ? (GameplayData.PowerupData[])a.Clone() : Array.Empty<GameplayData.PowerupData>();
+            ensuredLength = a?.Length ?? -1;
         }
         static Action<GameplayData> ensureOriginal;
         static GameplayData.PowerupData[] ensuredArray;
-        static GameplayData.PowerupData[] ensuredEntries = Array.Empty<GameplayData.PowerupData>();
+        static int ensuredLength = -1;
         [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "powerupsData")]
         static extern ref GameplayData.PowerupData[] PowerupsDataField(GameplayData g);
         static GameplayData.PowerupData[] PowerupsDataOf(GameplayData g) => PowerupsDataField(g);
@@ -332,21 +330,44 @@ namespace Clover360.Fixes
         /// </summary>
         public static void TextAnimatorLatePass()
         {
-            if (!sameFrameText || ranThisFrame.Count == 0) { ranThisFrame.Clear(); return; }
+            if (!sameFrameText || (ranThisFrame.Count == 0 && enabledThisFrame.Count == 0)) { ranThisFrame.Clear(); enabledThisFrame.Clear(); return; }
             inLatePass = true;
             try
             {
-                for (int i = 0; i < ranThisFrame.Count; i++)
+                LatePass(ranThisFrame);
+                LatePass(enabledThisFrame);
+            }
+            finally { inLatePass = false; ranThisFrame.Clear(); enabledThisFrame.Clear(); }
+        }
+
+        static void LatePass(List<Febucci.UI.TextAnimator> list)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                var a = list[i];
+                if (a == null || !a.isActiveAndEnabled) continue;
+                var tmp = a.tmproText;
+                if (tmp != null && !string.Equals(tmp.text, a.text, StringComparison.Ordinal))
                 {
-                    var a = ranThisFrame[i];
-                    if (a == null || !a.isActiveAndEnabled) continue;
-                    var tmp = a.tmproText;
-                    if (tmp != null && !string.Equals(tmp.text, a.text, StringComparison.Ordinal)) TextAnimator_Update(a);
+                    if (traceLate) Console.WriteLine($"LATEPASS f{UnityEngine.Time.frameCount} {(ReferenceEquals(list, enabledThisFrame) ? "enabled" : "ran")} {a.gameObject.name}");
+                    TextAnimator_Update(a);
                 }
             }
-            finally { inLatePass = false; ranThisFrame.Clear(); }
+        }
+        static readonly bool enabledPass = Environment.GetEnvironmentVariable("U360_TEXT_ENABLEDPASS") != "0";
+        static readonly bool traceLate = Environment.GetEnvironmentVariable("U360_TRACE_LIVE") == "1";
+
+        /// <summary>
+        /// The engine's Behaviours.BecameLive (set by the player): TextAnimators enabled this frame, for the late pass too.
+        /// Moving between the store's boxes closes the inspector on one frame and opens it on a later one: its texts' animators
+        /// were off during that frame's Updates, so the new name and description reached the mesh a frame after the box (rp17).
+        /// </summary>
+        public static void TextAnimatorEnabled(object managed)
+        {
+            if (managed is Febucci.UI.TextAnimator a && sameFrameText && enabledPass) enabledThisFrame.Add(a);
         }
         static readonly List<Febucci.UI.TextAnimator> ranThisFrame = new List<Febucci.UI.TextAnimator>();
+        static readonly List<Febucci.UI.TextAnimator> enabledThisFrame = new List<Febucci.UI.TextAnimator>();
         static bool inLatePass;
         static Action<Febucci.UI.TextAnimator> textAnimatorUpdate;
         static readonly bool sameFrameText = Environment.GetEnvironmentVariable("U360_TEXT_SAMEFRAME") != "0";
@@ -355,6 +376,15 @@ namespace Clover360.Fixes
         /// asked Steam whether it runs on a Steam Deck for Steam builds: with no Steam client that threw every frame.</summary>
         [Replaces("Panik.PlatformAPI", "ApiKindGet")]
         public static Panik.PlatformAPI.ApiKind PlatformAPI_ApiKindGet() => Panik.PlatformAPI.ApiKind.Noone;
+
+        /// <summary>
+        /// TwitchMaster.IsTwitchSupported: no, the game's own answer for a platform without the Twitch SDK (it says so for
+        /// Linux and the Steam Deck). The console has no Twitch SDK behind TwitchSDK's calls: the room's poll object asked
+        /// for the login state every frame through it (a task, its callback and a caught exception each time; 3 MB a
+        /// jackpot run's half minute, rp17), and the settings' Twitch Mode could never log in.
+        /// </summary>
+        [Replaces("TwitchMaster", "IsTwitchSupported")]
+        public static bool TwitchMaster_IsTwitchSupported() => false;
 
         /// <summary>
         /// PlatformDataMaster.EncryptCustom / DecryptCustom: the same output in one pass. The game makes the key's mixed form

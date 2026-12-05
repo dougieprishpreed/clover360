@@ -354,11 +354,11 @@ namespace Unity360.Engine
 
         // ------------------------------------------------------------ Input (legacy axes and buttons)
 
-        public static float UnityEngine_Internal_InputUnsafeUtility__GetAxis_Injected(ref ManagedSpanWrapper axisName) => Inputs.AxisRaw(Bind.Str(ref axisName), true);
-        public static float UnityEngine_Internal_InputUnsafeUtility__GetAxisRaw_Injected(ref ManagedSpanWrapper axisName) => Inputs.AxisRaw(Bind.Str(ref axisName), false);
-        public static bool UnityEngine_Internal_InputUnsafeUtility__GetButton_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Str(ref buttonName), 0);
-        public static bool UnityEngine_Internal_InputUnsafeUtility__GetButtonDown_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Str(ref buttonName), 1);
-        public static bool UnityEngine_Internal_InputUnsafeUtility__GetButtonUp_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Str(ref buttonName), -1);
+        public static float UnityEngine_Internal_InputUnsafeUtility__GetAxis_Injected(ref ManagedSpanWrapper axisName) => Inputs.AxisRaw(Bind.Name(ref axisName), true);
+        public static float UnityEngine_Internal_InputUnsafeUtility__GetAxisRaw_Injected(ref ManagedSpanWrapper axisName) => Inputs.AxisRaw(Bind.Name(ref axisName), false);
+        public static bool UnityEngine_Internal_InputUnsafeUtility__GetButton_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Name(ref buttonName), 0);
+        public static bool UnityEngine_Internal_InputUnsafeUtility__GetButtonDown_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Name(ref buttonName), 1);
+        public static bool UnityEngine_Internal_InputUnsafeUtility__GetButtonUp_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Name(ref buttonName), -1);
         public static bool UnityEngine_Input__GetMousePresentInternal() => true;
         public static bool UnityEngine_Input__GetTouchSupportedInternal() => false;
         public static bool UnityEngine_Input__get_touchPressureSupported() => false;

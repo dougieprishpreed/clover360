@@ -363,36 +363,121 @@ namespace Unity360.Engine
             /// <summary>The view-projection's six clip planes in world space (x, y, z, w: inside where x·p + w >= 0), each with
             /// its normal's length (SphereOut).</summary>
             public readonly float[] Planes = new float[24], PlaneLen = new float[6];
-            public void SetPlanes()
+            public void SetPlanes() => PlanesOf(in VP, Planes, PlaneLen);
+            static void PlanesOf(in Matrix4x4 m, float[] planes, float[] lens)
             {
-                ref readonly var m = ref VP;
                 // GL clip space, as Culled has it: -w <= x, y, z <= w
-                Plane(0, m.m30 + m.m00, m.m31 + m.m01, m.m32 + m.m02, m.m33 + m.m03);
-                Plane(1, m.m30 - m.m00, m.m31 - m.m01, m.m32 - m.m02, m.m33 - m.m03);
-                Plane(2, m.m30 + m.m10, m.m31 + m.m11, m.m32 + m.m12, m.m33 + m.m13);
-                Plane(3, m.m30 - m.m10, m.m31 - m.m11, m.m32 - m.m12, m.m33 - m.m13);
-                Plane(4, m.m30 + m.m20, m.m31 + m.m21, m.m32 + m.m22, m.m33 + m.m23);
-                Plane(5, m.m30 - m.m20, m.m31 - m.m21, m.m32 - m.m22, m.m33 - m.m23);
+                Plane(planes, lens, 0, m.m30 + m.m00, m.m31 + m.m01, m.m32 + m.m02, m.m33 + m.m03);
+                Plane(planes, lens, 1, m.m30 - m.m00, m.m31 - m.m01, m.m32 - m.m02, m.m33 - m.m03);
+                Plane(planes, lens, 2, m.m30 + m.m10, m.m31 + m.m11, m.m32 + m.m12, m.m33 + m.m13);
+                Plane(planes, lens, 3, m.m30 - m.m10, m.m31 - m.m11, m.m32 - m.m12, m.m33 - m.m13);
+                Plane(planes, lens, 4, m.m30 + m.m20, m.m31 + m.m21, m.m32 + m.m22, m.m33 + m.m23);
+                Plane(planes, lens, 5, m.m30 - m.m20, m.m31 - m.m21, m.m32 - m.m22, m.m33 - m.m23);
             }
-            void Plane(int i, float x, float y, float z, float w)
+            static void Plane(float[] planes, float[] lens, int i, float x, float y, float z, float w)
             {
-                Planes[i * 4] = x; Planes[i * 4 + 1] = y; Planes[i * 4 + 2] = z; Planes[i * 4 + 3] = w;
-                PlaneLen[i] = MathF.Sqrt(x * x + y * y + z * z);
+                planes[i * 4] = x; planes[i * 4 + 1] = y; planes[i * 4 + 2] = z; planes[i * 4 + 3] = w;
+                lens[i] = MathF.Sqrt(x * x + y * y + z * z);
             }
             /// <summary>
-            /// A sphere wholly outside one of the planes: then every corner of the box inside it is outside that plane too,
-            /// and Culled says culled. With a margin, so only what Culled would cull is left out here; the rest goes on to it.
+            /// A sphere wholly outside one of the cull planes (CullPlanes): then every corner of the box inside it is outside
+            /// that plane too, and Culled with CullVP says culled. With a margin, so only what Culled would cull is left out
+            /// here; the rest goes on to it.
             /// </summary>
             public bool SphereOut(float cx, float cy, float cz, float r)
             {
-                var p = Planes;
+                var p = CullPlanes;
                 for (int i = 0; i < 6; i++)
                 {
                     float d = p[i * 4] * cx + p[i * 4 + 1] * cy + p[i * 4 + 2] * cz + p[i * 4 + 3];
-                    float rr = r * PlaneLen[i];
+                    float rr = r * CullPlaneLen[i];
                     if (d < -rr * 1.001f - 1e-4f * (MathF.Abs(p[i * 4 + 3]) + 1f)) return true;
                 }
                 return false;
+            }
+
+            /// <summary>
+            /// What the view culls against (Scene3D.cullStamp): its view-projection itself, or while the camera only rolls
+            /// about its view axis or zooms in a little in place, a wider frustum around its upright pose that holds every such
+            /// view. CameraGame's screen shake turns the camera a random roll every frame through a pattern's or a jackpot's
+            /// scoring: every renderer the camera's view held culled was culled again each of those frames, and a shaking
+            /// frame's gather cost 5 times a still one's (rp17). What it holds and the view leaves out is drawn and clipped.
+            /// </summary>
+            public Matrix4x4 CullVP;
+            public readonly float[] CullPlanes = new float[24], CullPlaneLen = new float[6];
+            Vector3 refEye, refFwd, refRight, refUp;
+            float refA, refB, refM22, refM23;
+            bool refValid;
+            /// <summary>The cull reference is the wider frustum (not the view itself).</summary>
+            public bool CullWide;
+            // the roll (radians) and the zoom (the half tangents' growth) the wider frustum holds
+            const float RollTol = 3f * MathF.PI / 180f, ZoomTol = 0.03f;
+
+            static bool Fits(float a, float b, float c, float s, float A, float B)
+                => (a * c + b * s) * 1.001f + 1e-3f <= A && (b * c + a * s) * 1.001f + 1e-3f <= B;
+
+            bool Perspective(out float a, out float b)
+            {
+                a = b = 0f;
+                if (Proj.m32 != -1f || Proj.m33 != 0f || Proj.m02 != 0f || Proj.m12 != 0f || !(Proj.m00 > 0f) || !(Proj.m11 > 0f)) return false;
+                a = 1f / Proj.m00; b = 1f / Proj.m11;   // the view's half tangents across and up
+                return true;
+            }
+
+            bool Axes(out Vector3 right, out Vector3 up, out Vector3 fwd)
+            {
+                // the world-to-camera rows: right, up and the view direction turned round (camera space looks down -z)
+                right = new Vector3(ViewM.m00, ViewM.m01, ViewM.m02);
+                up = new Vector3(ViewM.m10, ViewM.m11, ViewM.m12);
+                fwd = new Vector3(-ViewM.m20, -ViewM.m21, -ViewM.m22);
+                return Math.Abs(right.sqrMagnitude - 1f) < 1e-3f && Math.Abs(up.sqrMagnitude - 1f) < 1e-3f && Math.Abs(fwd.sqrMagnitude - 1f) < 1e-3f;
+            }
+
+            /// <summary>The view-projection changed: whether the cull reference still holds all of the new view.</summary>
+            public bool CullHolds()
+            {
+                if (!refValid || !CullWide || !Perspective(out float a, out float b) || Proj.m22 != refM22 || Proj.m23 != refM23 || !Eye.Equals(refEye)) return false;
+                if (!Axes(out var right, out _, out var fwd) || Vector3.Dot(fwd, refFwd) < 1f - 1e-7f) return false;
+                return Fits(a, b, Math.Abs(Vector3.Dot(right, refRight)), Math.Abs(Vector3.Dot(right, refUp)), refA, refB);
+            }
+
+            /// <summary>The view unchanged since the last frame, upright and wider culling still kept: the shake is over.</summary>
+            public bool Unrolled() => CullWide && Axes(out var right, out _, out _) && Math.Abs(Vector3.Dot(right, refUp)) < 1e-6f;
+
+            /// <summary>
+            /// A new cull reference: the wider frustum when only the roll or the zoom changed since the last reference (the
+            /// same eye, view direction and depth range) and exact is false, else the view itself.
+            /// </summary>
+            public void CullReset(bool exact)
+            {
+                bool inPlace = !exact && refValid && Perspective(out _, out _) && Proj.m22 == refM22 && Proj.m23 == refM23 && Eye.Equals(refEye)
+                    && Axes(out _, out _, out var f0) && Vector3.Dot(f0, refFwd) >= 1f - 1e-7f;
+                CullVP = VP; CullWide = false;
+                Array.Copy(Planes, CullPlanes, 24); Array.Copy(PlaneLen, CullPlaneLen, 6);
+                refValid = false;
+                if (!Perspective(out float a, out float b) || !Axes(out var right, out var up, out var fwd)) return;
+                refEye = Eye; refFwd = fwd; refM22 = Proj.m22; refM23 = Proj.m23; refRight = right; refUp = up; refA = a; refB = b;
+                refValid = true;
+                if (!inPlace) return;
+                // the upright pose about the same view direction (the camera's own axes when it looks nearly straight up or down)
+                var ur = Vector3.Cross(Vector3.up, fwd);
+                float len = ur.magnitude;
+                if (len < 0.1f) ur = right;
+                else { ur /= len; if (Vector3.Dot(ur, right) < 0f) ur = -ur; }
+                var uu = Vector3.Cross(fwd, ur).normalized;
+                if (Vector3.Dot(uu, up) < 0f) uu = -uu;
+                float cr = MathF.Cos(RollTol), sr = MathF.Sin(RollTol);
+                float A = (a * cr + b * sr) * (1f + ZoomTol) + 2e-3f, B = (b * cr + a * sr) * (1f + ZoomTol) + 2e-3f;
+                if (!Fits(a, b, Math.Abs(Vector3.Dot(right, ur)), Math.Abs(Vector3.Dot(right, uu)), A, B)) return;   // rolled too far: exact
+                var vm = Matrix4x4.identity;
+                vm.m00 = ur.x; vm.m01 = ur.y; vm.m02 = ur.z; vm.m03 = -Vector3.Dot(ur, Eye);
+                vm.m10 = uu.x; vm.m11 = uu.y; vm.m12 = uu.z; vm.m13 = -Vector3.Dot(uu, Eye);
+                vm.m20 = -fwd.x; vm.m21 = -fwd.y; vm.m22 = -fwd.z; vm.m23 = Vector3.Dot(fwd, Eye);
+                var pw = Proj;
+                pw.m00 = 1f / A; pw.m11 = 1f / B;
+                CullVP = pw * vm;
+                PlanesOf(in CullVP, CullPlanes, CullPlaneLen);
+                refRight = ur; refUp = uu; refA = A; refB = B; CullWide = true;
             }
         }
 
@@ -487,7 +572,7 @@ namespace Unity360.Engine
 
         sealed class CullSlots
         {
-            public readonly int[] WorldVer = { -1, -1, -1, -1, -1, -1, -1, -1 }, VpStamp = new int[8], MdVer = new int[8];
+            public readonly int[] WorldVer = { -1, -1, -1, -1, -1, -1, -1, -1 }, VpStamp = new int[8], CullStamp = new int[8], MdVer = new int[8];
             public readonly MeshData[] Md = new MeshData[8];
             public readonly bool[] Culled = new bool[8];
             public readonly Matrix4x4[] Mvp = new Matrix4x4[8];
@@ -514,6 +599,11 @@ namespace Unity360.Engine
         // each view slot's camera transform: a stamp that changes when its view-projection does
         static readonly Matrix4x4[] slotVp = new Matrix4x4[8];
         static readonly int[] vpStamp = { 1, 1, 1, 1, 1, 1, 1, 1 };
+        /// <summary>Each view slot's cull reference (View.CullVP): changes when it is made again (culling kept per it).</summary>
+        static readonly int[] cullStamp = { 1, 1, 1, 1, 1, 1, 1, 1 };
+        // U360_ROLL_CULL=0: every view change culls again against the view itself (a PC A/B of the wider culling)
+        static readonly bool rollCull = Environment.GetEnvironmentVariable("U360_ROLL_CULL") != "0";
+        static readonly View[] slotOwner = new View[8];
         static readonly List<NMeshRenderer> sceneMeshes = new List<NMeshRenderer>();
         static int sceneMeshesCount = -1, sceneMeshesAssets = -1;
         static bool sceneMeshesDead;
@@ -675,7 +765,16 @@ namespace Unity360.Engine
                 v.Opaque.Clear(); v.Transparent.Clear(); v.OverUi.Clear(); v.Lights.Clear();
                 {
                     int slot = views.Count & 7;
-                    if (!SameMatrix(slotVp[slot], v.VP)) { slotVp[slot] = v.VP; vpStamp[slot]++; }
+                    // the culling kept per slot is this view's only while no other view used the slot since (past 8 cameras)
+                    bool own = ReferenceEquals(slotOwner[slot], v);
+                    slotOwner[slot] = v;
+                    if (!SameMatrix(slotVp[slot], v.VP))
+                    {
+                        slotVp[slot] = v.VP; vpStamp[slot]++;
+                        if (traceBuild) viewMoved = true;
+                        if (!rollCull || !own || !v.CullHolds()) { v.CullReset(!rollCull || !own); cullStamp[slot]++; if (traceBuild) viewRecull = true; }
+                    }
+                    else if (!own || v.Unrolled()) { v.CullReset(true); cullStamp[slot]++; if (traceBuild) viewRecull = true; }
                 }
                 for (int li = 0; li < NLight.All.Count; li++)
                 {
@@ -684,12 +783,17 @@ namespace Unity360.Engine
                 }
                 int mask = cam.CullingMask;
                 // indexed loops: the translated List enumerators cost a call a step
+                long tp0 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 for (int i = 0; i < liveMeshes.Count; i++) { var r = liveMeshes[i]; if ((mask & (1 << r.GameObject.Layer)) != 0) { Gather(v, r); passed++; } }
+                long tp1 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 for (int i = 0; i < liveSprites.Count; i++) { var r = liveSprites[i]; if ((mask & (1 << r.GameObject.Layer)) != 0) GatherSprite(v, r); }
+                long tp2 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 for (int i = 0; i < liveCanvases.Count; i++) { var cv = liveCanvases[i]; if ((mask & (1 << cv.GameObject.Layer)) != 0) GatherCanvas(v, cv); }
+                long tp3 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 v.Transparent.Sort(transparentOrder);
                 v.Opaque.Sort(opaqueOrder);
                 SplitOverUi(v);
+                if (traceBuild) { partTicks[0] = tp1 - tp0; partTicks[1] = tp2 - tp1; partTicks[2] = tp3 - tp2; partTicks[3] = System.Diagnostics.Stopwatch.GetTimestamp() - tp3; }
                 views.Add(v);
                 if (traceBuild) TraceView(cam, System.Diagnostics.Stopwatch.GetTimestamp() - tc0, passed, CulledDraws - culled0, v.Opaque.Count + v.Transparent.Count + v.OverUi.Count);
             }
@@ -701,7 +805,11 @@ namespace Unity360.Engine
         // U360_TRACE_BUILD=1: Build's cost by camera every 300 frames (renderers met, past the layer mask, culled, draws
         // made), with the live lists' sizes and the set-up before the cameras
         static readonly bool traceBuild = Environment.GetEnvironmentVariable("U360_TRACE_BUILD") == "1";
-        sealed class ViewTrace { public long Ticks; public long Passed, Culled, Draws; public int Frames; }
+        sealed class ViewTrace { public long Ticks; public long Passed, Culled, Draws; public int Frames, Moved, Reculled; public readonly long[] PartMoved = new long[4], PartStill = new long[4], PathMoved = new long[7], PathStill = new long[7]; }
+        static bool viewMoved, viewRecull;
+        static readonly long[] partTicks = new long[4];
+        // Gather's paths: past the fast cull, sphere culled, box tested, skinned tested, drawn, particles, sphere made again
+        static readonly long[] pathCount = new long[7];
         static readonly Dictionary<string, ViewTrace> viewTraces = new Dictionary<string, ViewTrace>();
         static long traceSetup, traceAll; static int traceFrames;
         static void TraceView(NCamera cam, long ticks, int passed, int culled, int draws)
@@ -709,6 +817,21 @@ namespace Unity360.Engine
             string key = cam.GameObject.Name;
             if (!viewTraces.TryGetValue(key, out var vt)) viewTraces[key] = vt = new ViewTrace();
             vt.Ticks += ticks; vt.Passed += passed; vt.Culled += culled; vt.Draws += draws; vt.Frames++;
+            if (viewMoved) vt.Moved++;
+            if (viewRecull) vt.Reculled++;
+            viewRecull = false;
+            var parts = viewMoved ? vt.PartMoved : vt.PartStill;
+            for (int i = 0; i < 4; i++) parts[i] += partTicks[i];
+            var pc = viewMoved ? vt.PathMoved : vt.PathStill;
+            for (int i = 0; i < pathCount.Length; i++) { pc[i] += pathCount[i]; pathCount[i] = 0; }
+            viewMoved = false;
+        }
+        static string Paths(long[] t, int frames) => frames <= 0 ? "-" : string.Join("/", System.Linq.Enumerable.Select(t, x => (x / (double)frames).ToString("0")));
+        static string Parts(long[] t, int frames)
+        {
+            if (frames <= 0) return "-";
+            double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency / frames;
+            return $"{t[0] * k:0.00}/{t[1] * k:0.00}/{t[2] * k:0.00}/{t[3] * k:0.00}";
         }
         static readonly long[] outlineMiss = new long[6];
         static readonly Dictionary<string, int> outlineNames = new Dictionary<string, int>();
@@ -726,7 +849,7 @@ namespace Unity360.Engine
             foreach (var kv in viewTraces)
             {
                 var vt = kv.Value; double f = Math.Max(1, vt.Frames);
-                sb.Append($" [{kv.Key} x{vt.Frames}: {vt.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / traceFrames:0.00} ms, past mask {vt.Passed / f:0}, culled {vt.Culled / f:0}, draws {vt.Draws / f:0}]");
+                sb.Append($" [{kv.Key} x{vt.Frames}: {vt.Ticks * 1000.0 / System.Diagnostics.Stopwatch.Frequency / traceFrames:0.00} ms, past mask {vt.Passed / f:0}, culled {vt.Culled / f:0}, draws {vt.Draws / f:0}, moved {vt.Moved}, culled again {vt.Reculled}; meshes/sprites/canvases/sort ms a frame moved {Parts(vt.PartMoved, vt.Moved)} still {Parts(vt.PartStill, vt.Frames - vt.Moved)}; paths moved {Paths(vt.PathMoved, vt.Moved)} still {Paths(vt.PathStill, vt.Frames - vt.Moved)}]");
             }
             Log.Line(sb.ToString());
             viewTraces.Clear(); traceAll = 0; traceFrames = 0;
@@ -845,7 +968,7 @@ namespace Unity360.Engine
             if (gatherFast && r.CullCache is CullSlots fc && debugHide == null)
             {
                 int fs = views.Count & 7;
-                if (fc.Culled[fs] && fc.VpStamp[fs] == vpStamp[fs])
+                if (fc.Culled[fs] && fc.CullStamp[fs] == cullStamp[fs])
                 {
                     var go0 = r.GameObject;
                     if (fc.MdVer[fs] == -2)
@@ -864,9 +987,10 @@ namespace Unity360.Engine
                     { CulledDraws++; return; }
                 }
             }
+            if (traceBuild) pathCount[0]++;
             if (debugHide != null && Array.IndexOf(debugHide, r.GameObject.Name) >= 0) return;
             if (r is NLineRenderer line) { GatherLine(v, line); return; }
-            if (r is NParticleSystemRenderer pr) { GatherParticles(v, pr); return; }
+            if (r is NParticleSystemRenderer pr) { if (traceBuild) pathCount[5]++; GatherParticles(v, pr); return; }
             MeshData md;
             int kind = 0;
             NSkinnedMeshRenderer skin = null;
@@ -901,13 +1025,15 @@ namespace Unity360.Engine
                 if (sc == null) r.CullCache = sc = new CullSlots();
                 if (sc.SphereWorldVer != tr0.WorldVersion || !ReferenceEquals(sc.SphereOf, md) || sc.SphereMdVer != md.Version)
                 {
+                    if (traceBuild) pathCount[6]++;
                     sc.SphereFrom(in tr0.WorldRef, md.Bounds);
                     sc.SphereWorldVer = tr0.WorldVersion; sc.SphereOf = md; sc.SphereMdVer = md.Version;
                 }
                 if (v.SphereOut(sc.Sx, sc.Sy, sc.Sz, sc.Sr))
                 {
+                    if (traceBuild) pathCount[1]++;
                     sc.Culled[sslot] = true;
-                    sc.WorldVer[sslot] = tr0.WorldVersion; sc.VpStamp[sslot] = vpStamp[sslot]; sc.Md[sslot] = md; sc.MdVer[sslot] = md.Version;
+                    sc.WorldVer[sslot] = tr0.WorldVersion; sc.CullStamp[sslot] = cullStamp[sslot]; sc.VpStamp[sslot] = -1; sc.Md[sslot] = md; sc.MdVer[sslot] = md.Version;
                     CulledDraws++;
                     return;
                 }
@@ -920,13 +1046,15 @@ namespace Unity360.Engine
                 int slot = views.Count & 7;
                 var cs = r.CullCache as CullSlots;
                 if (cs == null) r.CullCache = cs = new CullSlots();
-                if (cs.WorldVer[slot] != tr0.WorldVersion || cs.VpStamp[slot] != vpStamp[slot] || !ReferenceEquals(cs.Md[slot], md) || cs.MdVer[slot] != md.Version)
+                if (cs.WorldVer[slot] != tr0.WorldVersion || cs.CullStamp[slot] != cullStamp[slot] || !ReferenceEquals(cs.Md[slot], md) || cs.MdVer[slot] != md.Version)
                 {
-                    MathX.Mul(in v.VP, in world, out cs.Mvp[slot]);
-                    cs.Culled[slot] = Culled(v.VP, world, md.Bounds);
-                    cs.WorldVer[slot] = tr0.WorldVersion; cs.VpStamp[slot] = vpStamp[slot]; cs.Md[slot] = md; cs.MdVer[slot] = md.Version;
+                    if (traceBuild) pathCount[2]++;
+                    cs.Culled[slot] = Culled(v.CullVP, world, md.Bounds);
+                    cs.WorldVer[slot] = tr0.WorldVersion; cs.CullStamp[slot] = cullStamp[slot]; cs.VpStamp[slot] = -1; cs.Md[slot] = md; cs.MdVer[slot] = md.Version;
                 }
                 if (cs.Culled[slot]) { CulledDraws++; return; }
+                // the MVP kept while the world matrix (above) and the view itself stay
+                if (cs.VpStamp[slot] != vpStamp[slot]) { MathX.Mul(in v.VP, in world, out cs.Mvp[slot]); cs.VpStamp[slot] = vpStamp[slot]; }
                 mvpNow = cs.Mvp[slot]; hasMvpNow = true;
             }
             else hasMvpNow = false;
@@ -942,21 +1070,23 @@ namespace Unity360.Engine
                 int slot = views.Count & 7;
                 var cs = r.CullCache as CullSlots;
                 if (cs == null) r.CullCache = cs = new CullSlots();
-                if (cs.WorldVer[slot] != ft.WorldVersion || cs.VpStamp[slot] != vpStamp[slot] || cs.Md[slot] != null || cs.MdVer[slot] != -2 || !ReferenceEquals(cs.Frame[slot], ft))
+                if (cs.WorldVer[slot] != ft.WorldVersion || cs.CullStamp[slot] != cullStamp[slot] || cs.Md[slot] != null || cs.MdVer[slot] != -2 || !ReferenceEquals(cs.Frame[slot], ft))
                 {
+                    if (traceBuild) pathCount[3]++;
                     ref readonly var frame = ref ft.WorldRef;
                     if (sphereCull && (cs.SphereWorldVer != ft.WorldVersion || !ReferenceEquals(cs.SphereOf, ft)))
                     {
                         cs.SphereFrom(in frame, skr.LocalBounds);
                         cs.SphereWorldVer = ft.WorldVersion; cs.SphereOf = ft; cs.SphereMdVer = -2;
                     }
-                    cs.Culled[slot] = (sphereCull && v.SphereOut(cs.Sx, cs.Sy, cs.Sz, cs.Sr)) || Culled(v.VP, frame, skr.LocalBounds);
+                    cs.Culled[slot] = (sphereCull && v.SphereOut(cs.Sx, cs.Sy, cs.Sz, cs.Sr)) || Culled(v.CullVP, frame, skr.LocalBounds);
                     cs.Center[slot] = frame.MultiplyPoint3x4(skr.LocalBounds.center);
-                    cs.WorldVer[slot] = ft.WorldVersion; cs.VpStamp[slot] = vpStamp[slot]; cs.Md[slot] = null; cs.MdVer[slot] = -2; cs.Frame[slot] = ft;
+                    cs.WorldVer[slot] = ft.WorldVersion; cs.CullStamp[slot] = cullStamp[slot]; cs.Md[slot] = null; cs.MdVer[slot] = -2; cs.Frame[slot] = ft;
                 }
                 if (cs.Culled[slot]) { CulledDraws++; return; }
                 centered = true; center = cs.Center[slot];
             }
+            if (traceBuild) pathCount[4]++;
             r.VisibleFrame = Clock.FrameCount;
             // Unity draws a renderer's materials beyond its submeshes on its last submesh (Quick Outline adds its mask and fill
             // materials so, after a submesh of every triangle), and no submesh beyond its materials (charms carry spare
@@ -1443,14 +1573,14 @@ namespace Unity360.Engine
                 // the room's world canvases (charms' charge counters, posters, the slot's screens) culled anew every frame
                 int cvs = views.Count & 7;
                 bool off;
-                if (cr.CullWv != null && cr.CullWv[cvs] == t.WorldVersion && cr.CullVp[cvs] == vpStamp[cvs] && cr.CullMin[cvs].Equals(cr.MeshMin) && cr.CullMax[cvs].Equals(cr.MeshMax))
+                if (cr.CullWv != null && cr.CullWv[cvs] == t.WorldVersion && cr.CullVp[cvs] == cullStamp[cvs] && cr.CullMin[cvs].Equals(cr.MeshMin) && cr.CullMax[cvs].Equals(cr.MeshMax))
                     off = cr.CullRes[cvs];
                 else
                 {
                     var mbox = new Bounds((cr.MeshMin + cr.MeshMax) * 0.5f, cr.MeshMax - cr.MeshMin);
-                    off = Culled(v.VP, world, mbox);
+                    off = Culled(v.CullVP, world, mbox);
                     if (cr.CullWv == null) { cr.CullWv = new int[8]; cr.CullVp = new int[8]; cr.CullMin = new Vector3[8]; cr.CullMax = new Vector3[8]; cr.CullRes = new bool[8]; }
-                    cr.CullWv[cvs] = t.WorldVersion; cr.CullVp[cvs] = vpStamp[cvs]; cr.CullMin[cvs] = cr.MeshMin; cr.CullMax[cvs] = cr.MeshMax; cr.CullRes[cvs] = off;
+                    cr.CullWv[cvs] = t.WorldVersion; cr.CullVp[cvs] = cullStamp[cvs]; cr.CullMin[cvs] = cr.MeshMin; cr.CullMax[cvs] = cr.MeshMax; cr.CullRes[cvs] = off;
                 }
                 if (traceCanvas != null && cr.Name.Contains(traceCanvas)) Log.Line($"CANVAS3D {cr.Name}: frame {Clock.FrameCount} view {v.Camera?.GameObject?.Name} {(off ? "culled" : "drawn")}, box {cr.MeshMin}..{cr.MeshMax}");
                 if (off) { CulledDraws++; continue; }
@@ -1594,7 +1724,7 @@ namespace Unity360.Engine
                 sc.Sprite = r.Sprite; sc.FlipX = r.FlipX; sc.FlipY = r.FlipY; sc.WorldVer = tr.WorldVersion; sc.HasCenter = false; sc.Culled = 0;
                 for (int k = 0; k < 8; k++) sc.Stamp[k] = -1;
             }
-            else if (sc.Stamp[slot] == vpStamp[slot] && (sc.Culled & bit) != 0) { CulledDraws++; return; }
+            else if (sc.Stamp[slot] == cullStamp[slot] && (sc.Culled & bit) != 0) { CulledDraws++; return; }
             var info = Sprites.Of(r.Sprite);
             if (info == null || info.Vertices.Length == 0) return;
             Vector3 spriteCenter;
@@ -1604,10 +1734,10 @@ namespace Unity360.Engine
                 var box = info.LocalBounds;   // x0, y0, x1, y1
                 var lb = new Bounds(new Vector3((box.x + box.z) * 0.5f, (box.y + box.w) * 0.5f, 0f), new Vector3(box.z - box.x, box.w - box.y, 0.0001f));
                 if (r.FlipX || r.FlipY) { var c = lb.center; lb.center = new Vector3(r.FlipX ? -c.x : c.x, r.FlipY ? -c.y : c.y, c.z); }
-                if (sc.Stamp[slot] != vpStamp[slot])
+                if (sc.Stamp[slot] != cullStamp[slot])
                 {
-                    sc.Stamp[slot] = vpStamp[slot];
-                    if (Culled(v.VP, world, lb)) sc.Culled |= bit; else sc.Culled &= ~bit;
+                    sc.Stamp[slot] = cullStamp[slot];
+                    if (Culled(v.CullVP, world, lb)) sc.Culled |= bit; else sc.Culled &= ~bit;
                 }
                 if ((sc.Culled & bit) != 0) { CulledDraws++; return; }
                 if (!sc.HasCenter) { sc.Center = world.MultiplyPoint3x4(lb.center); sc.HasCenter = true; }

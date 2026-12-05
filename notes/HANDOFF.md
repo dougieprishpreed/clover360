@@ -795,6 +795,77 @@ opens while the camera falls through; add the other mod features; 360convert as 
 - Staged to E:\Apps\clover360 (default.xex c345a4ac, PLAYER.DAT 155d822a); env.txt keeps the TOTAL traces
   (U360_TRACE_DRAW / U360_TRACE_CANVAS3D "Total Coins") until the console shows the second TOTAL.
 
+## Seventeenth console run (rp17, 2026-12-04; log in work/rp17/clover360.txt)
+
+User: mods off by default but the auto mode (each player turns on what they want); every mod tried works (fast spin,
+safe deposit, interest, the red button press); TOTAL right after several patterns; the trapdoor opened; flicker gone;
+in the store, going between two charms shows the last charm's icons briefly before the new description; jackpots and
+long scoring lower FPS a lot, most with the fast spin: FPS in slot play with many charms is the main goal now.
+- Console log (03GameScene): 25.4 fps, p50 39 ms; game 39.3 ms/frame (update 10.9, animators 3.7, submit 16.5, list
+  1.6, ui 1.7, audio 1.5, physics 1.3); GPU 9.5 ms/frame; GC paused 16 s over 1134 s; DRAW3D views 10.5-12.6 ms/frame.
+- Mods: ModSettings' Cloverclocked switches all start off (README says so); the player's clover360_mods.ini keeps what
+  was chosen. Twitch: TwitchMaster.IsTwitchSupported is false (the game's own answer for Linux and the Steam Deck): no
+  Twitch SDK on the console; the room's poll object asked for the login state every frame (a task, a callback and a
+  caught exception each time, 3 MB a jackpot run's half minute), and Settings' Twitch Mode could never log in.
+- Store descriptions (old icons): TMP's sub-meshes (the icon sprites) lost their OnDisable. The engine sent OnEnable
+  and OnDisable on separate rules, so a behaviour disabled under an inactive parent could be re-enabled without the
+  pair. NBehaviour.Live (Unity's "added to the manager") pairs them: Activate sends OnEnable only when not Live,
+  Behaviours.Deactivate sends OnDisable only when Live (Graphic.OnDisable clears the canvas renderer; TMP's OnDisable
+  disables its sub-meshes). U360_TRACE_LIVE=1 logs every place where the old rule and the pairing differ. The text
+  then came a frame late on reopening (an animator enabled during Update gets its first Update the next frame):
+  Behaviours.BecameLive adds TextAnimators enabled this frame to GameFixes' late pass (U360_TEXT_ENABLEDPASS=0 turns
+  that off). PC (JIT, U360_DEBUG_INSPECT=1500 U360_DEBUG_INSPECT_GAP=2, work/rp16/room.txt): work/rp17/insp4_sheet.png
+  right; U360_DEBUG_INSPECT_SUBS=1 logs each sub-mesh's state around a close and an open.
+- FPS. From host_native_lhs samples of a jackpot run (work/rp17/prof_luck1, prof_spin1) and dotnet-trace allocation
+  stacks (work/rp17/alloc1-3; the sizes below are per jackpot run's half minute):
+  - Animator activation (each reel symbol at every spin): Rebind walks below the animator once for all its bindings
+    (PathTarget continues the walk, CRC32 from a table carried along the path, no joined strings), and the Targets of
+    the bind before last are reused for the same keys (4 MB a half minute).
+  - Parked Vorbis decoders (u360_ogg.c): a streamed clip's decoder is parked at its close (8, own bytes up to 2 MB)
+    and taken back, at its start, at the clip's next open: the slot's and charms' longer sounds set stb_vorbis up at
+    each play. The "[host] ... audio memory" line counts them.
+  - Allocations: Object.GetName through the engine's name (EngineBodyReplacements: the out-string binding copied it
+    each ask, 11 MB), Rewired's axis names interned (Bind.Str), Particles.AnyAlive without a closure (6 MB), UI
+    SetParent snapshots pooled, FitRoot's closure only on a change, mesh collider arrays kept, EnsureWorld scratch.
+  - ActiveInHierarchy is cached per object and invalidated down the subtree (ActiveSelf, parent changes);
+    U360_VERIFY_ACTIVE=1 compares each answer with a walk (0 mismatches on the jackpot run).
+  - GameplayData._EnsurePowerupDataArray skips when the array is the same object and length (its entries are written
+    only by that pass).
+  - Roll-tolerant culling (Scene3D): CameraGame's shake only rolls the camera (SetLocalZAngle, mostly 1-2 degrees) and
+    every roll re-culled every mesh. A view culls against a wider, upright frustum (CullVP: the view's half-extents
+    grown to hold a roll of 3 degrees, 3% more) and culls again only when the view moves past it (CullHolds: same eye,
+    forward and depth range, the rolled view inside) or a new reference is due; the MVPs still use the exact VP.
+    Drawn sets are a superset of the exact cull (the GPU clips the rest). U360_ROLL_CULL=0 turns it off. JIT jackpot
+    run: Camera Game's moved-frame mesh cost 4.2 -> ~1.1 ms; 1-4 re-culls per 300 frames.
+  - JIT jackpot run (U360_SAVE_BASE=work/rp16/save_ts1 U360_DEBUG_EQUIP=1100:all U360_DEBUG_GAMBLE=1800
+    U360_DEBUG_GAMBLE_EVERY=0 U360_DEBUG_LUCK=15, work/rp17/luck.txt): previews identical to the reference with the
+    enabled-text pass off (it moves the RNG by a frame, as expected). U360_TRACE_BUILD=1 (per-camera BUILD3D moved/still
+    costs and cull paths) changes the run itself: compare runs with it on both sides or neither.
+  - Tree activation (Lifecycle.Collect, DeactivateTree): each object's components and children were copied into new
+    arrays, and each activation made a new behaviour list (each reel symbol spawned at every spin, outlines turned on
+    and off): pooled lists now (pools, since OnEnable/OnDisable nest other activations). JIT jackpot and store
+    previews identical to the references after it.
+- host_native_lhs, the jackpot run (work/rp17/run_lhs.sh, SAVE=work/rp16/save_ts1 INPUT=/luck.txt, the env above with
+  U360_PROFILE=1 U360_HITCH_MS=9): base2 (10 ms/frame, before) was taken with the machine busy (every phase ~3x, the
+  unchanged ones too): not comparable; after1 runs the same at ~3 ms/frame. Same-binary A/B with U360_DEBUG_LUCK=15
+  (luck_on, luck_off, luck_on2): 6.6 / 6.8 / 6.6 ms/frame, views 1.9 / 2.0 / 1.9: the roll cull is a small gain on
+  the PC (the console's views cost 10x more). Parked decoders: 116 of 252 opens took a parked one.
+- Still open: the spin start. The lever's charms' trigger animations run first (~90 frames), then _SpinCoroutine's
+  _SymbolsSpawn (Pool.GetEx; Instantiate when the pool runs short) in one frame: 14-35 ms and 0.5-2.2 MB on
+  host_native_lhs (prof_spinend2: ~5 ms of it the spawn itself). The session's first spin: 230-260 ms, 14 MB (the
+  pools filled). JIT slow-call lines: U360_PROFILE=1 U360_PROFILE_EVERY=1 U360_SLOW_MS=1 (the console build has no
+  per-script timing; TOP lines stay empty there).
+- The all-charms test (U360_DEBUG_EQUIP=1100:all) runs out of the 32 decoder handles at the jackpot ("audio: no
+  decoder free", ScoredWithJackpot, JackpotBell and Jackpot not played; before the parking too). Not in the console
+  logs (rp15-rp17).
+- host_native (the new C) on the jackpot run: clean exit, the same 3 exceptions as before.
+- Staged to E:\Apps\clover360 (default.xex 242e61d9, PLAYER.DAT a05f674a); env.txt (rp16's TOTAL traces) removed.
+  The USB's save\clover360_mods.ini keeps the user's earlier choices (written with the old defaults on); a deleted
+  ini comes back with the new defaults.
+- Open checks for the next console run: the store's charm switching (no old icons, text with its box); FPS in
+  jackpots and long scoring, with and without the fast spin; the spin-start hitch; the mods' defaults off on a fresh
+  ini.
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.
