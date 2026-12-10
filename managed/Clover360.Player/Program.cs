@@ -540,8 +540,25 @@ namespace Clover360.Player
         static readonly int debugDieEvery = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_DIE_EVERY"), out int de) ? de : 0;
         static int debugDieNext = -1;
         static readonly List<int> debugDieMade = new List<int>();
+        // U360_DEBUG_PAUSE_AT=frame,frame,...: held U360_DEBUG_DIE_PAUSE seconds (30 by default) at those frames, after a
+        // full collection, a PAUSE line naming the process: heap dumps within one run (rp19's growth over a run)
+        static readonly int[] debugPauseAt = Array.ConvertAll((Environment.GetEnvironmentVariable("U360_DEBUG_PAUSE_AT") ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries), int.Parse);
+        // U360_DEBUG_SAVE_EVERY=frames: the game saved (Data.SaveGame, as its round ends and slot starts do) that often from
+        // frame 1500: the console's 143 saves of a session, each ~1 MB of large strings (rp19's memory between full GCs)
+        static readonly int debugSaveEvery = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_SAVE_EVERY"), out int dse) ? dse : 0;
         static void DebugEquip(int f)
         {
+            if (debugSaveEvery > 0 && f >= 1500 && f % debugSaveEvery == 0 && GameplayMaster.instance != null)
+                _ = Panik.Data.SaveGame(Panik.Data.GameSavingReason.debug);
+            if (Array.IndexOf(debugPauseAt, f) >= 0)
+            {
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                int secs = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_DIE_PAUSE"), out int ps) && ps > 0 ? ps : 30;
+                Console.WriteLine($"PAUSE {Environment.ProcessId} frame {f} heap {GC.GetTotalMemory(false) >> 20} MB");
+                Console.Out.Flush();
+                System.Threading.Thread.Sleep(secs * 1000);
+            }
             if (debugDieNext < 0) debugDieNext = debugDieAt;
             if (debugDieAt > 0 && (f == debugDieNext || (debugDieEvery > 0 && f > debugDieNext)) && GameplayMaster.instance != null)
             {

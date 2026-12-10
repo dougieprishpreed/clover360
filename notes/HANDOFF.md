@@ -918,6 +918,29 @@ still low in jackpots.
 - JIT references: rp17's jit_luck6 predates rp17's last changes (the committed code differs from it the same way);
   new baselines from e6ad13f: work/rp18/base_luck, base_insp; work/rp18/jitcheck.sh compares (identical after).
 
+## Nineteenth console run (rp19, 2026-12-10; log in work/rp19/clover360.txt)
+
+User: still a memory leak, assets missing after playing long enough.
+- Console log (five runs of the room, 77,688 frames): the managed heap back to ~107 MB at each reload and the host's
+  meshes let go (2,689): rp18's leaks stayed fixed. But free memory sat at the 24 MB floor from the first run, 2,424
+  texture evictions, and 390 "no memory for a texture" refusals ("drawn without it for now"), all in the last run
+  (frames 72,000-74,400) as the heap peaked at 142-150 MB and the player's memory grew 192 -> 225 MB.
+- Cause: the large object heap. GCFULL lines: gen2 let go ~6 MB a full collection, the large object heap ~24 MB
+  (49.6 -> 25.2). Each of the 143 saves (Data.SaveGame -> JsonUtility.ToJson -> PlatformDataMaster.EncryptCustom)
+  makes the ~157,000-character JSON, the cipher's StringBuilder of it and its result: ~1 MB of large objects that
+  only a full collection (rare, ~1 s on the console) lets go. Gen2's own growth in a run (55 -> 87 MB live) is the
+  game's state as charms are bought (JIT dumps within one run with every charm: 165/170/170 MB at frames
+  4000/12000/20000, the game's pools filling).
+- Fix: DOTNET_GCLOHThreshold=100000 (1 MB) in u360_prepare's environment: those strings live and die in gen0.
+  U360_DEBUG_SAVE_EVERY=120 (90 saves): JIT heap at the end 109 MB (106 live) against 161 (105); host_native linear
+  memory 176 MB against 225 (the console's figure), held 146 against 183, heap peak 113 against 142, GC pause 844
+  against 937 ms, scene builds no slower; four deaths with saves: linear memory 177 MB throughout, exit 0.
+  The quiet/verbose U360_PROFILE override indexes env from its end now (was list[8]).
+- Debug: U360_DEBUG_SAVE_EVERY=frames (saves from frame 1500), U360_DEBUG_PAUSE_AT=frame,frame (a full collection
+  and a PAUSE line, held U360_DEBUG_DIE_PAUSE seconds: work/rp19/dumps.sh takes gcdumps there); allocprof ALLOC_LARGE=1
+  (work/rp17/allocprof) samples the large object heap only. host_native's U360_GUEST_ENV replaces u360_prepare's
+  environment: add DOTNET_GCLOHThreshold=100000 to it (work/rp19/run_hn.sh runs).
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.

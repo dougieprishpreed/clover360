@@ -1885,9 +1885,16 @@ int u360_prepare(const char* root_dir, int argc, const char* const* argv, unsign
      * the drive's block reads in play 10 against 8 beyond the level's first
      * frame (which the level hold covers); loads read 18% more objects. The
      * heap census (2026-11-09) had 24-29 MB of file bytes and index and 7.5-8.5
-     * MB of blocks on the map, of a 64-76 MB heap. */
-    static const char* const env[9] = { "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1", "DOTNET_gcServer=0", "DOTNET_GCConserveMemory=0",
+     * MB of blocks on the map, of a 64-76 MB heap.
+     * Objects up to 1 MB in the small object heap (GCLOHThreshold, 85,000 bytes by default): each of CloverPit's
+     * saves (143 in a console session of five runs) builds its ~157,000-character JSON, the cipher's
+     * StringBuilder of it and the cipher's result, ~1 MB of large objects that only a full collection let go: the
+     * large object heap went 25 -> 50 MB in each run, the player's memory to 225 MB, and the textures were refused
+     * room (the room's assets drawn without them, rp19). With them in gen0 a JIT run of 90 saves ended at 109 MB of
+     * heap (106 live) against 161 (105 live), its process peak 233 MB against 276 (2026-12-10). */
+    static const char* const env[10] = { "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1", "DOTNET_gcServer=0", "DOTNET_GCConserveMemory=0",
                                         "U360_TREE_BUDGET_MB=4", "DOTNET_GCgen0size=100000", "DOTNET_GCLOHCompact=1",
+                                        "DOTNET_GCLOHThreshold=100000",
                                         "U360_WHOLE_FILE_KB=0", "U360_BLOCK_BUDGET_MB=4",
                                         "U360_PROFILE=1" };   /* the last: 0 in a quiet run, 2 in a profile run */
     srt_config cfg;
@@ -1900,9 +1907,9 @@ int u360_prepare(const char* root_dir, int argc, const char* const* argv, unsign
     cfg.envc = (int)(sizeof(env) / sizeof(env[0]));
     cfg.envp = env;
     if (u360_quiet || u360_verbose) {   /* (set after env: the twenty-ninth build set it before, and env won) */
-        static const char* list[9];
+        static const char* list[sizeof(env) / sizeof(env[0])];
         memcpy(list, env, sizeof(env));
-        list[8] = u360_quiet ? "U360_PROFILE=0" : "U360_PROFILE=2";
+        list[sizeof(env) / sizeof(env[0]) - 1] = u360_quiet ? "U360_PROFILE=0" : "U360_PROFILE=2";
         cfg.envp = list;
     }
 #ifndef __XSDK__
