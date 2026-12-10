@@ -154,6 +154,27 @@ namespace Clover360.Player
             public void Dispose() { if (h >= 0) OggClose(h); h = -1; }
         }
 
+        static HashSet<string> gameSpriteNames;
+        internal static bool GameIconSprites(object asset)
+        {
+            if (gameSpriteNames == null)
+            {
+                gameSpriteNames = new HashSet<string>();
+                foreach (var f in typeof(Strings).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static))
+                    if (f.IsLiteral && f.GetRawConstantValue() is string s)
+                        for (int at = s.IndexOf("<sprite name=\"", StringComparison.Ordinal); at >= 0; at = s.IndexOf("<sprite name=\"", at + 1, StringComparison.Ordinal))
+                        {
+                            int from = at + 14, to = s.IndexOf('"', from);
+                            if (to > from) gameSpriteNames.Add(s.Substring(from, to - from));
+                        }
+            }
+            var table = asset.GetType().GetField("m_SpriteCharacterTable", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)?.GetValue(asset) as System.Collections.IList;
+            if (table == null) return false;
+            foreach (var ch in table)
+                if (ch?.GetType().GetProperty("name")?.GetValue(ch) is string nm && gameSpriteNames.Contains(nm)) return true;
+            return false;
+        }
+
         static readonly InputFrame input = new InputFrame();
         static byte[] buf = new byte[1 << 20];
         static int len;
@@ -481,6 +502,9 @@ namespace Clover360.Player
             };
             // An atlas the game loads: its pages read ahead (the boot's preload of the title's atlases readies the logo).
             Atlases.Prefetch = src => TexturePrefetch(FileTextureId(src));
+            // The sprite sheets holding the icons the game's texts name (Strings' <sprite name=..> constants: the coins,
+            // skulls and pattern icons of prompts_sheet_game_new): read with the scene's fonts and kept.
+            RenderList.SpriteAssetKept = GameIconSprites;
             // Sprites near the view and the clips those on screen play: their pages read ahead (converted ones only).
             RenderList.ReadAhead = (t, box) =>
             {
@@ -529,6 +553,7 @@ namespace Clover360.Player
                 // Once a second in play: the scene's fonts kept read (RenderList.KeepFontsAhead), and the short clips
                 // of what was made since the load read ahead (Audio.PreloadFresh: the player's, made as a level starts).
                 if (n % 60 == 30 && !Unity360.Engine.SceneLoader.Loading) { RenderList.KeepFontsAhead(); Audio.PreloadFresh(more: true); }
+                DropDeadMeshes();
                 long built = System.Diagnostics.Stopwatch.GetTimestamp(), allocBuilt = PlayerLoop.Profile ? GC.GetAllocatedBytesForCurrentThread() : 0;
                 var views = RenderList.Build();
                 long listed = System.Diagnostics.Stopwatch.GetTimestamp(), allocListed = PlayerLoop.Profile ? GC.GetAllocatedBytesForCurrentThread() : 0;
@@ -543,7 +568,7 @@ namespace Clover360.Player
                 Array.Clear(PlayerLoop.PhaseMs);
                 Array.Clear(PlayerLoop.PhaseBytes);
                 if (Diag && n % 600 == 0)
-                    Console.WriteLine($"CONSOLE frame {n} scene={Unity360.Engine.Scenes.Active?.Name} heap {GC.GetTotalMemory(false) >> 20} MB exceptions {Exceptions.Count}; texts paused {PlayerLoop.TextsPaused / 600.0:0.#} a frame; rays {(Physics3D.Rays - raysAt) / 600.0:0.#} a frame ({(Physics3D.RaysCached - raysCachedAt) / 600.0:0.#} cached); animators culled {Animators.CulledLast / 600.0:0.#} a frame (updated {Animators.Updated / 600.0:0.#}, curves {Animators.Sampled / 600.0:0}, writes {Animators.Written / 600.0:0}); "
+                    Console.WriteLine($"CONSOLE frame {n} scene={Unity360.Engine.Scenes.Active?.Name} heap {GC.GetTotalMemory(false) >> 20} MB exceptions {Exceptions.Count}; meshes hosted {MeshesHosted} ({MeshesDropped} let go); texts paused {PlayerLoop.TextsPaused / 600.0:0.#} a frame; rays {(Physics3D.Rays - raysAt) / 600.0:0.#} a frame ({(Physics3D.RaysCached - raysCachedAt) / 600.0:0.#} cached); animators culled {Animators.CulledLast / 600.0:0.#} a frame (updated {Animators.Updated / 600.0:0.#}, curves {Animators.Sampled / 600.0:0}, writes {Animators.Written / 600.0:0}); "
                         + $"GCs {GC.CollectionCount(0)}/{GC.CollectionCount(1)}/{GC.CollectionCount(2)} (gen0/1/2), paused {(long)GC.GetTotalPauseDuration().TotalMilliseconds} ms in all; "
                         + $"converted files {ChobFile.LoadedFiles} ({ChobFile.LoadedBytes >> 20} MB, objects read {ChobFile.ObjectReads} ({ChobFile.ObjectBytes >> 20} MB) in {ChobFile.BlockReads} block reads)"
                         + $", trees dropped {ChobObject.TreesDropped}, parsed again {ChobObject.TreesReparsed}");

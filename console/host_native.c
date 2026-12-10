@@ -274,6 +274,11 @@ int u360_plat_frame_begin(void) {
         printf("[host] frame %ld: collector's blocks %u MB, %u MB of linear memory given back: %u of %u MB held (least %u); "
                "%lu decommits, %lu commits, %u failed\n", frame_no, reserved >> 10, out >> 10, held >> 10, u360_memory_kb() >> 10,
                least >> 10, gc_decommits, gc_commits, fails);
+        {
+            unsigned mn, mkb, md;
+            u360_mesh3d_stats(&mn, &mkb, &md);
+            printf("[host] frame %ld: meshes held %u (%u KB), %u let go\n", frame_no, mn, mkb, md);
+        }
     }
     if (frame_no > 0 && frame_no % 600 == 0) {
         double secs = (double)(clock() - started) / CLOCKS_PER_SEC;
@@ -317,6 +322,7 @@ static FILE* dump_keys;   /* <file>.keys: "id key" for each texture as the platf
 static long dump_every;
 
 void u360_plat_render_wait(void) {}
+void u360_plat_gpu_hold(int on) { (void)on; }
 
 void u360_plat_draw(const u360_frame* f) {
     unsigned v, i;

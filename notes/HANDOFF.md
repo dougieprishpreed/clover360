@@ -866,6 +866,58 @@ long scoring lower FPS a lot, most with the fast spin: FPS in slot play with man
   jackpots and long scoring, with and without the fast spin; the spin-start hitch; the mods' defaults off on a fresh
   ini.
 
+## Eighteenth console run (rp18, 2026-12-09; log, shots and the save in work/rp18)
+
+User: no old icons when moving between two store charms now, but a slight loading pause for any description with
+pattern icons; a memory leak on the console: over time assets disappear, the slot machine itself among them; FPS
+still low in jackpots.
+- Console log (four runs of the room, 2,182 s): 474 "no memory for a texture" lines from the fourth run on (the
+  textures drawn without their images: the slot machine), free memory at the 24 MB floor. Player 192 -> 209 MB, host
+  heap 24 -> 51 MB (47 in use), textures squeezed 66 -> 34 MB. Slot play ~40 ms frames: update 11-12, views
+  (Scene3D.Build) 11-12, animators 3.5-4, the rest of the 3D draw 4-8 ms.
+- Leak 1, the engine's: a destroyed object's NTransform kept its parent and children, so one reference kept to any
+  destroyed object held its whole scene. CloverFixes.RoomLines' HashSet of the room's lines held every destroyed line:
+  each run of the room kept the last one's ~2,800 objects (4 MB on the JIT heap; gcroot from a dotnet-dump of the
+  third death). The set is a ConditionalWeakTable now, and Lifecycle.DestroyNow cuts a destroyed tree's links once all
+  of it got its OnDestroy (Sever: destroyed nodes only; an object put under a dying one during the destroy is left).
+  U360_SEVER=0 turns the cut off (PC A/B).
+- Leak 2, the meshes': MeshData ids are never given again, and nothing let the host's copies (u360_draw3d.inc's
+  meshes3d: positions, normals, uvs, colours, indices, bones) or ConsoleHost3D's upload records go. ConsoleHost3D keeps
+  every hosted mesh weakly (mesh_data's and mesh_skin's posed slots); after each collection (GC.CollectionCount(0)
+  moved; a scene load collects fully) the dead ones go through the new mesh_drop import (render wait + the GPU lock,
+  for the replay thread's kept loading frames; a dead source's poses go with it). The CONSOLE line counts "meshes
+  hosted (N let go)", the host's report "meshes N, KB, let go" (main.cpp's frame line, host_native's [host] line).
+- Leak 3, destroyed meshes' data: MeshData hangs off the managed Mesh in a ConditionalWeakTable, so a destroyed Mesh
+  the game still references (TextMesh Pro destroys its mesh with its text; CharmUiRenderer's static pools keep the
+  destroyed renderers, as in Unity, where only the managed shell stays) kept its vertices. Objects.Release of a Mesh
+  forgets its data (MeshData.Forget; U360_MESH_FORGET=0 off). JIT: live mesh data across four deaths 795, 874, 955,
+  1,036 before; 779, 777, 777, 777 after. NGameObjects at deaths 1-4 (dotnet-gcdump): 17,186 / 17,213 / 17,161 /
+  17,162 (were +2,800 a run). What still grows (~0.6 MB a run) is the game's own pooled texts' managed state, which
+  Unity keeps too.
+- PC checks: U360_DEBUG_DIE=frame U360_DEBUG_DIE_EVERY=frames (repeated deaths; each DIE line counts meshes made and,
+  with U360_TRACE_MESHDATA=1, those alive after a full collection; =2 lists the run-before-last's survivors by where
+  they were made); U360_DEBUG_DIE_PAUSE=seconds holds after each death for a heap dump (work/rp18/dumps.sh,
+  dump1.sh; tools: dotnet-gcdump, dotnet-dump gcroot).
+- Store pause: the pattern icons (Pt1, Pt3H, ...) are on prompts_sheet_game_new (640x640, with the coins and skulls),
+  a fallback of TMP_Settings' default sprite asset. Its sheet is read with the scene's fonts and kept
+  (RenderList.SpriteSheets; ConsoleHost.GameIconSprites picks the sprite assets holding a sprite the game's Strings
+  constants name: game_new only, not the other platforms' prompt sheets, ~6 MB). U360_DEBUG_INSPECT_LIST=1 lists the
+  charms whose descriptions hold pattern icons (YellowStar, Rorschach, Baphomet, CrystalSphere, PuppetFortuneTeller,
+  AngelHand, EyeOfGod, PlatinumDisc) and the sheets kept. On the JIT the open itself costs ~0.5-3 ms (Rorschach's
+  426 characters the most).
+- FPS: Input.mousePresent false on the console at last (the Unity 6 icall answered true: UGUI's StandaloneInputModule
+  raycast every canvas each frame, 2.5% of a jackpot frame); NTransform.Rotation kept with the world matrix (each ask
+  multiplied up the parent chain; the charms' SetYAngle reads eulerAngles three times a frame; U360_ROT_CACHE=0 off).
+- FPS, more (host_native_lhs jackpot profile, prof_luck2: views 28%, animators 13%, the charms' UpdateAllVisibles 6%
+  (the game's own MaterialRefresh), TextAnimator 4%, host posing 4%): Scene3D's CullSlots keep each view slot's fields
+  side by side inside the object ([InlineArray(8)] of CullSlot): Gather's "culled again" check read five arrays per
+  renderer per camera (~1,650 checks a jackpot frame, ~2 MB of lines against Xenon's 1 MB L2). NAnimator.Apply's,
+  SeenThisFrame/SeenLastFrame's and NCanvasRenderer.AlphaFrom's List foreach loops indexed (enumerator steps 0.8%).
+- host_native (four deaths, U360_DEBUG_DIE=1500 U360_DEBUG_DIE_EVERY=1500): managed heap 111/109/109/120/106 MB;
+  host meshes held 212, 262, 284, 285 at the deaths (107 let go by the fourth), exit 0 (work/rp18/hn_die1.log).
+- JIT references: rp17's jit_luck6 predates rp17's last changes (the committed code differs from it the same way);
+  new baselines from e6ad13f: work/rp18/base_luck, base_insp; work/rp18/jitcheck.sh compares (identical after).
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.

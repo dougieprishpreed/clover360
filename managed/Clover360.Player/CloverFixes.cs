@@ -157,7 +157,10 @@ namespace Clover360.Player
             RoomLines();
         }
 
-        static readonly System.Collections.Generic.HashSet<NLineRenderer> placedLines = new System.Collections.Generic.HashSet<NLineRenderer>();
+        // weakly: a set of the lines held every destroyed line, and through it its whole scene, each run (rp18)
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<NLineRenderer, object> placedLines =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<NLineRenderer, object>();
+        static readonly object placed = new object();
 
         /// <summary>
         /// The one room object on those layers: the slot screen's orange frame, a LineRenderer ("Square", layer 11) on
@@ -171,7 +174,8 @@ namespace Clover360.Player
             for (int i = 0; i < lines.Count; i++)
             {
                 var l = lines[i];
-                if (l.Destroyed || l.GameObject == null || l.GameObject.IsAsset || !placedLines.Add(l)) continue;
+                if (l.Destroyed || l.GameObject == null || l.GameObject.IsAsset || placedLines.TryGetValue(l, out _)) continue;
+                placedLines.Add(l, placed);
                 int layer = l.GameObject.Layer;
                 if (layer < 10 || layer > 14) continue;
                 bool uiWorld = false;

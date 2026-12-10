@@ -132,6 +132,9 @@ typedef struct u360_mesh3d {
 } u360_mesh3d;
 /* The mesh of that id, or NULL. */
 const u360_mesh3d* u360_mesh3d_at(unsigned id);
+/* The glue's mesh copies now: how many, their bytes, and how many were let go since the start (mesh_drop: their
+ * managed mesh data gone). For the memory lines. */
+void u360_mesh3d_stats(unsigned* held, unsigned* kb, unsigned* dropped);
 /* Set by the platform before the player starts: 1 draws meshes from GPU copies, transformed, lit and fogged in the
  * vertex shader (items with mesh != 0); 0 transforms them on the CPU into u360_frame.vertices3d. */
 extern int u360_gpu_meshes;
@@ -167,6 +170,9 @@ void u360_plat_draw(const u360_frame* frame);
 /* Waits until the platform has done with the last frame handed to u360_plat_draw (a render thread may still be
  * drawing it): before the glue changes what a frame reads in place (its meshes). */
 void u360_plat_render_wait(void);
+/* Held (1) while the glue frees meshes a kept frame could still name (mesh_drop): the console's replay thread redraws
+ * the loading screen's kept frames over a hold-up; 0 lets go. */
+void u360_plat_gpu_hold(int on);
 /* The locked 30 (ConsoleHost.LockedThirty): whether the platform draws a frame in between this one and the next (on:
  * the game asks; 0: it doesn't, or it was turned off), and that frame: the one just drawn with each item's vertices
  * moved by shifts (x, y per item, in pixels: half the item's move since the last frame), drawn at the vblank between

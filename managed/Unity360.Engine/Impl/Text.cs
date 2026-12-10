@@ -511,10 +511,12 @@ namespace Unity360.Engine
         static readonly ConditionalWeakTable<Texture, Entry> table = new ConditionalWeakTable<Texture, Entry>();
         public static void Set(Texture t, byte[] data, int w, int h, int channels, int version)
         {
-            var e = table.GetValue(t, _ => new Entry());
+            if (!table.TryGetValue(t, out var e)) { table.Add(t, e = new Entry()); Made++; }
             e.Data = data; e.W = w; e.H = h; e.Channels = channels; e.Version = version;
         }
         public static Entry Get(Texture t) => t != null && table.TryGetValue(t, out var e) ? e : null;
+        /// <summary>Textures given run-time pixels so far (for the memory checks).</summary>
+        public static int Made;
     }
 
     /// <summary>TextGenerator's native state: the generated vertices, characters and lines.</summary>

@@ -570,14 +570,29 @@ namespace Unity360.Engine
             a.m00 == b.m00 && a.m01 == b.m01 && a.m02 == b.m02 && a.m03 == b.m03 && a.m10 == b.m10 && a.m11 == b.m11 && a.m12 == b.m12 && a.m13 == b.m13
             && a.m20 == b.m20 && a.m21 == b.m21 && a.m22 == b.m22 && a.m23 == b.m23 && a.m30 == b.m30 && a.m31 == b.m31 && a.m32 == b.m32 && a.m33 == b.m33;
 
+        /// <summary>One view slot's culling of a renderer, its fields side by side.</summary>
+        struct CullSlot
+        {
+            public int WorldVer, VpStamp, CullStamp, MdVer;
+            public bool Culled;
+            public MeshData Md;
+            public NTransform Frame;
+            public Vector3 Center;
+        }
+        [System.Runtime.CompilerServices.InlineArray(8)]
+        struct CullSlot8 { CullSlot first; }
+
+        /// <summary>
+        /// A renderer's culling kept per view slot. The slots sit inside the object, each one's fields together: the
+        /// check that a renderer culled last frame is culled again (Gather's first test, ~1,650 a frame in a jackpot over
+        /// four cameras) read five separate arrays before, five more cache lines a renderer a camera on the console
+        /// (~2 MB a frame against Xenon's 1 MB L2; a miss is ~0.3 us). The same tests and values as before (rp18).
+        /// </summary>
         sealed class CullSlots
         {
-            public readonly int[] WorldVer = { -1, -1, -1, -1, -1, -1, -1, -1 }, VpStamp = new int[8], CullStamp = new int[8], MdVer = new int[8];
-            public readonly MeshData[] Md = new MeshData[8];
-            public readonly bool[] Culled = new bool[8];
+            public CullSlot8 S;
             public readonly Matrix4x4[] Mvp = new Matrix4x4[8];
-            public readonly Vector3[] Center = new Vector3[8];
-            public readonly NTransform[] Frame = new NTransform[8];
+            public CullSlots() { for (int i = 0; i < 8; i++) S[i].WorldVer = -1; }
             // the bounds' world sphere (SphereOut), kept while the world matrix and the mesh (or the root bone's frame) stay
             public int SphereWorldVer = -1, SphereMdVer;
             public object SphereOf;
@@ -968,21 +983,22 @@ namespace Unity360.Engine
             if (gatherFast && r.CullCache is CullSlots fc && debugHide == null)
             {
                 int fs = views.Count & 7;
-                if (fc.Culled[fs] && fc.CullStamp[fs] == cullStamp[fs])
+                ref var f = ref fc.S[fs];
+                if (f.Culled && f.CullStamp == cullStamp[fs])
                 {
                     var go0 = r.GameObject;
-                    if (fc.MdVer[fs] == -2)
+                    if (f.MdVer == -2)
                     {
                         // a skinned mesh, culled by its root bone's frame (as below)
                         if (r is NSkinnedMeshRenderer sk0)
                         {
                             var ft0 = Objects.Of(sk0.RootBone) is NTransform rb0 ? rb0 : go0.Transform;   // (Objects.Of: null for a null or destroyed one, as Unity's != null)
-                            if (ReferenceEquals(fc.Frame[fs], ft0) && fc.WorldVer[fs] == ft0.WorldVersion && sk0.LocalBounds.extents != Vector3.zero
-                                && fc.Md[fs] == null) { CulledDraws++; return; }
+                            if (ReferenceEquals(f.Frame, ft0) && f.WorldVer == ft0.WorldVersion && sk0.LocalBounds.extents != Vector3.zero
+                                && f.Md == null) { CulledDraws++; return; }
                         }
                     }
-                    else if (fc.Md[fs] is MeshData md0 && r.FilterAt == go0.ComponentsVersion && r.FilterCache is NMeshFilter mf0 && !mf0.Destroyed
-                             && ReferenceEquals(mf0.Data, md0) && fc.MdVer[fs] == md0.Version && fc.WorldVer[fs] == go0.Transform.WorldVersion
+                    else if (f.Md is MeshData md0 && r.FilterAt == go0.ComponentsVersion && r.FilterCache is NMeshFilter mf0 && !mf0.Destroyed
+                             && ReferenceEquals(mf0.Data, md0) && f.MdVer == md0.Version && f.WorldVer == go0.Transform.WorldVersion
                              && !(r is NSkinnedMeshRenderer))
                     { CulledDraws++; return; }
                 }
@@ -1032,8 +1048,9 @@ namespace Unity360.Engine
                 if (v.SphereOut(sc.Sx, sc.Sy, sc.Sz, sc.Sr))
                 {
                     if (traceBuild) pathCount[1]++;
-                    sc.Culled[sslot] = true;
-                    sc.WorldVer[sslot] = tr0.WorldVersion; sc.CullStamp[sslot] = cullStamp[sslot]; sc.VpStamp[sslot] = -1; sc.Md[sslot] = md; sc.MdVer[sslot] = md.Version;
+                    ref var ss = ref sc.S[sslot];
+                    ss.Culled = true;
+                    ss.WorldVer = tr0.WorldVersion; ss.CullStamp = cullStamp[sslot]; ss.VpStamp = -1; ss.Md = md; ss.MdVer = md.Version;
                     CulledDraws++;
                     return;
                 }
@@ -1046,15 +1063,16 @@ namespace Unity360.Engine
                 int slot = views.Count & 7;
                 var cs = r.CullCache as CullSlots;
                 if (cs == null) r.CullCache = cs = new CullSlots();
-                if (cs.WorldVer[slot] != tr0.WorldVersion || cs.CullStamp[slot] != cullStamp[slot] || !ReferenceEquals(cs.Md[slot], md) || cs.MdVer[slot] != md.Version)
+                ref var s = ref cs.S[slot];
+                if (s.WorldVer != tr0.WorldVersion || s.CullStamp != cullStamp[slot] || !ReferenceEquals(s.Md, md) || s.MdVer != md.Version)
                 {
                     if (traceBuild) pathCount[2]++;
-                    cs.Culled[slot] = Culled(v.CullVP, world, md.Bounds);
-                    cs.WorldVer[slot] = tr0.WorldVersion; cs.CullStamp[slot] = cullStamp[slot]; cs.VpStamp[slot] = -1; cs.Md[slot] = md; cs.MdVer[slot] = md.Version;
+                    s.Culled = Culled(v.CullVP, world, md.Bounds);
+                    s.WorldVer = tr0.WorldVersion; s.CullStamp = cullStamp[slot]; s.VpStamp = -1; s.Md = md; s.MdVer = md.Version;
                 }
-                if (cs.Culled[slot]) { CulledDraws++; return; }
+                if (s.Culled) { CulledDraws++; return; }
                 // the MVP kept while the world matrix (above) and the view itself stay
-                if (cs.VpStamp[slot] != vpStamp[slot]) { MathX.Mul(in v.VP, in world, out cs.Mvp[slot]); cs.VpStamp[slot] = vpStamp[slot]; }
+                if (s.VpStamp != vpStamp[slot]) { MathX.Mul(in v.VP, in world, out cs.Mvp[slot]); s.VpStamp = vpStamp[slot]; }
                 mvpNow = cs.Mvp[slot]; hasMvpNow = true;
             }
             else hasMvpNow = false;
@@ -1070,7 +1088,8 @@ namespace Unity360.Engine
                 int slot = views.Count & 7;
                 var cs = r.CullCache as CullSlots;
                 if (cs == null) r.CullCache = cs = new CullSlots();
-                if (cs.WorldVer[slot] != ft.WorldVersion || cs.CullStamp[slot] != cullStamp[slot] || cs.Md[slot] != null || cs.MdVer[slot] != -2 || !ReferenceEquals(cs.Frame[slot], ft))
+                ref var s = ref cs.S[slot];
+                if (s.WorldVer != ft.WorldVersion || s.CullStamp != cullStamp[slot] || s.Md != null || s.MdVer != -2 || !ReferenceEquals(s.Frame, ft))
                 {
                     if (traceBuild) pathCount[3]++;
                     ref readonly var frame = ref ft.WorldRef;
@@ -1079,12 +1098,12 @@ namespace Unity360.Engine
                         cs.SphereFrom(in frame, skr.LocalBounds);
                         cs.SphereWorldVer = ft.WorldVersion; cs.SphereOf = ft; cs.SphereMdVer = -2;
                     }
-                    cs.Culled[slot] = (sphereCull && v.SphereOut(cs.Sx, cs.Sy, cs.Sz, cs.Sr)) || Culled(v.CullVP, frame, skr.LocalBounds);
-                    cs.Center[slot] = frame.MultiplyPoint3x4(skr.LocalBounds.center);
-                    cs.WorldVer[slot] = ft.WorldVersion; cs.CullStamp[slot] = cullStamp[slot]; cs.Md[slot] = null; cs.MdVer[slot] = -2; cs.Frame[slot] = ft;
+                    s.Culled = (sphereCull && v.SphereOut(cs.Sx, cs.Sy, cs.Sz, cs.Sr)) || Culled(v.CullVP, frame, skr.LocalBounds);
+                    s.Center = frame.MultiplyPoint3x4(skr.LocalBounds.center);
+                    s.WorldVer = ft.WorldVersion; s.CullStamp = cullStamp[slot]; s.Md = null; s.MdVer = -2; s.Frame = ft;
                 }
-                if (cs.Culled[slot]) { CulledDraws++; return; }
-                centered = true; center = cs.Center[slot];
+                if (s.Culled) { CulledDraws++; return; }
+                centered = true; center = s.Center;
             }
             if (traceBuild) pathCount[4]++;
             r.VisibleFrame = Clock.FrameCount;

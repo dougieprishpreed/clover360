@@ -24,6 +24,8 @@ namespace Clover360.Player
         static extern void MeshWeightsImport(int id, int n, int* bones, float* weights);
         [DllImport("u360", EntryPoint = "mesh_skin"), WasmImportLinkage]
         static extern void MeshSkin(int dst, int src, int bones, float* mats);
+        [DllImport("u360", EntryPoint = "mesh_drop"), WasmImportLinkage]
+        static extern void MeshDrop(int* ids, int count);
 
         sealed class Uploaded
         {
@@ -36,6 +38,42 @@ namespace Clover360.Player
         }
         static readonly Dictionary<int, Uploaded> uploaded = new Dictionary<int, Uploaded>();
         static float[] skinMats;
+
+        // Every mesh the host holds a copy of (mesh_data's, mesh_skin's posed slots), with its managed data weakly. Ids
+        // are never given again, and nothing let the host's copies go: each new run of the room made ~700 meshes
+        // (TextMesh Pro's texts, the charms' and the reels' copies) and kept the last runs' too, until the console's
+        // long session (rp18) had no room left for its textures: the slot machine and more drawn without them.
+        static readonly List<(WeakReference<MeshData> Data, int Id)> hosted = new List<(WeakReference<MeshData>, int)>();
+        static int[] dropIds = new int[256];
+        static int sweptAtGc = -1;
+        internal static int MeshesHosted => hosted.Count;
+        internal static int MeshesDropped;
+
+        static void Hosted(MeshData d) => hosted.Add((new WeakReference<MeshData>(d), d.Id));
+
+        /// <summary>
+        /// After a collection: the meshes whose managed data is gone let go on both sides (the host's copies and poses,
+        /// the upload records). Once per collection (a scene's load collects the last one's), before the frame's list.
+        /// </summary>
+        internal static void DropDeadMeshes()
+        {
+            int gc = GC.CollectionCount(0);
+            if (gc == sweptAtGc) return;
+            sweptAtGc = gc;
+            int n = 0, keep = 0;
+            for (int i = 0; i < hosted.Count; i++)
+            {
+                var h = hosted[i];
+                if (h.Data.TryGetTarget(out _)) { hosted[keep++] = h; continue; }
+                if (n == dropIds.Length) Array.Resize(ref dropIds, n * 2);
+                dropIds[n++] = h.Id;
+                uploaded.Remove(h.Id);
+            }
+            if (n == 0) return;
+            hosted.RemoveRange(keep, hosted.Count - keep);
+            fixed (int* p = dropIds) MeshDrop(p, n);
+            MeshesDropped += n;
+        }
 
         /// <summary>
         /// The PS1 snap's world grid (cells a unit; 0 off), as PSXEffects does it in CloverPit (WORLD_SPACE_SNAPPING,
@@ -100,7 +138,11 @@ namespace Clover360.Player
 
         static Uploaded Upload(MeshData d)
         {
-            if (!uploaded.TryGetValue(d.Id, out var u)) uploaded[d.Id] = u = new Uploaded();
+            if (!uploaded.TryGetValue(d.Id, out var u))
+            {
+                uploaded[d.Id] = u = new Uploaded();
+                Hosted(d);
+            }
             if (u.Version == d.Version) return u;
             u.Version = d.Version;
             int n = d.Vertices.Length;
@@ -184,7 +226,7 @@ namespace Clover360.Player
             if (slot.Version != Clock.FrameCount)
             {
                 slot.Version = Clock.FrameCount;
-                var last0 = lastPose.GetValue(slot, _ => new LastPose());
+                var last0 = lastPose.GetValue(slot, s => { Hosted(s); return new LastPose(); });
                 // no bone (nor the renderer) moved since the pose the slot holds: nothing to make or compare
                 bool moved = d.Skin.BonesMoved();
                 bool tr = traceSkin != null && d.Name != null && d.Name.Contains(traceSkin, StringComparison.Ordinal);
@@ -196,7 +238,7 @@ namespace Clover360.Player
                 int nb = d.Skin.SkinMatrices(md, ref skinMats);
                 // The same bones as the pose the slot holds (the reels' idle symbols, still charms): its vertices stay
                 // (mesh_skin was 4% of host_native's room frame). A new source mesh version poses again.
-                var last = lastPose.GetValue(slot, _ => new LastPose());
+                var last = lastPose.GetValue(slot, s => { Hosted(s); return new LastPose(); });
                 int nf = nb * 12;
                 bool same = last.Mesh == md.Id && last.MeshVersion == md.Version && last.Count == nf;
                 if (same) for (int i = 0; i < nf; i++) if (last.Mats[i] != skinMats[i]) { same = false; break; }

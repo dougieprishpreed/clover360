@@ -227,8 +227,8 @@ namespace Unity360.Engine
         public static void DestroyNow(NObject o)
         {
             if (o == null || o.Destroyed) return;
-            if (o is NGameObject go) { DestroyTree(go.Transform, true); return; }
-            if (o is NTransform t) { DestroyTree(t, true); return; }
+            if (o is NGameObject go) { DestroyTree(go.Transform, true); Sever(go.Transform); return; }
+            if (o is NTransform t) { DestroyTree(t, true); Sever(t); return; }
             if (o is NComponent c) { DestroyComponent(c); return; }
             Objects.Release(o);
         }
@@ -255,6 +255,25 @@ namespace Unity360.Engine
             go.Components.Clear();
             Scenes.Forget(go);
             Objects.Release(go);
+        }
+
+        // A destroyed tree's links cut once all of it got its OnDestroy: a reference kept to one destroyed object (a
+        // fix's set of lines, a game's list of pooled renderers) held its whole scene through parents and children:
+        // ~2,800 objects (4 MB) a run of the room, and on the console the textures' room with them (rp18). Unity's
+        // destroyed object keeps nothing of the hierarchy either.
+        static readonly bool sever = Environment.GetEnvironmentVariable("U360_SEVER") != "0";
+        static void Sever(NTransform t)
+        {
+            if (!sever) return;
+            var children = t.Children;
+            for (int i = children.Count - 1; i >= 0; i--)
+            {
+                var c = children[i];
+                if (c.GameObject != null && !c.GameObject.Destroyed) continue;   // put under it during the destroy: left as it is
+                Sever(c);
+                c.Parent = null;
+                children.RemoveAt(i);
+            }
         }
 
         static void DestroyComponent(NComponent c)

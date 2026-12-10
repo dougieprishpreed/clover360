@@ -212,6 +212,7 @@ namespace Unity360.Engine
             HasChanged = true;
             if (!worldValid) return;
             worldValid = false;
+            rotValid = false;
             WorldVersion++;
             // Colliders here move in the physics queries' index (an invalid transform's children are
             // invalid too, so the first change after a query is always seen).
@@ -262,7 +263,28 @@ namespace Unity360.Engine
             }
         }
 
-        public Quaternion Rotation => Parent == null ? LocalRotation : Parent.Rotation * LocalRotation;
+        /// <summary>
+        /// The world rotation, kept with the world matrix (let go by Invalidate with it): each ask multiplied up the whole
+        /// parent chain, and the charms ask it every frame (PowerupScript.Update's SetYAngle reads eulerAngles three
+        /// times: 3% of a jackpot frame on host_native_lhs, rp17). The same products in the same order: the same bits.
+        /// </summary>
+        public Quaternion Rotation
+        {
+            get
+            {
+                if (parent == null) return LocalRotation;
+                if (!rotCache) return parent.Rotation * LocalRotation;
+                if (rotValid && worldValid) return worldRot;
+                // the world matrix made first: Invalidate lets the rotation go only while that is kept
+                if (!worldValid) { var _ = LocalToWorld; }
+                worldRot = parent.Rotation * LocalRotation;
+                rotValid = true;
+                return worldRot;
+            }
+        }
+        Quaternion worldRot;
+        bool rotValid;
+        static readonly bool rotCache = Environment.GetEnvironmentVariable("U360_ROT_CACHE") != "0";
         public Vector3 Position => Parent == null ? LocalPosition : Parent.LocalToWorld.MultiplyPoint3x4(LocalPosition);
         public Vector3 LossyScale
         {
@@ -343,6 +365,7 @@ namespace Unity360.Engine
         static readonly string traceRelease = Environment.GetEnvironmentVariable("U360_TRACE_RELEASE");
         /// <summary>Counts releases (the player loop drops destroyed behaviours only when it moved).</summary>
         public static int Releases;
+        static readonly bool meshForget = Environment.GetEnvironmentVariable("U360_MESH_FORGET") != "0";
 
         public static void Release(NObject rec)
         {
@@ -352,6 +375,10 @@ namespace Unity360.Engine
                 Log.Line($"TRACE release {rec.Name} ({rec.GetType().Name}) frame {Clock.FrameCount}\n{Environment.StackTrace}");
             rec.Destroyed = true;
             if (rec.Managed is UnityEngine.UI.Text text) { try { TextGenState.Forget(text); } catch (Exception) { } }
+            // a destroyed mesh's data goes as Unity's native mesh does, though the game still holds the Mesh: TextMesh
+            // Pro destroys its mesh with its text, and the game's own lists keep the destroyed texts (CharmUiRenderer's
+            // pools, ~80 meshes a run kept with their vertices and the console host's copies, rp18)
+            if (rec.Managed is Mesh mesh && meshForget) MeshData.Forget(mesh);
             rec.Managed.m_CachedPtr = IntPtr.Zero;
             NativeMemory.Free((void*)rec.Block);
             rec.Block = IntPtr.Zero;

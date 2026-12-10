@@ -359,7 +359,10 @@ namespace Unity360.Engine
         public static bool UnityEngine_Internal_InputUnsafeUtility__GetButton_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Name(ref buttonName), 0);
         public static bool UnityEngine_Internal_InputUnsafeUtility__GetButtonDown_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Name(ref buttonName), 1);
         public static bool UnityEngine_Internal_InputUnsafeUtility__GetButtonUp_Injected(ref ManagedSpanWrapper buttonName) => Inputs.Button(Bind.Name(ref buttonName), -1);
-        public static bool UnityEngine_Input__GetMousePresentInternal() => true;
+        // Icalls.MousePresent (false on the console, as Unity's Xbox players report): the Unity 6 icall answered true, so
+        // UGUI's StandaloneInputModule raycast every canvas for the mouse each frame on the console (2.5% of a jackpot
+        // frame on host_native_lhs, rp17) though the console's switch meant it off since rp09
+        public static bool UnityEngine_Input__GetMousePresentInternal() => MousePresent;
         public static bool UnityEngine_Input__GetTouchSupportedInternal() => false;
         public static bool UnityEngine_Input__get_touchPressureSupported() => false;
         public static bool UnityEngine_Input__CheckDisabled() => false;

@@ -767,12 +767,17 @@ namespace Unity360.Engine
             {
                 if (go.IsAsset || (go.Scene != sceneHandle && go.Scene != Scenes.DontDestroy.Handle)) continue;
                 foreach (var c in go.Components)
-                    if (c.Managed != null && TmpFont(c.Managed) is object font) FontAtlases(font, 0);
+                    if (c.Managed != null && TmpFont(c.Managed) is object font)
+                    {
+                        FontAtlases(font, 0);
+                        SpriteSheets(TmpSprites(c.Managed), 0);
+                    }
             }
+            SpriteSheets(DefaultSprites(), 0);
             if (languageFonts) LanguageFonts();
             foreach (var t in sceneFonts) ReadAhead(t, new Vector4(0, 0, 1, 1));
             if (traceFonts && sceneFonts.Count > 0)
-                Log.Line($"FONTS read ahead: {string.Join(", ", sceneFonts.ConvertAll(t => t.name))}");
+                Log.Line($"FONTS read ahead: {string.Join(", ", sceneFonts.ConvertAll(t => $"{t.name} {t.width}x{t.height}"))}");
         }
 
         /// <summary>The scene's font atlases asked for again (ConsoleHost, every second): kept as if drawn lately.</summary>
@@ -824,6 +829,80 @@ namespace Unity360.Engine
                 tmpFontFields[type] = f;
             }
             return f?.GetValue(component);
+        }
+
+        // The sprite sheets of the texts' sprite assets (TMP_Text.m_spriteAsset) and of TMP_Settings' default one, with
+        // their fallbacks: the icons <sprite> tags put in texts. The store's descriptions with pattern icons (Pt1, Pt3H..)
+        // waited on their sheet as each opened; kept read like the fonts (rp18).
+        static readonly Dictionary<Type, System.Reflection.FieldInfo> tmpSpriteFields = new Dictionary<Type, System.Reflection.FieldInfo>();
+        /// <summary>Which of those sprite assets' sheets are kept (the game's own icons; not the other platforms' button
+        /// prompts, ~6 MB): none when unset.</summary>
+        public static Func<object, bool> SpriteAssetKept;
+        static Type spriteAssetType;
+        static System.Reflection.FieldInfo spriteSheetField, spriteFallbacksField;
+
+        static object TmpSprites(object component)
+        {
+            var type = component.GetType();
+            if (!tmpSpriteFields.TryGetValue(type, out var f))
+            {
+                for (var t = type; t != null && f == null; t = t.BaseType)
+                    if (t.FullName == "TMPro.TMP_Text") f = t.GetField("m_spriteAsset", AnyField);
+                tmpSpriteFields[type] = f;
+            }
+            return f?.GetValue(component);
+        }
+
+        /// <summary>The default sprite asset's sheets (a PC check: U360_DEBUG_INSPECT_LIST).</summary>
+        public static string DebugSpriteSheets()
+        {
+            var keep = new List<Texture2D>(sceneFonts);
+            sceneFonts.Clear();
+            SpriteSheets(DefaultSprites(), 0);
+            string s = string.Join(", ", sceneFonts.ConvertAll(x => $"{x.name} {x.width}x{x.height}"));
+            void Names(object asset, int depth)
+            {
+                if (asset == null || depth > 3) return;
+                var tp = asset.GetType();
+                var table = tp.GetField("m_SpriteCharacterTable", AnyField)?.GetValue(asset) as System.Collections.IList;
+                var names = new List<string>();
+                if (table != null)
+                    foreach (var ch in table)
+                        if (ch?.GetType().GetProperty("name")?.GetValue(ch) is string nm) names.Add(nm);
+                var sheet = spriteSheetField?.GetValue(asset) as Texture2D;
+                s += $"\n  {sheet?.name}: {names.Count} sprites: {string.Join(" ", names.FindAll(n => n.StartsWith("Pt") || n.Contains("Coin") || n.Contains("Skull")))}";
+                if (spriteFallbacksField?.GetValue(asset) is System.Collections.IList fbs) foreach (var fb in fbs) Names(fb, depth + 1);
+            }
+            Names(DefaultSprites(), 0);
+            sceneFonts.Clear();
+            sceneFonts.AddRange(keep);
+            return s;
+        }
+
+        static object DefaultSprites()
+        {
+            try
+            {
+                var settings = Type.GetType("TMPro.TMP_Settings, Unity.TextMeshPro");
+                return settings?.GetProperty("defaultSpriteAsset", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public)?.GetValue(null);
+            }
+            catch (Exception) { return null; }
+        }
+
+        static void SpriteSheets(object sprites, int depth)
+        {
+            if (sprites == null || depth > 3 || (sprites is UnityEngine.Object uo && uo == null)) return;
+            var type = sprites.GetType();
+            if (type != spriteAssetType)
+            {
+                spriteAssetType = type;
+                spriteSheetField = type.GetField("spriteSheet", AnyField);
+                spriteFallbacksField = type.GetField("fallbackSpriteAssets", AnyField);
+            }
+            if (SpriteAssetKept != null && spriteSheetField?.GetValue(sprites) is Texture2D sheet && sheet != null && !sceneFonts.Contains(sheet) && SpriteAssetKept(sprites))
+                sceneFonts.Add(sheet);
+            if (spriteFallbacksField?.GetValue(sprites) is System.Collections.IList fallbacks)
+                foreach (var fb in fallbacks) SpriteSheets(fb, depth + 1);
         }
 
         // TMP_FontAsset.atlas and those of its fallbackFontAssets

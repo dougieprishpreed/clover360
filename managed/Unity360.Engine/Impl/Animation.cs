@@ -732,8 +732,8 @@ namespace Unity360.Engine
         {
             if (transformsOnlyAt == controlled.Count) return transformsOnly;
             bool only = controlled.Count > 0;
-            foreach (var tg in controlled)
-                if (tg.B.TypeId != 4 || tg.B.IsPPtr || tg.Set != null || tg.SetObj != null || tg.Transform == null) { only = false; break; }
+            for (int ci = 0; ci < controlled.Count; ci++)
+                if (controlled[ci] is var tg && (tg.B.TypeId != 4 || tg.B.IsPPtr || tg.Set != null || tg.SetObj != null || tg.Transform == null)) { only = false; break; }
             transformsOnly = only; transformsOnlyAt = controlled.Count;
             return only;
         }
@@ -788,7 +788,7 @@ namespace Unity360.Engine
         {
             if (cullRenderers == null) return false;
             int f = Clock.FrameCount;
-            foreach (var r in cullRenderers) if (!r.Destroyed && r.VisibleFrame == f) return true;
+            for (int i = 0; i < cullRenderers.Count; i++) { var r = cullRenderers[i]; if (!r.Destroyed && r.VisibleFrame == f) return true; }
             return false;
         }
 
@@ -803,7 +803,8 @@ namespace Unity360.Engine
                 cullRenderers.Clear();
                 void Walk(NTransform t)
                 {
-                    foreach (var c in t.GameObject.Components) if (c is NRenderer r) cullRenderers.Add(r);
+                    var comps = t.GameObject.Components;
+                    for (int i = 0; i < comps.Count; i++) if (comps[i] is NRenderer r) cullRenderers.Add(r);
                     for (int i = 0; i < t.Children.Count; i++) Walk(t.Children[i]);
                 }
                 if (GameObject != null) Walk(GameObject.Transform);
@@ -811,7 +812,7 @@ namespace Unity360.Engine
             }
             if (cullRenderers.Count == 0) return true;
             int f = Clock.FrameCount;
-            foreach (var r in cullRenderers) if (!r.Destroyed && r.VisibleFrame >= f - 1) return true;
+            for (int i = 0; i < cullRenderers.Count; i++) { var r = cullRenderers[i]; if (!r.Destroyed && r.VisibleFrame >= f - 1) return true; }
             return false;
         }
         public bool ApplyRootMotion;
@@ -1837,7 +1838,9 @@ namespace Unity360.Engine
 
         void Apply()
         {
-            foreach (var tg in controlled) { tg.Written = false; }
+            // indexed loops over the targets: the translated List enumerators cost a call a step (0.8% of a jackpot frame
+            // on host_native_lhs, rp18); nothing adds to this list during Apply (an enumerator would have thrown)
+            for (int ci = 0; ci < controlled.Count; ci++) controlled[ci].Written = false;
             if (appliedClips.Length != Layers.Length) appliedClips = new ClipData[Layers.Length];
             for (int li = 0; li < Layers.Length; li++)
             {
@@ -1860,8 +1863,9 @@ namespace Unity360.Engine
             var notify = applyDepth == 0 ? notifyScratch : new List<NBehaviour>();
             notify.Clear();
             for (int pass = 0; pass < 2; pass++)
-                foreach (var tg in controlled)
+                for (int ci = 0; ci < controlled.Count; ci++)
                 {
+                    var tg = controlled[ci];
                     if (Toggles(tg) != (pass == 1)) continue;
                     if (!tg.Written)
                     {

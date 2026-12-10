@@ -50,6 +50,7 @@ typedef struct mesh3d {
     float* weights;  /* 4 a vertex, or NULL */
     U32 skin_of;     /* posed by mesh_skin from this mesh + 1 (0: its own data); its uv, col and idx are that mesh's */
     U32 skin_ver;    /* the source's version it was laid out for */
+    size_t bytes;    /* its copies' bytes as counted (mesh_count) */
 } mesh3d;
 
 int u360_gpu_meshes = 0;
@@ -98,11 +99,49 @@ const u360_mesh3d* u360_mesh3d_at(unsigned id) {
     return id < meshes3d_cap && meshes3d[id].m.n ? &meshes3d[id].m : NULL;
 }
 
+/* The copies' bytes and count (u360_mesh3d_stats): each mesh's own (mesh3d.bytes) kept as its copies are made and
+ * freed. */
+static size_t mesh_bytes;
+static unsigned mesh_held, mesh_dropped;
+
+static size_t mesh_size(const mesh3d* m) {
+    size_t n = m->m.n, b = 0;
+    if (m->m.pos) b += n * 12;
+    if (m->m.nrm) b += n * 12;
+    if (!m->skin_of) {
+        if (m->m.uv) b += n * 8;
+        if (m->m.col) b += n * 4;
+        if (m->m.idx) b += (size_t)(m->m.ni ? m->m.ni : 1) * 4;
+    }
+    if (m->bones) b += n * 8;
+    if (m->weights) b += n * 16;
+    return b;
+}
+
 static void mesh_free(mesh3d* m) {
+    if (m->bytes) {
+        mesh_bytes -= m->bytes;
+        mesh_held--;
+    }
     free((void*)m->m.pos); free((void*)m->m.nrm);
     if (!m->skin_of) { free((void*)m->m.uv); free((void*)m->m.col); free((void*)m->m.idx); }
     free(m->bones); free(m->weights);
     memset(m, 0, sizeof(*m));
+}
+
+/* After a mesh's copies were made or changed: its bytes counted again. */
+static void mesh_count(mesh3d* m) {
+    size_t b = mesh_size(m);
+    if (m->bytes == 0 && b != 0) mesh_held++;
+    if (m->bytes != 0 && b == 0) mesh_held--;
+    mesh_bytes = mesh_bytes - m->bytes + b;
+    m->bytes = b;
+}
+
+void u360_mesh3d_stats(unsigned* held, unsigned* kb, unsigned* dropped) {
+    *held = mesh_held;
+    *kb = (unsigned)(mesh_bytes >> 10);
+    *dropped = mesh_dropped;
 }
 
 /* The slot for id, the table grown to hold it; NULL past the ids it takes. */
@@ -163,6 +202,40 @@ void i4_u3609_meshX5Fdata(wasmModuleInstance* inst, U32 id, U32 version, U32 n, 
         U32 v = le32(s + i * 4);
         ix[i] = v < n ? v : 0;   /* an index past the vertices draws the first (as the CPU path did) */
     }
+    mesh_count(m);
+}
+
+/* The copies of meshes whose managed data is gone (ConsoleHost.DropDeadMeshes: their ids, never given again), and the
+ * poses made from them. Every mesh's copies were kept for the whole run before: each new run of the room made ~700
+ * meshes anew (TextMesh Pro's texts, the posed slots), and the console's long session (rp18, four runs) ran out of
+ * memory for its textures: the slot machine and more drawn without them. */
+void i4_u3609_meshX5Fdrop(wasmModuleInstance* inst, U32 ids, U32 count) {
+    const U8* s;
+    U32 i, k;
+    int any_source = 0;
+    (void)inst;
+    if (count == 0 || !srt_mem_ok(ids, count * 4)) return;
+    u360_plat_render_wait();   /* the render thread may still read the last frame's meshes */
+    u360_plat_gpu_hold(1);     /* and the replay thread a kept loading frame's */
+    s = srt_mem_ptr(ids);
+    for (i = 0; i < count; i++) {
+        U32 id = le32(s + i * 4);
+        if (id < meshes3d_cap && meshes3d[id].bones) any_source = 1;
+    }
+    /* a pose shares its source's uvs, colours and indices: the poses of a source let go go with it */
+    if (any_source)
+        for (k = 0; k < meshes3d_cap; k++) {
+            if (!meshes3d[k].skin_of) continue;
+            for (i = 0; i < count; i++)
+                if (meshes3d[k].skin_of == le32(s + i * 4) + 1) { mesh_free(&meshes3d[k]); break; }
+        }
+    for (i = 0; i < count; i++) {
+        U32 id = le32(s + i * 4);
+        if (id >= meshes3d_cap) continue;
+        if (meshes3d[id].m.n || meshes3d[id].m.pos || meshes3d[id].m.idx) mesh_dropped++;
+        mesh_free(&meshes3d[id]);
+    }
+    u360_plat_gpu_hold(0);
 }
 
 U32 i4_u36012_meshX5Fversion(wasmModuleInstance* inst, U32 id) {
@@ -182,7 +255,8 @@ void i4_u36012_meshX5Fweights(wasmModuleInstance* inst, U32 id, U32 n, U32 bones
     free(m->bones); free(m->weights);
     m->bones = (U16*)malloc((size_t)n * 8);
     m->weights = (float*)malloc((size_t)n * 16);
-    if (!m->bones || !m->weights) { free(m->bones); free(m->weights); m->bones = NULL; m->weights = NULL; return; }
+    if (!m->bones || !m->weights) { free(m->bones); free(m->weights); m->bones = NULL; m->weights = NULL; mesh_count(m); return; }
+    mesh_count(m);
     b = srt_mem_ptr(bones);
     w = srt_mem_ptr(weights);
     for (i = 0; i < n * 4; i++) {
@@ -218,6 +292,7 @@ void i4_u3609_meshX5Fskin(wasmModuleInstance* inst, U32 dst, U32 src, U32 nbones
         d->m.n = n; d->m.ni = s->m.ni;
         d->skin_of = src + 1;
         d->skin_ver = s->m.version;
+        mesh_count(d);
     }
     if (nbones * 12 > sk_cap) {
         float* b = (float*)realloc(sk, (size_t)nbones * 12 * sizeof(float));

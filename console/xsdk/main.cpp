@@ -4095,14 +4095,16 @@ void host_report() {
     unsigned f, tot;
     memory_mb(&f, &tot);
     struct mallinfo mi = mallinfo();   // newlib's heap: grown to (arena), in use
+    unsigned mesh_n, mesh_kb, mesh_dropped;
+    u360_mesh3d_stats(&mesh_n, &mesh_kb, &mesh_dropped);   // the glue's mesh copies (in that heap)
     // Times in tenths of a millisecond (integers only in the log).
     diagf("frame %u: %u ms/frame x10 (worst %u, %u over 17.5); gpu wait %u, present %u; memory %u MB free of %u, player %u MB (%u given back: %u "
-         "commits, %u decommits, room made %u times), textures %u MB (%u uploads, %u evicted), stored %u MB; host heap %u MB (%u in use); items left out for the vertex ring %u; audio underruns %u, "
+         "commits, %u decommits, room made %u times), textures %u MB (%u uploads, %u evicted), stored %u MB; host heap %u MB (%u in use; meshes %u, %u KB, %u let go); items left out for the vertex ring %u; audio underruns %u, "
          "%u ms carried on; %u frames drawn in between",
          g_report_frames, (unsigned)(g_report_logic_ms / 60), (unsigned)(g_report_worst_ms * 10), g_report_slow,
          (unsigned)(g_renderer->gpu_wait_ms / 60), (unsigned)(g_renderer->present_ms / 60), f, tot, u360_memory_kb() / 1024,
          u360_gc_memory(NULL, NULL) / 1024, g_gc_commits, g_gc_decommits, g_gc_made_room, (unsigned)(g_renderer->texture_bytes() >> 20), g_renderer->uploads, g_renderer->evictions,
-         (unsigned)(g_renderer->stored_bytes() >> 20), (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), g_renderer->ring_drops,
+         (unsigned)(g_renderer->stored_bytes() >> 20), (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), mesh_n, mesh_kb, mesh_dropped, g_renderer->ring_drops,
          g_audio_underruns, (unsigned)(u360_mix_carried() / 48), g_tweens_drawn);
     unsigned am[7];
     u360_audio_memory(am);
@@ -4310,6 +4312,11 @@ const T* rt_copy(std::vector<T>& dst, const T* src, unsigned n) {
     return &dst[0];
 }
 }  // namespace
+
+extern "C" void u360_plat_gpu_hold(int on) {
+    if (on) pthread_mutex_lock(&g_gpu_lock);
+    else pthread_mutex_unlock(&g_gpu_lock);
+}
 
 extern "C" void u360_plat_render_wait(void) {
     if (!g_rt_started) return;

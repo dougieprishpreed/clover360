@@ -417,7 +417,7 @@ namespace Clover360.Player
                     Console.WriteLine($"ALLOC {f - 599}-{f} KB/frame:{PlayerLoop.TopBytesOf(bytes, 600, 12)}");
                 }
                 if (report > 0 && f % report == 0)
-                    Console.WriteLine($"FRAME {f} t={UnityEngine.Time.time:0.00} scene={Unity360.Engine.Scenes.Active?.Name} objects={Objects.LiveCount} exceptions={Exceptions.Count} missing={Icall.MissingCount}");
+                    Console.WriteLine($"FRAME {f} t={UnityEngine.Time.time:0.00} scene={Unity360.Engine.Scenes.Active?.Name} objects={Objects.LiveCount} exceptions={Exceptions.Count} missing={Icall.MissingCount} meshes made {MeshData.Made}");
                     if (f % 300 == 0 && Environment.GetEnvironmentVariable("U360_TRACE_ANIM") == "1")
                     {
                         Console.WriteLine($"ANIM f{f}: animators updated {Animators.Updated / 300.0:0.#}, curves {Animators.Sampled / 300.0:0}, writes {Animators.Written / 300.0:0} a frame");
@@ -535,10 +535,35 @@ namespace Clover360.Player
         static readonly int debugDieAt = int.TryParse((Environment.GetEnvironmentVariable("U360_DEBUG_DIE") ?? "").Split(':')[0], out int dd) ? dd : 0;
         static readonly GameplayMaster.DeathStep debugDieStep = (Environment.GetEnvironmentVariable("U360_DEBUG_DIE") ?? "").Split(':') is var dds && dds.Length > 1
             && Enum.TryParse<GameplayMaster.DeathStep>(dds[1], out var dst) ? dst : GameplayMaster.DeathStep.startFalling;
+        // U360_DEBUG_DIE_EVERY=frames: lost again that many frames after each death (tried each frame until the new run
+        // takes it): several restarts of the room in one run (rp18's memory over runs)
+        static readonly int debugDieEvery = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_DIE_EVERY"), out int de) ? de : 0;
+        static int debugDieNext = -1;
+        static readonly List<int> debugDieMade = new List<int>();
         static void DebugEquip(int f)
         {
-            if (debugDieAt > 0 && f == debugDieAt && GameplayMaster.instance != null)
-                Console.WriteLine($"DIE frame {f}: {GameplayMaster.instance.DieTry(debugDieStep, false)}");
+            if (debugDieNext < 0) debugDieNext = debugDieAt;
+            if (debugDieAt > 0 && (f == debugDieNext || (debugDieEvery > 0 && f > debugDieNext)) && GameplayMaster.instance != null)
+            {
+                bool died = GameplayMaster.instance.DieTry(debugDieStep, false);
+                if (f == debugDieNext || died) Console.WriteLine($"DIE frame {f}: {died}; meshes made {MeshData.Made}, alive {MeshData.TracedAlive()}, run-time textures {RuntimePixels.Made}, heap {GC.GetTotalMemory(false) >> 20} MB");
+                if (died && debugDieEvery > 0) debugDieNext = f + debugDieEvery;
+                if (died)
+                {
+                    // U360_TRACE_MESHDATA=2: the mesh data made in the run before last still alive, by where they were made
+                    debugDieMade.Add(MeshData.Made);
+                    // U360_DEBUG_DIE_PAUSE=seconds: held after each death's count (a heap dump taken meanwhile)
+                    if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_DIE_PAUSE"), out int pause) && pause > 0)
+                    {
+                        Console.WriteLine($"PAUSE {Environment.ProcessId} death {debugDieMade.Count}");
+                        Console.Out.Flush();
+                        System.Threading.Thread.Sleep(pause * 1000);
+                    }
+                    int k = debugDieMade.Count;
+                    if (k >= 3 && MeshData.TracedWhere != null)
+                        Console.WriteLine($"SURVIVORS of the run before last (ids {debugDieMade[k - 3]}-{debugDieMade[k - 2]}):\n{MeshData.TracedSurvivors(debugDieMade[k - 3], debugDieMade[k - 2])}");
+                }
+            }
             // U360_DEBUG_NEAR=x,y,z,r@frame: the live renderers whose world bounds come within r of that point then (name, path,
             // bounds, materials and their shaders, main textures, queues): what lies on the desk polaroid (rp15)
             var near = Environment.GetEnvironmentVariable("U360_DEBUG_NEAR");
@@ -651,6 +676,16 @@ namespace Clover360.Player
                 // U360_DEBUG_INSPECT_GAP=n: closed at each step and opened n frames later, as moving between the store's
                 // boxes does (StoreAutoEnableCheck closes on the frame the hovered box changes, opens on a later one)
                 int gap = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_GAP"), out int dg) ? dg : 0;
+                // U360_DEBUG_INSPECT_LIST=1: the charms whose descriptions hold pattern icons, listed at the first step
+                if (Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_LIST") == "1" && int.TryParse(dp[0], out int dl) && f == dl)
+                    foreach (PowerupScript.Identifier pid in Enum.GetValues(typeof(PowerupScript.Identifier)))
+                        if (PowerupScript.GetPowerup_Quick(pid) is PowerupScript pp && pp.DescriptionGet(true, false, true, 5f) is string pd && pd.Contains("sprite name=\"Pt", StringComparison.Ordinal))
+                            Console.WriteLine($"INSPECT pattern icons: {pid}");
+                if (Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_LIST") == "1" && int.TryParse(dp[0], out int dl2) && f == dl2)
+                {
+                    RenderList.SpriteAssetKept = ConsoleHost.GameIconSprites;
+                    Console.WriteLine($"INSPECT sprite sheets: {RenderList.DebugSpriteSheets()}");
+                }
                 if (Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_SUBS") == "1") InspectSubsTrace(f, "before");
                 if (gap > 0 && int.TryParse(dp[0], out int diAt0) && f >= diAt0 && (f - diAt0) % 12 == 0)
                 {

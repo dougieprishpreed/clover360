@@ -339,6 +339,49 @@ namespace Unity360.Engine
         /// <summary>A number for this mesh data, unique for the run (the console host's mesh slot).</summary>
         public readonly int Id = System.Threading.Interlocked.Increment(ref nextId);
         static int nextId;
+        /// <summary>Mesh data made so far this run (the ids given).</summary>
+        public static int Made => nextId;
+        /// <summary>U360_TRACE_MESHDATA=1: every mesh data made, weakly (a PC check of how many outlive their run).</summary>
+        public static readonly List<WeakReference<MeshData>> Traced =
+            System.Environment.GetEnvironmentVariable("U360_TRACE_MESHDATA") == "1" ? new List<WeakReference<MeshData>>() : null;
+        /// <summary>U360_TRACE_MESHDATA=2: where each was made (by Id).</summary>
+        public static readonly Dictionary<int, string> TracedWhere =
+            System.Environment.GetEnvironmentVariable("U360_TRACE_MESHDATA") == "2" ? new Dictionary<int, string>() : null;
+        public MeshData()
+        {
+            if (Traced == null && TracedWhere == null) return;
+            (Traced ?? (tracedAll ??= new List<WeakReference<MeshData>>())).Add(new WeakReference<MeshData>(this));
+            if (TracedWhere != null) TracedWhere[Id] = new System.Diagnostics.StackTrace(1, false).ToString();
+        }
+        static List<WeakReference<MeshData>> tracedAll;
+        /// <summary>The traced mesh data alive with ids in (from, to], by where they were made.</summary>
+        public static string TracedSurvivors(int from, int to)
+        {
+            var list = Traced ?? tracedAll;
+            if (list == null || TracedWhere == null) return "";
+            var by = new Dictionary<string, int>();
+            foreach (var w in list)
+                if (w.TryGetTarget(out var m) && m.Id > from && m.Id <= to)
+                {
+                    string k = $"verts {m.Vertices.Length} subs {m.SubMeshes.Count} bones {(m.BoneWeights?.Length ?? 0) > 0}\n{TracedWhere[m.Id]}";
+                    by[k] = by.TryGetValue(k, out int c) ? c + 1 : 1;
+                }
+            var sb = new System.Text.StringBuilder();
+            foreach (var kv in by) sb.Append($"--- {kv.Value} x {kv.Key}\n");
+            return sb.ToString();
+        }
+        /// <summary>How many traced mesh data are still alive (after a full collection), and how many of them have no Mesh.</summary>
+        public static int TracedAlive()
+        {
+            var list = Traced ?? tracedAll;
+            if (list == null) return -1;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            int n = 0;
+            foreach (var w in list) if (w.TryGetTarget(out _)) n++;
+            return n;
+        }
         // Clear's arrays, for the next sets of the same sizes: UGUI's VertexHelper.FillMesh clears a
         // graphic's mesh and sets every channel again at each rebuild (the HUD's, every frame).
         public Vector3[] SpareVertices, SpareNormals;
@@ -363,6 +406,9 @@ namespace Unity360.Engine
             if (m == null) return null;
             return meshes.GetValue(m, k => FromAsset(k) ?? new MeshData());
         }
+
+        /// <summary>A destroyed Mesh: its data no longer kept through it (Objects.Release).</summary>
+        public static void Forget(Mesh m) { if (m != null) meshes.Remove(m); }
 
         /// <summary>Instantiate of a Mesh: the copy's own data.</summary>
         public static void Set(Mesh m, MeshData d) { if (m != null) meshes.AddOrUpdate(m, d); }
@@ -634,16 +680,18 @@ namespace Unity360.Engine
         public static float AlphaFrom(NTransform t)
         {
             float a = 1f;
+            // indexed: the translated List enumerators cost a call a step (rp18)
             for (; t != null; t = t.Parent)
             {
-                foreach (var c in t.GameObject.Components)
-                    if (c is NCanvasGroup g && g.Enabled)
+                var comps = t.GameObject.Components;
+                for (int i = 0; i < comps.Count; i++)
+                    if (comps[i] is NCanvasGroup g && g.Enabled)
                     {
                         a *= g.Alpha;
                         if (g.IgnoreParentGroups) return a;
                     }
-                foreach (var c in t.GameObject.Components)
-                    if (c is NCanvas cv && cv.OverrideSorting) return a;
+                for (int i = 0; i < comps.Count; i++)
+                    if (comps[i] is NCanvas cv && cv.OverrideSorting) return a;
             }
             return a;
         }
