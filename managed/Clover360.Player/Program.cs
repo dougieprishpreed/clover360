@@ -433,6 +433,20 @@ namespace Clover360.Player
                     }
                     if (Environment.GetEnvironmentVariable("U360_OBJECTS_AT") == f.ToString())
                         foreach (var o in Objects.Live()) Console.WriteLine($"OBJ {o.GetType().Name} {o.Name}");
+                    // U360_OBJECT_PATHS=frame:name|name: the live game objects of those names counted by their parents' path
+                    if (Environment.GetEnvironmentVariable("U360_OBJECT_PATHS") is string op && op.Split(':') is var opa && Array.IndexOf(opa[0].Split(','), f.ToString()) >= 0)
+                    {
+                        var names = new HashSet<string>(opa[1].Split('|'));
+                        var byPath = new Dictionary<string, int>();
+                        foreach (var g in Typed.GameObjects)
+                        {
+                            if (g.Destroyed || !names.Contains(g.Name)) continue;
+                            string path = g.Name + (g.IsAsset ? " (asset)" : "") + (g.ActiveInHierarchy ? "" : " (inactive)");
+                            for (var tq = g.Transform.Parent; tq != null; tq = tq.Parent) path = tq.GameObject.Name + "/" + path;
+                            byPath[path] = byPath.TryGetValue(path, out int pc) ? pc + 1 : 1;
+                        }
+                        foreach (var kv in byPath.OrderByDescending(k => k.Value).Take(40)) Console.WriteLine($"OBJPATH f{f} {kv.Value} {kv.Key}");
+                    }
             }
             Audio.EndCapture();
             if (ChobObject.ParseStats != null)

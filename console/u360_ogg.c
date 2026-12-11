@@ -1284,7 +1284,51 @@ static U32 mix_one(U32 kind, U32 id, U32 start, U32 frames, U32 loop, U32 total,
         }
     }
     if (total == 0) ended = 1;
-    for (i = start; i < frames && !ended; i++) {
+    i = start;
+    /* A decoded clip: the source frames a stretch of the block reads, converted to floats once (the loop below
+     * converted two shorts a mono sample and four a stereo one, each a load-hit-store on the console, 17 voices
+     * in a jackpot), where the stretch can neither wrap nor end. The same arithmetic, so the same samples; the
+     * rest of the block (a wrap, an end, a stretch past the buffer) goes on in the loop below. */
+    if (pcm != NULL && !ended && (ch == 1 || ch == 2)) {
+        float conv[1024];
+        while (i < frames) {
+            U32 n = frames - i, cnt, base, j, k, rel;
+            double span;
+            if (n > 256) n = 256;
+            span = (double)n * ((double)istep + (double)fstep) + (double)t + 3.0;
+            if (span * ch > 1024.0 || (double)f0 + span >= (double)total) break;
+            cnt = (U32)span;
+            base = f0;
+            {
+                const short* src = pcm + (size_t)base * ch;
+                for (j = 0; j < cnt * ch; j++) conv[j] = src[j] * k16;
+            }
+            for (k = 0; k < n; k++, i++) {
+                float l, r;
+                rel = f0 - base;
+                if (rel + 1 >= cnt) break;
+                if (ch == 1) {
+                    float a = conv[rel], b = conv[rel + 1];
+                    l = r = a + (b - a) * t;
+                } else {
+                    float l0 = conv[rel * 2], l1 = conv[rel * 2 + 2], r0 = conv[rel * 2 + 1], r1 = conv[rel * 2 + 3];
+                    l = l0 + (l1 - l0) * t;
+                    r = r0 + (r1 - r0) * t;
+                }
+                dst[i * 2] += l * gl;
+                dst[i * 2 + 1] += r * gr;
+                f0 += istep;
+                t += fstep;
+                if (t >= 1.0f) {
+                    t -= 1.0f;
+                    f0++;
+                }
+                stepped++;
+            }
+            if (k < n) break;
+        }
+    }
+    for (; i < frames && !ended; i++) {
         float l, r;
         if (f0 >= total) {
             if (!loop) {

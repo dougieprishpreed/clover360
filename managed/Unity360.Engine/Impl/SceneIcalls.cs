@@ -67,7 +67,7 @@ namespace Unity360.Engine
             if (h > actPeak) actPeak = h;
             if (!MidLoadCollect || LoadHeapCap <= 0 || h < actCap) return;
             long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
-            GC.Collect();
+            Platform.FullCollect();
             actMs += Ms(c0, System.Diagnostics.Stopwatch.GetTimestamp());
             actCollects++;
             long after = GC.GetTotalMemory(false);
@@ -236,7 +236,7 @@ namespace Unity360.Engine
                 if (capNow == 0) capNow = LoadHeapCap;
                 if (h < capNow) return;
                 long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                GC.Collect();
+                Platform.FullCollect();
                 capMs += Ms(c0, System.Diagnostics.Stopwatch.GetTimestamp());
                 capCollects++;
                 long after = GC.GetTotalMemory(false);
@@ -249,7 +249,7 @@ namespace Unity360.Engine
                 if (heapBefore > heapPeak) heapPeak = heapBefore;
                 if (!MidLoadCollect || heapBefore - heap0 < (8L << 20) || AssetUnload.LightHeap()) return;
                 long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                GC.Collect();
+                Platform.FullCollect();
                 collectMs = Ms(c0, System.Diagnostics.Stopwatch.GetTimestamp());
                 heapAfter = GC.GetTotalMemory(false);
             }
@@ -361,7 +361,7 @@ namespace Unity360.Engine
             if (CollectEveryBytes <= 0) return;
             if (!always && GC.GetTotalMemory(false) < collectAt) return;
             if (AssetUnload.LightHeap()) return;   // a menu's load: nothing worth the pause
-            GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+            Platform.FullCollect();
             collectAt = GC.GetTotalMemory(false) + CollectEveryBytes;
         }
 

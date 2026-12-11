@@ -344,6 +344,8 @@ namespace Unity360.Engine
         public sealed class View
         {
             public NCamera Camera;
+            /// <summary>The camera's culling mask, kept for the renderer-by-renderer gather.</summary>
+            public int Mask;
             public Matrix4x4 ViewM, Proj, VP;
             public Rect Pixel;
             public RenderTexture Target;
@@ -766,6 +768,7 @@ namespace Unity360.Engine
                 else if (cv.Mode == RenderMode.WorldSpace && cv.GameObject.ActiveInHierarchy && IsRootCanvas(cv)) liveCanvases.Add(cv);
             }
             long tb0 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
+            bool byRenderer = gatherByRenderer && cams.Count <= 8;
             for (int ci = 0; ci < cams.Count; ci++)
             {
                 var cam = cams[ci];
@@ -797,6 +800,9 @@ namespace Unity360.Engine
                     if (!l.Destroyed && l.Enabled && l.GameObject.ActiveInHierarchy && !l.GameObject.IsAsset && (l.CullingMask & cam.CullingMask) != 0) v.Lights.Add(l);
                 }
                 int mask = cam.CullingMask;
+                v.Mask = mask;
+                if (byRenderer) { views.Add(v); continue; }
+                curSlot = views.Count & 7;
                 // indexed loops: the translated List enumerators cost a call a step
                 long tp0 = traceBuild ? System.Diagnostics.Stopwatch.GetTimestamp() : 0;
                 for (int i = 0; i < liveMeshes.Count; i++) { var r = liveMeshes[i]; if ((mask & (1 << r.GameObject.Layer)) != 0) { Gather(v, r); passed++; } }
@@ -812,9 +818,52 @@ namespace Unity360.Engine
                 views.Add(v);
                 if (traceBuild) TraceView(cam, System.Diagnostics.Stopwatch.GetTimestamp() - tc0, passed, CulledDraws - culled0, v.Opaque.Count + v.Transparent.Count + v.OverUi.Count);
             }
+            if (byRenderer) GatherByRenderer();
             if (traceBuild) TraceBuildEnd(tb0);
             if (EveryFrame) Animators.PoseNewlySeen();
             return views;
+        }
+
+        /// <summary>The view being gathered: its slot in the renderers' per-view caches (its index in views, past 8 shared).</summary>
+        static int curSlot;
+        /// <summary>
+        /// U360_GATHER_BY_VIEW=1: the old order, each camera's pass over all the live renderers in turn. Otherwise each
+        /// renderer is met once a frame for every camera (up to 8 of them): the slot room's ~1,000 renderers, their objects,
+        /// transforms and cull caches, were read three times a frame (Game, Powerup Trigger Anim and Screen cameras), each
+        /// pass missing the cache again on the console (views 12 ms of a 45 ms jackpot frame, rp20). Each view gets its
+        /// renderers in the same order and each renderer meets the views in the same order as before: the same lists.
+        /// The per-camera trace (U360_TRACE_BUILD) has only the total in this order.
+        /// </summary>
+        static readonly bool gatherByRenderer = Environment.GetEnvironmentVariable("U360_GATHER_BY_VIEW") != "1";
+
+        static void GatherByRenderer()
+        {
+            int nv = views.Count;
+            for (int i = 0; i < liveMeshes.Count; i++)
+            {
+                var r = liveMeshes[i];
+                int bit = 1 << r.GameObject.Layer;
+                for (int vi = 0; vi < nv; vi++) { var v = views[vi]; if ((v.Mask & bit) != 0) { curSlot = vi; Gather(v, r); } }
+            }
+            for (int i = 0; i < liveSprites.Count; i++)
+            {
+                var r = liveSprites[i];
+                int bit = 1 << r.GameObject.Layer;
+                for (int vi = 0; vi < nv; vi++) { var v = views[vi]; if ((v.Mask & bit) != 0) { curSlot = vi; GatherSprite(v, r); } }
+            }
+            for (int i = 0; i < liveCanvases.Count; i++)
+            {
+                var cv = liveCanvases[i];
+                int bit = 1 << cv.GameObject.Layer;
+                for (int vi = 0; vi < nv; vi++) { var v = views[vi]; if ((v.Mask & bit) != 0) { curSlot = vi; GatherCanvas(v, cv); } }
+            }
+            for (int vi = 0; vi < nv; vi++)
+            {
+                var v = views[vi];
+                v.Transparent.Sort(transparentOrder);
+                v.Opaque.Sort(opaqueOrder);
+                SplitOverUi(v);
+            }
         }
 
         // U360_TRACE_BUILD=1: Build's cost by camera every 300 frames (renderers met, past the layer mask, culled, draws
@@ -982,7 +1031,7 @@ namespace Unity360.Engine
             // Most of the room's renderers are off each camera's view: 1,600 gathered a frame in slot play (rp14).
             if (gatherFast && r.CullCache is CullSlots fc && debugHide == null)
             {
-                int fs = views.Count & 7;
+                int fs = curSlot;
                 ref var f = ref fc.S[fs];
                 if (f.Culled && f.CullStamp == cullStamp[fs])
                 {
@@ -1036,7 +1085,7 @@ namespace Unity360.Engine
                 // a moving camera (free look) culls every renderer anew: its bounds' world sphere against the view's planes
                 // first, kept while the world matrix and the mesh stay; only a sphere touching the view goes on to the world
                 // matrix's copy, the MVP and the box's corners (the views were 10.7 ms of a late run's room frame, rp15)
-                int sslot = views.Count & 7;
+                int sslot = curSlot;
                 var sc = r.CullCache as CullSlots;
                 if (sc == null) r.CullCache = sc = new CullSlots();
                 if (sc.SphereWorldVer != tr0.WorldVersion || !ReferenceEquals(sc.SphereOf, md) || sc.SphereMdVer != md.Version)
@@ -1060,7 +1109,7 @@ namespace Unity360.Engine
             {
                 // the culling kept while the world matrix, the mesh and the camera stay: the room's static meshes against
                 // a still camera (slot play) were culled again every frame (5% of a slot frame on host_native, rp09)
-                int slot = views.Count & 7;
+                int slot = curSlot;
                 var cs = r.CullCache as CullSlots;
                 if (cs == null) r.CullCache = cs = new CullSlots();
                 ref var s = ref cs.S[slot];
@@ -1085,7 +1134,7 @@ namespace Unity360.Engine
             {
                 var ft = Objects.Of(skr.RootBone) is NTransform rb ? rb : tr0;
                 // kept per view slot while the frame's world matrix and the camera stay (the reels' symbols at rest)
-                int slot = views.Count & 7;
+                int slot = curSlot;
                 var cs = r.CullCache as CullSlots;
                 if (cs == null) r.CullCache = cs = new CullSlots();
                 ref var s = ref cs.S[slot];
@@ -1192,7 +1241,7 @@ namespace Unity360.Engine
             var nrm = md.Normals;
             if (n == 0 || (nrm == null && (smooth == null || smooth.Length < n))) return;
             var list = hulls.GetValue(r, _ => new Hull[8]);
-            int vi = views.Count & 7;
+            int vi = curSlot;
             var h = list[vi] ??= new Hull();
             Color32 c32 = color;
             int worldVer = r.GameObject.Transform.WorldVersion;
@@ -1272,7 +1321,7 @@ namespace Unity360.Engine
             int n = r.Positions.Length;
             var tr = r.GameObject.Transform;
             var list = strips.GetValue(r, _ => new Strip[8]);
-            int slot = views.Count & 7;
+            int slot = curSlot;
             var s = list[slot] ??= new Strip();
             // The strip kept while the line's transform and the view stay (no LineRenderer setter is ever called: its
             // points are serialized; the slot frame and its column dividers were made again every frame, 2% of a slot
@@ -1305,7 +1354,7 @@ namespace Unity360.Engine
             bool culled = Culled(v.VP, Matrix4x4.identity, bounds);
             s.Culled = culled; s.Box = bounds; s.Made = true;
             if (traceLines && Clock.FrameCount % 30 == 0)
-                Log.Line($"LINEDRAW f{Clock.FrameCount} {r.GameObject.Name} cam {v.Camera.Name} slot {views.Count & 7} strip {System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s)} at {s.W[0]} culled {culled}");
+                Log.Line($"LINEDRAW f{Clock.FrameCount} {r.GameObject.Name} cam {v.Camera.Name} slot {curSlot} strip {System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(s)} at {s.W[0]} culled {culled}");
             if (culled) { CulledDraws++; return; }
             r.VisibleFrame = Clock.FrameCount;
             Vector3 forward = tr.Rotation * Vector3.forward;
@@ -1590,7 +1639,7 @@ namespace Unity360.Engine
                 // room's poster texts' animators while the camera is on the slot)
                 // its cull kept per view slot while its transform (world version), the view (stamp) and its mesh's box stay:
                 // the room's world canvases (charms' charge counters, posters, the slot's screens) culled anew every frame
-                int cvs = views.Count & 7;
+                int cvs = curSlot;
                 bool off;
                 if (cr.CullWv != null && cr.CullWv[cvs] == t.WorldVersion && cr.CullVp[cvs] == cullStamp[cvs] && cr.CullMin[cvs].Equals(cr.MeshMin) && cr.CullMax[cvs].Equals(cr.MeshMax))
                     off = cr.CullRes[cvs];
@@ -1734,7 +1783,7 @@ namespace Unity360.Engine
 
         static void GatherSprite(View v, NSpriteRenderer r)
         {
-            int slot = views.Count & 7, bit = 1 << slot;
+            int slot = curSlot, bit = 1 << slot;
             var tr = r.GameObject.Transform;
             var sc = r.CullCache as SpriteCull;
             if (sc == null || !gatherFast || sc.WorldVer != tr.WorldVersion || !ReferenceEquals(sc.Sprite, r.Sprite) || sc.FlipX != r.FlipX || sc.FlipY != r.FlipY)

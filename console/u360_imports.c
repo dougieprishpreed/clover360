@@ -1891,9 +1891,12 @@ int u360_prepare(const char* root_dir, int argc, const char* const* argv, unsign
      * StringBuilder of it and the cipher's result, ~1 MB of large objects that only a full collection let go: the
      * large object heap went 25 -> 50 MB in each run, the player's memory to 225 MB, and the textures were refused
      * room (the room's assets drawn without them, rp19). With them in gen0 a JIT run of 90 saves ended at 109 MB of
-     * heap (106 live) against 161 (105 live), its process peak 233 MB against 276 (2026-12-10). */
+     * heap (106 live) against 161 (105 live), its process peak 233 MB against 276 (2026-12-10).
+     * The large object heap is no longer compacted in every full collection (rp21): that made each one compact the
+     * small object heap too, so CloverPit's round's end trim could not just sweep (1.4 s on the console; host_native
+     * 98-106 ms compacted, 49-63 swept). The loads' and unloads' collections ask for both (Platform.FullCollect). */
     static const char* const env[10] = { "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1", "DOTNET_gcServer=0", "DOTNET_GCConserveMemory=0",
-                                        "U360_TREE_BUDGET_MB=4", "DOTNET_GCgen0size=100000", "DOTNET_GCLOHCompact=1",
+                                        "U360_TREE_BUDGET_MB=4", "DOTNET_GCgen0size=100000", "DOTNET_GCLOHCompact=0",
                                         "DOTNET_GCLOHThreshold=100000",
                                         "U360_WHOLE_FILE_KB=0", "U360_BLOCK_BUDGET_MB=4",
                                         "U360_PROFILE=1" };   /* the last: 0 in a quiet run, 2 in a profile run */

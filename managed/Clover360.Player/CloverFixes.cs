@@ -56,6 +56,16 @@ namespace Clover360.Player
         /// about every 30,000 frames: the heap reached 143 MB of mostly dead objects, the player's memory 158 -> 207 MB, and
         /// textures could no longer load ("no memory, drawn without it": things vanished after long play, rp09).
         /// </summary>
+        /// <summary>
+        /// The trim sweeps (the collector may still compact) unless the last full collection left over 12 MB of free gaps,
+        /// then it compacts, the large object heap too. host_native, a jackpot run trimmed every 1,500 frames: sweeps 49-63
+        /// ms against 98-106 compacted, the committed heap 118 MB against 113 and level, gaps 7-10 MB (rp21); a console
+        /// trim compacted was 1.37-1.44 s. U360_TRIM_COMPACT=1 always compacts, 0 never asks to. U360_DEBUG_TRIM_AT=f,f:
+        /// a trim at those frames too.
+        /// </summary>
+        static readonly string trimMode = Environment.GetEnvironmentVariable("U360_TRIM_COMPACT");
+        static readonly int[] trimAt = Environment.GetEnvironmentVariable("U360_DEBUG_TRIM_AT")?.Split(',') is string[] ta ? Array.ConvertAll(ta, int.Parse) : null;
+
         static void HeapTrim()
         {
             int fulls = GC.CollectionCount(2);
@@ -64,15 +74,21 @@ namespace Clover360.Player
             try { phase = GameplayMaster.GetGamePhase(); } catch { return; }
             bool leftGambling = phaseWas == GameplayMaster.GamePhase.gambling && phase != GameplayMaster.GamePhase.gambling;
             phaseWas = phase;
-            if (!leftGambling) return;
+            bool debugAt = trimAt != null && Array.IndexOf(trimAt, UnityEngine.Time.frameCount) >= 0;
+            if (!leftGambling && !debugAt) return;
             long heap = GC.GetTotalMemory(false);
-            if (heapAfterFull < 0 || heap - heapAfterFull < 24L << 20) return;
+            if (!debugAt && (heapAfterFull < 0 || heap - heapAfterFull < 24L << 20)) return;
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
-            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            bool trimCompact = trimMode == "1" || (trimMode != "0" && GC.GetGCMemoryInfo(GCKind.FullBlocking).FragmentedBytes > 12L << 20);
+            if (trimCompact)
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Forced, true, true);
+            }
+            else GC.Collect(2, GCCollectionMode.Forced, true, false);
             fullsSeen = GC.CollectionCount(2);
             heapAfterFull = GC.GetTotalMemory(false);
-            if (ConsoleHost.Diag) Console.WriteLine($"HEAP trimmed at a round's end: {heap >> 20} -> {heapAfterFull >> 20} MB in {sw.ElapsedMilliseconds} ms");
+            if (ConsoleHost.Diag) Console.WriteLine($"HEAP trimmed at a round's end ({(trimCompact ? "compacted" : "swept")}): {heap >> 20} -> {heapAfterFull >> 20} MB in {sw.ElapsedMilliseconds} ms");
         }
 
         static bool promptWas;

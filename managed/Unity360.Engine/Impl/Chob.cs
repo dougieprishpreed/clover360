@@ -151,7 +151,7 @@ namespace Unity360.Engine
                     {
                         droppedSince = 0;
                         long c0 = System.Diagnostics.Stopwatch.GetTimestamp();
-                        GC.Collect();
+                        Platform.FullCollect();
                         DropCollectTicks += System.Diagnostics.Stopwatch.GetTimestamp() - c0;
                         DropCollects++;
                     }

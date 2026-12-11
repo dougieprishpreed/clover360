@@ -941,6 +941,48 @@ User: still a memory leak, assets missing after playing long enough.
   (work/rp17/allocprof) samples the large object heap only. host_native's U360_GUEST_ENV replaces u360_prepare's
   environment: add DOTNET_GCLOHThreshold=100000 to it (work/rp19/run_hn.sh runs).
 
+## rp21 (2026-12-11): a cheaper round's end trim, jackpot frame costs (no console run yet)
+
+User: make the round-end memory clean-up cheaper; work on jackpot FPS more.
+- Trim cost: a full collection's pause is set by the live heap (~1.03M objects with the console's tree budget, mostly
+  the game's ~28K live GameObjects and their components/lists; JIT gcdump with U360_TREE_BUDGET_MB). Not a leak: the
+  live object growth over a jackpot run is the game's Panik.Pool warming up (Effect Coins Jackpot 45, Slot Stars 75,
+  symbols moving between columns and pool; level from ~frame 9000; U360_OBJECT_PATHS=frames:name|name lists live
+  objects of those names by parent path). Saves don't feed gen2 (45 extra saves: same gen2).
+- Why it compacted: DOTNET_GCLOHCompact=1 (console env, from Cuphead360) compacts the large object heap in every full
+  collection, and that made every full one compact the small heap too; GC.Collect(..., compacting: false) still
+  compacted. With it 0, a trim sweeps: host_native jackpot run trimmed every 1,500 frames, sweeps 49-63 ms against
+  98-106 compacted; committed 118 MB against 113, level from frame 6,000; gaps 7-10 MB. Expect the console's 1.37-1.44 s
+  to roughly halve. A higher trim threshold is not safe: the player holds 192 MB from the first rounds and only 36-41 MB
+  stay free (floor 24); the next 16 MB step would come out of the textures.
+- Now: console env DOTNET_GCLOHCompact=0 (u360_imports.c). Loads' and unloads' collections (SceneIcalls, Unload, the
+  tree drop) go through Platform.FullCollect (CompactOnce + compacting): as before. HeapTrim sweeps unless the last
+  full collection left > 12 MB of gaps, then compacts (U360_TRIM_COMPACT=1 always, 0 never asks); the HEAP line says
+  compacted/swept. U360_DEBUG_TRIM_AT=f,f: a trim at those frames. reg21 (host_native, console env, saves every 300,
+  trims at 2000/4000/6000): compacted 79/102 ms after 14-15 MB gaps, swept 59 ms; 21 saves, exit 0.
+- run_hn.sh's U360_GUEST_ENV puts its defaults first and the first entry wins: appended overrides do nothing.
+  work/rp21/run_env.sh TAG FRAMES "whole env" gives the whole list.
+- Jackpot, console rp20 windows (~45 ms/frame): update 11, views 12 (of submit 19-20), animators 4.3, audio 2.4-3.7,
+  ui 2, skinned poses 2-3. host_native_lhs profile (prof_luck3): Scene3D.Build 29% (Gather 20), NAnimator 10%,
+  engine wrappers 16% (Renderer.GetSharedMaterial 2.7: every charm's MaterialRefresh; Component.gameObject 2.4: every
+  SymbolScript.Update), audio 2.9 (mix_one 1.8).
+- Views: Scene3D gathers renderer by renderer for all cameras (GatherByRenderer; curSlot replaces views.Count & 7 in
+  the gather functions): the ~1,000 live renderers and their objects/transforms/cull caches were read three times a
+  frame (Game, Powerup Trigger Anim, Screen cameras), each pass missing the cache again on the console. Each view gets
+  its renderers in the same order: JIT previews identical (jitcheck), PC timing equal (big caches); the console's
+  DRAW3D views figure is the check. U360_GATHER_BY_VIEW=1: the old order (U360_TRACE_BUILD's per-camera parts only
+  there).
+- Engine body replacements (patcher): Component.get_gameObject, Component.get_transform, Renderer.GetSharedMaterial
+  call Platform (the record's object; was Objects.Ret's GCHandle, then Unmarshal's GCHandle.Target and a cast). Same
+  answers and the same NullReferenceException for a destroyed object.
+- Mixer: mix_one converts the source frames a stretch of the block reads to floats once (two/four short->float
+  conversions per output sample before, a load-hit-store each on Xenon), falling back to the loop where it could wrap
+  or end. host_native --audio-out over 2,700 jackpot frames: bit-identical WAV.
+- Not done: charms' glow/material per frame (inflated by the all-charms test), animators, posing (already skip unmoved
+  bones).
+- Staged to E:\Apps\clover360: default.xex MD5 fe42ab26de43e7e6e442f5656a933ed8, GameData/PLAYER.DAT
+  0a0256c591befdbe98ea47f29aefe859.
+
 ## Twentieth console run (rp20, 2026-12-11; log in work/rp20/clover360.txt)
 
 User: played a long while to check the leak; is the pause at each round's end the save; still brief pauses moving

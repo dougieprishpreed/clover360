@@ -78,7 +78,7 @@ namespace Unity360.Engine
             if (!SceneLoader.Prepared(name)) return;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp(), heap0 = GC.GetTotalMemory(false);
             Run("after " + name);
-            GC.Collect(2, GCCollectionMode.Forced, true, true);
+            Platform.FullCollect();
             HeapAfterPass = GC.GetTotalMemory(false);
             Log.Line($"GC after {name}: heap {heap0 >> 20} -> {GC.GetTotalMemory(false) >> 20} MB in "
                 + $"{(System.Diagnostics.Stopwatch.GetTimestamp() - t0) * 1000 / System.Diagnostics.Stopwatch.Frequency} ms; {HeapSplit()}");
@@ -172,7 +172,7 @@ namespace Unity360.Engine
             while (rounds < 3)
             {
                 rounds++;
-                GC.Collect();
+                Platform.FullCollect();
                 GC.KeepAlive(units);
                 int now = 0;
                 for (int i = 0; i < cands.Count; i++)

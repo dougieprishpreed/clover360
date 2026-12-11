@@ -625,6 +625,10 @@ internal static class Program
         // the name through the out-string binding: a native copy, a new string from it and the copy freed, every ask
         // (CloverPit asks each frame by name: SurgeryMachine, FanScript, Sound.Find; 11 MB a jackpot run's half minute)
         ("UnityEngine.Object", "GetName", "ObjectGetName"),
+        // the engine record's object without the GCHandle round trip (Platform.ComponentGameObject's note)
+        ("UnityEngine.Component", "get_gameObject", "ComponentGameObject"),
+        ("UnityEngine.Component", "get_transform", "ComponentTransform"),
+        ("UnityEngine.Renderer", "GetSharedMaterial", "RendererSharedMaterial"),
     };
 
     static int ReplaceBodies(List<AssemblyDefinition> assemblies, AssemblyDefinition engine)

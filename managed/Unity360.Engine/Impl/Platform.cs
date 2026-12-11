@@ -25,6 +25,39 @@ namespace Unity360.Engine
         }
 
         /// <summary>
+        /// Component.gameObject, Component.transform and Renderer.GetSharedMaterial (the patcher's engine body replacements):
+        /// Unity's null check, then the engine record's object, where the binding turned the answer into a GCHandle and
+        /// back (Objects.Ret, then Unmarshal's GCHandle.Target and cast) at each ask. Same answers: a destroyed object
+        /// (m_CachedPtr 0, its handle freed) is null either way. Symbols ask gameObject each frame and every charm its
+        /// material twice (MaterialRefresh): 5% of a jackpot frame's samples on host_native_lhs (rp21).
+        /// </summary>
+        public static UnityEngine.GameObject ComponentGameObject(UnityEngine.Component c)
+        {
+            IntPtr p = c.m_CachedPtr;
+            if (p == IntPtr.Zero) throw new NullReferenceException();
+            var go = (Objects.At(p) as NComponent)?.GameObject;
+            return go == null || go.Destroyed ? null : (UnityEngine.GameObject)go.Managed;
+        }
+
+        public static UnityEngine.Transform ComponentTransform(UnityEngine.Component c)
+        {
+            IntPtr p = c.m_CachedPtr;
+            if (p == IntPtr.Zero) throw new NullReferenceException();
+            var tr = (Objects.At(p) as NComponent)?.GameObject.Transform;
+            return tr == null || tr.Destroyed ? null : (UnityEngine.Transform)tr.Managed;
+        }
+
+        public static UnityEngine.Material RendererSharedMaterial(UnityEngine.Renderer r)
+        {
+            IntPtr p = r.m_CachedPtr;
+            if (p == IntPtr.Zero) throw new NullReferenceException();
+            var mats = (Objects.At(p) as NRenderer)?.Materials;
+            if (mats == null || mats.Length == 0) return null;
+            var m = mats[0];
+            return (object)m == null || m.m_CachedPtr == IntPtr.Zero ? null : m;
+        }
+
+        /// <summary>
         /// Quick Outline's Outline.SmoothNormals (the patcher's body replacements): each vertex's normal averaged with
         /// those of the vertices at the same position (Vector3.Equals, as LINQ's GroupBy compared them), summed in the
         /// same order, without a box and an enumerator per vertex. A mesh without normals throws as the original did.
@@ -235,6 +268,17 @@ namespace Unity360.Engine
             tok = (depth << 16) | (at & 0xFFFF);
             tokens[m] = tok;
             return tok;
+        }
+
+        /// <summary>
+        /// A full collection that compacts, the large object heap too: the loads' and unloads' collections. The console's
+        /// runtime compacted the large object heap in every full collection (DOTNET_GCLOHCompact=1) until rp21, which made
+        /// each full collection compact the small object heap as well (a round's end trim too: 1.4 s); the loads keep that.
+        /// </summary>
+        public static void FullCollect()
+        {
+            System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+            GC.Collect(2, GCCollectionMode.Forced, true, true);
         }
 
         /// <summary>
