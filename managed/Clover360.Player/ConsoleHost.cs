@@ -253,6 +253,8 @@ namespace Clover360.Player
             readonly double[] hostSum = new double[22];
             static bool noAlloc;
             // U360_HITCH_MS (PC checks): the time between frames a HITCH line is written over (50 ms)
+            static readonly bool hitchTop = Environment.GetEnvironmentVariable("U360_HITCH_TOP") is string ht && ht != "0";
+            static readonly Dictionary<Type, long> frameTicks = new Dictionary<Type, long>();
             static readonly double hitchMs = double.TryParse(Environment.GetEnvironmentVariable("U360_HITCH_MS"), System.Globalization.NumberStyles.Float,
                 System.Globalization.CultureInfo.InvariantCulture, out double hm) ? hm : 50;
 
@@ -276,6 +278,9 @@ namespace Clover360.Player
             public void Between(double ms)
             {
                 if (lastFrame == 0) return;
+                // U360_HITCH_TOP (PC checks, any value but 0): the frame's own script time by type drained every frame, named on its
+                // HITCH line (the periodic TOP lines then miss it)
+                if (hitchTop) { frameTicks.Clear(); PlayerLoop.DrainScriptTicks(frameTicks); }
                 int bin = ms >= Bins - 1 ? Bins - 1 : (int)ms;
                 window.Hist[bin]++; window.Period += ms; window.Periods++;
                 // The frame that activated a scene (the load's last step) stays out of the new scene's spread.
@@ -302,6 +307,7 @@ namespace Clover360.Player
                 if (lastGc0 + lastGc1 + lastGc2 > 0) sb.Append("; GC ").Append(lastGc0).Append('/').Append(lastGc1).Append('/').Append(lastGc2).Append(" paused ").Append(lastPauseMs).Append(" ms");
                 sb.Append("; allocated ").Append(lastAlloc >> 10).Append(" KB, audio decode ").Append((lastDecode * 1000.0 / hz).ToString("0.0")).Append(" ms");
                 sb.Append("; ").Append(sceneName ?? "?").Append(lastLoaded ? " (a scene activated)" : "");
+                if (hitchTop) sb.Append("; scripts").Append(PlayerLoop.TopOf(frameTicks, 1, 8, out _));
                 Console.WriteLine(sb.ToString());
             }
 
@@ -701,16 +707,30 @@ namespace Clover360.Player
                 var span = new ReadOnlySpan<byte>(s, 16);
                 p.Connected = true;
                 p.Buttons = (PadButton)BinaryPrimitives.ReadUInt16LittleEndian(span);
-                p.LX = Stick(BinaryPrimitives.ReadInt16LittleEndian(span.Slice(2)), 7849);
-                p.LY = Stick(BinaryPrimitives.ReadInt16LittleEndian(span.Slice(4)), 7849);
-                p.RX = Stick(BinaryPrimitives.ReadInt16LittleEndian(span.Slice(6)), 8689);
-                p.RY = Stick(BinaryPrimitives.ReadInt16LittleEndian(span.Slice(8)), 8689);
+                Stick(BinaryPrimitives.ReadInt16LittleEndian(span.Slice(2)), BinaryPrimitives.ReadInt16LittleEndian(span.Slice(4)), out p.LX, out p.LY);
+                Stick(BinaryPrimitives.ReadInt16LittleEndian(span.Slice(6)), BinaryPrimitives.ReadInt16LittleEndian(span.Slice(8)), out p.RX, out p.RY);
                 p.LT = span[10] > 30 ? span[10] / 255f : 0;
                 p.RT = span[11] > 30 ? span[11] / 255f : 0;
             }
         }
 
-        static float Stick(short v, int dead) => Math.Abs((int)v) < dead ? 0 : Math.Max(-1f, v / 32767f);
+        /// <summary>
+        /// A stick's two axes with a radial dead zone: nothing within StickDead of the centre (a worn pad's drift, in any
+        /// direction: the per-axis zone it replaced let one axis through whenever the other was pushed), then rescaled so
+        /// the reading starts from 0 at the zone's edge and is full at StickFull of the way out. Was XInput's per-axis
+        /// 7849/8689 (24%/27%) without the rescale, which also jumped from 0 to a quarter at its edge (rp20).
+        /// </summary>
+        internal static void Stick(short x, short y, out float fx, out float fy)
+        {
+            float vx = Math.Max(-1f, x / 32767f), vy = Math.Max(-1f, y / 32767f);
+            float m = MathF.Sqrt(vx * vx + vy * vy);
+            if (m <= StickDead) { fx = fy = 0; return; }
+            float scaled = Math.Min(1f, (m - StickDead) / (StickFull - StickDead));
+            fx = vx / m * scaled; fy = vy / m * scaled;
+        }
+        /// <summary>The dead zone's radius and the reach that reads as full, of the stick's travel (U360_STICK_DEAD=percent).</summary>
+        internal static readonly float StickDead = int.TryParse(Environment.GetEnvironmentVariable("U360_STICK_DEAD"), out int sd) && sd >= 0 && sd < 90 ? sd / 100f : 0.28f;
+        internal const float StickFull = 0.95f;
 
         // ------------------------------------------------------------ draw list
 

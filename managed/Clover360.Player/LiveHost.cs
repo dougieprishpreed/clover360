@@ -389,15 +389,9 @@ namespace Clover360.Player
                 if (XInputGetState(i, out var s) != 0) { p.Connected = false; p.Buttons = 0; continue; }
                 p.Connected = true;
                 p.Buttons = (PadButton)s.buttons;
-                p.LX = Stick(s.lx, 7849); p.LY = Stick(s.ly, 7849); p.RX = Stick(s.rx, 8689); p.RY = Stick(s.ry, 8689);
+                ConsoleHost.Stick(s.lx, s.ly, out p.LX, out p.LY); ConsoleHost.Stick(s.rx, s.ry, out p.RX, out p.RY);
                 p.LT = s.lt > 30 ? s.lt / 255f : 0; p.RT = s.rt > 30 ? s.rt / 255f : 0;
             }
-        }
-
-        static float Stick(short v, int dead)
-        {
-            if (Math.Abs((int)v) < dead) return 0;
-            return Math.Max(-1f, v / 32767f);
         }
 
         // ------------------------------------------------------------ GL setup

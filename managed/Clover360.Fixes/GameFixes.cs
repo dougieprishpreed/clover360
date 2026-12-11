@@ -372,6 +372,78 @@ namespace Clover360.Fixes
         static Action<Febucci.UI.TextAnimator> textAnimatorUpdate;
         static readonly bool sameFrameText = Environment.GetEnvironmentVariable("U360_TEXT_SAMEFRAME") != "0";
 
+        // ---- a text's mesh made once, not again for the same text in the same frame ----
+
+        /// <summary>
+        /// TextMesh Pro objects whose mesh was made this frame by a ForceMeshUpdate (the frame's number in freshFrame), with
+        /// the text it was made from. TextAnimator's _SyncText makes the mesh of a text just set twice more (its
+        /// ForceMeshUpdate, then GetTextInfo, which leaves the text marked changed, so the animator's next Update makes it
+        /// a fourth time), each a whole layout of the text: the store's inspector sets its description and makes its mesh
+        /// (InspectorScript.Open), then the animator made it three more times. A charm description with pattern icons was
+        /// a 12 ms frame on host_native_lhs, 55-130 ms on the console, at each move between the store's boxes (rp20).
+        /// </summary>
+        static readonly Dictionary<TMPro.TMP_Text, string> freshText = new Dictionary<TMPro.TMP_Text, string>(ReferenceEqualityComparer.Instance);
+        static int freshFrame = -1;
+        /// <summary>U360_TEXT_REUSE=0: every mesh made again, as the game does (to compare).</summary>
+        static readonly bool textReuse = Environment.GetEnvironmentVariable("U360_TEXT_REUSE") != "0";
+
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "m_havePropertiesChanged")]
+        static extern ref bool TmpPropertiesChanged(TMPro.TMP_Text t);
+        [System.Runtime.CompilerServices.UnsafeAccessor(System.Runtime.CompilerServices.UnsafeAccessorKind.Field, Name = "m_isLayoutDirty")]
+        static extern ref bool TmpLayoutDirty(TMPro.TMP_Text t);
+
+        /// <summary>
+        /// The mesh and text info are the ones a layout of this text now would make: made this frame from the same text,
+        /// nothing marked changed since (TMP marks every property and size change), and drawn by the animator (DontRender:
+        /// TMP itself left the mesh alone). The animator moves the letters only in an Update that found its text
+        /// unchanged, and _SyncText runs only for a changed one, so no animated letters sit between.
+        /// </summary>
+        static bool TextMeshFresh(TMPro.TMP_Text t, string text)
+        {
+            if (!textReuse || freshFrame != UnityEngine.Time.frameCount || t == null) return false;
+            return freshText.TryGetValue(t, out var made) && string.Equals(made, text, StringComparison.Ordinal)
+                && !TmpPropertiesChanged(t) && !TmpLayoutDirty(t) && t.renderMode == TMPro.TextRenderFlags.DontRender;
+        }
+
+        static void TextMeshMade(TMPro.TMP_Text t)
+        {
+            if (!textReuse || t == null) return;
+            int f = UnityEngine.Time.frameCount;
+            if (f != freshFrame) { freshText.Clear(); freshFrame = f; }
+            // a ForceMeshUpdate of an inactive object makes nothing and leaves it marked changed
+            if (TmpPropertiesChanged(t) || TmpLayoutDirty(t)) freshText.Remove(t);
+            else freshText[t] = t.text;
+        }
+
+        /// <summary>InspectorScript.Open's two ForceMeshUpdates (the title's and the description's), noted.</summary>
+        [IlEdit("InspectorScript", "Open", "callvirt *TMPro.TMP_Text::ForceMeshUpdate", All = true)]
+        public static void InspectorForceMeshUpdate(TMPro.TMP_Text t, bool ignoreActiveState, bool forceTextReparsing)
+        {
+            t.ForceMeshUpdate(ignoreActiveState, forceTextReparsing);
+            TextMeshMade(t);
+        }
+
+        /// <summary>_SyncText's ForceMeshUpdate: left out when the mesh was made this frame from the same text.</summary>
+        [IlEdit("Febucci.UI.TextAnimator", "_SyncText", "callvirt *TMPro.TMP_Text::ForceMeshUpdate")]
+        public static void SyncForceMeshUpdate(TMPro.TMP_Text t, bool ignoreActiveState, bool forceTextReparsing)
+        {
+            if (TextMeshFresh(t, t.text)) return;
+            t.ForceMeshUpdate(ignoreActiveState, forceTextReparsing);
+            TextMeshMade(t);
+        }
+
+        /// <summary>
+        /// _SyncText's GetTextInfo, just after its ForceMeshUpdate: the text info that made. GetTextInfo would lay the text
+        /// out again and leave it marked changed (and its render mode Render, which the animator sets back to DontRender
+        /// at once), so the animator's next Update made it yet again.
+        /// </summary>
+        [IlEdit("Febucci.UI.TextAnimator", "_SyncText", "callvirt *TMPro.TMP_Text::GetTextInfo")]
+        public static TMPro.TMP_TextInfo SyncGetTextInfo(TMPro.TMP_Text t, string text)
+        {
+            if (TextMeshFresh(t, text)) return t.textInfo;
+            return t.GetTextInfo(text);
+        }
+
         /// <summary>PlatformAPI.ApiKindGet: the platform above (the game's constant says Steam). Its one reader, TwitchMaster,
         /// asked Steam whether it runs on a Steam Deck for Steam builds: with no Steam client that threw every frame.</summary>
         [Replaces("Panik.PlatformAPI", "ApiKindGet")]

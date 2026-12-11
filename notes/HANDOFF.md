@@ -941,6 +941,40 @@ User: still a memory leak, assets missing after playing long enough.
   (work/rp17/allocprof) samples the large object heap only. host_native's U360_GUEST_ENV replaces u360_prepare's
   environment: add DOTNET_GCLOHThreshold=100000 to it (work/rp19/run_hn.sh runs).
 
+## Twentieth console run (rp20, 2026-12-11; log in work/rp20/clover360.txt)
+
+User: played a long while to check the leak; is the pause at each round's end the save; still brief pauses moving
+between store items; jackpot FPS still low in the effects; "quite playable"; add a reasonable dead zone to the sticks.
+- Leak: gone. 72,995 frames, five GameScene loads, exit 0. Player memory 192 MB all session (rp19: 225 at the end),
+  free 23-29 MB, host heap <= 45 MB, 3 refused textures (one 512x512 at frame 66,940; rp19: 390). Texture churn high
+  late in the session (3,188 uploads, 3,033 evictions, most after frame 58,000) but nothing went missing.
+- Round end: the save is a one-frame hitch, ~75-160 ms (JSON 6 ms, a gen1 collection 20-30 ms from its ~1.5 MB, the
+  rest of the frame). The long one is CloverFixes.HeapTrim: a compacting full collection at a round's end once the heap
+  grew 24 MB since the last full one, 1.37-1.44 s, 4 of the 11 round ends (129-133 -> 103-112 MB). Kept: it is what
+  holds the heap down now; a non-compacting trim (cheaper?) not measured yet.
+- Store pauses: a store box's hover frame 55-130 ms on the console (update 50-110). Reproduced on host_native_lhs with
+  a right-stick sweep (work/stage_pc/storesweep.txt: RX 0.6 from frame 1520 passes Store Box 0 and 1 every ~137
+  frames): box 0 (a pattern-icon charm) 9-14 ms update vs 2 normal. U360_HITCH_TOP (new: the frame's scripts on HITCH
+  lines; on the JIT player a HITCHTOP line for frames whose scripts pass the given ms) named InspectorScript (12 ms).
+  Not file reads (store windows read ~3 objects). The description's text was laid out four times in the frame:
+  InspectorScript.Open's ForceMeshUpdate, then TextAnimator._SyncText's ForceMeshUpdate and GetTextInfo (which leaves
+  the text marked changed and its render mode Render, so the animator's next Update made it a fourth time).
+  Fix (GameFixes, IL edits): Open's ForceMeshUpdates note the text they made (freshText, this frame); _SyncText's
+  ForceMeshUpdate and GetTextInfo use that mesh when it was made this frame from the same text with nothing marked
+  changed and DontRender (U360_TEXT_REUSE=0: the game's way). Every TextAnimator text change also loses the
+  GetTextInfo layout and the fourth one. host_native sweep A/B: box 0 hover update 7.2 -> 4.0 ms (normal ~1.2),
+  box 1 3.0 -> 2.1. JIT previews identical (jitcheck: jackpot and store references; pattern-icon charms
+  Rorschach/Baphomet/YellowStar/PuppetFortuneTeller with reuse off vs on). The rest of a hover: Open's own layout of
+  the title and description, the prompt guide.
+- Dead zone: ConsoleHost.Stick(x, y) now radial: nothing within 0.28 of the centre (U360_STICK_DEAD=percent), then
+  rescaled from 0 at that edge to 1 at 0.95 of the travel, both sticks, console and PC XInput (LiveHost). Was XInput's
+  per-axis 7849/8689 with no rescale (one axis let through while the other was pushed; a jump to a quarter at the edge).
+- Debug: U360_DEBUG_LOOK takes several names split by '|' (U360_DEBUG_LOOK_EVERY frames each); it moves the camera
+  but the game's aim raycast keeps the player's look, so store hovers need the stick script.
+  U360_DEBUG_INSPECT_REPEAT=n (opens n more times a step, for profiles).
+- Save profile (host_native_lhs, a save every 20 frames): ~3 ms a save there; JsonUtility 1.05%, SaveGameData 0.72%,
+  the cipher 0.26%, Saving_Prepare 0.13% of samples.
+
 ## Next (after rp11)
 
 1. Read rp11's DRAW3D and CONSOLE lines: where the console's ~20 ms submit goes, rays cached or not, texts paused.

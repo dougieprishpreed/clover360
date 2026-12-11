@@ -407,6 +407,14 @@ namespace Clover360.Player
                     var u = h?.Find("Ui Holder");
                     if (u != null && !u.gameObject.activeSelf) u.gameObject.SetActive(true);
                 }
+                // U360_HITCH_TOP=ms (PC checks): every frame whose scripts took over ms, with its costliest script types
+                if (pcHitchTop > 0 && PlayerLoop.Profile)
+                {
+                    pcFrameTicks.Clear();
+                    PlayerLoop.DrainScriptTicks(pcFrameTicks);
+                    string top = PlayerLoop.TopOf(pcFrameTicks, 1, 8, out double scriptMs);
+                    if (scriptMs > pcHitchTop) Console.WriteLine($"HITCHTOP frame {f}: scripts {scriptMs:0.0} ms:{top}");
+                }
                 if (PlayerLoop.Profile && f % 600 == 0)
                 {
                     Console.WriteLine($"frame {f} " + PlayerLoop.ProfileReport(600));
@@ -461,6 +469,8 @@ namespace Clover360.Player
         // "How many spins?" menu's choice), then SlotMachineScript.Spin every 600 frames while it is idle.
         static readonly int gambleAt = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_GAMBLE"), out int ga) ? ga : 0;
         static int consoleFrame;
+        static readonly double pcHitchTop = double.TryParse(Environment.GetEnvironmentVariable("U360_HITCH_TOP"), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double pht) ? pht : 0;
+        static readonly Dictionary<Type, long> pcFrameTicks = new Dictionary<Type, long>();
 
         // U360_DEBUG_LOOK=name@dist[@frame][@dy] (PC previews): from that frame on (default 900), the room camera looks at the
         // first live GameObject of that name from dist units away, on the side toward the room's middle, dy above it.
@@ -473,9 +483,16 @@ namespace Clover360.Player
             if (f < from || Panik.CameraGame.firstInstance == null) return;
             float dist = float.Parse(parts[1], System.Globalization.CultureInfo.InvariantCulture);
             float dy = parts.Length > 3 ? float.Parse(parts[3], System.Globalization.CultureInfo.InvariantCulture) : 0f;
+            // several names split by '|': each looked at in turn for U360_DEBUG_LOOK_EVERY frames (default 40), as moving
+            // between the store's boxes does
+            var names = parts[0].Split('|');
+            int every = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_LOOK_EVERY"), out int le) && le > 0 ? le : 40;
+            int turn = (f - from) / every;
+            string name = names[turn % names.Length];
+            bool first = f == from || (names.Length > 1 && (f - from) % every == 0);
             NGameObject target = null;
-            foreach (var g in Typed.GameObjects) if (!g.IsAsset && g.ActiveInHierarchy && g.Name == parts[0]) { target = g; break; }
-            if (target == null) { if (f == from) Console.WriteLine("LOOK no live " + parts[0]); return; }
+            foreach (var g in Typed.GameObjects) if (!g.IsAsset && g.ActiveInHierarchy && g.Name == name) { target = g; break; }
+            if (target == null) { if (first) Console.WriteLine("LOOK no live " + name); return; }
             var r = target.Managed is UnityEngine.GameObject tg ? tg.GetComponent<UnityEngine.Renderer>() : null;
             var at = r != null ? r.bounds.center : target.Transform.Position;
             var middle = new UnityEngine.Vector3(0f, at.y, 0f);
@@ -485,7 +502,7 @@ namespace Clover360.Player
             var ct = Panik.CameraGame.firstInstance.myCamera.transform;
             ct.position = eye;
             ct.rotation = UnityEngine.Quaternion.LookRotation(at - eye, UnityEngine.Vector3.up);
-            if (f == from) Console.WriteLine($"LOOK {parts[0]} at {at} from {eye}");
+            if (first) Console.WriteLine($"LOOK frame {f} {name} at {at} from {eye}");
             // U360_DEBUG_OUTLINE=1: the looked-at object's Quick Outline switched on, as hovering it does
             if (Environment.GetEnvironmentVariable("U360_DEBUG_OUTLINE") == "1" && target.Managed is UnityEngine.GameObject og)
             {
@@ -722,6 +739,9 @@ namespace Clover360.Player
                         long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
                         InspectorScript.Close();
                         InspectorScript.Open_AsPowerup(ip);
+                        // U360_DEBUG_INSPECT_REPEAT=n: closed and opened n more times (a profile of the open alone)
+                        if (int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_REPEAT"), out int rep))
+                            for (int r = 0; r < rep; r++) { InspectorScript.Close(); InspectorScript.Open_AsPowerup(ip); }
                         if (Environment.GetEnvironmentVariable("U360_DEBUG_INSPECT_SUBS") == "1") InspectSubsTrace(f, "after open");
                         long t2 = System.Diagnostics.Stopwatch.GetTimestamp();
                         double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
