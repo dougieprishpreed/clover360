@@ -1353,6 +1353,7 @@ namespace Clover360.Player
             {
                 id = nextId++;
                 idsByKey[h] = id;
+                slowNewTextures++;
                 fixed (byte* p = key) TextureFile(id, p, key.Length);
             }
             return id;

@@ -941,6 +941,54 @@ User: still a memory leak, assets missing after playing long enough.
   (work/rp17/allocprof) samples the large object heap only. host_native's U360_GUEST_ENV replaces u360_prepare's
   environment: add DOTNET_GCLOHThreshold=100000 to it (work/rp19/run_hn.sh runs).
 
+## rp22 (2026-12-12): restock pauses, the chastity belt, code paging (no console run yet)
+
+User (after rp21's build): store moves and round ends fine now; cut the pause at every store restock (the refresh box
+and restocks after a purchase); the Chastity Belt showed +0 after two skipped calls; then: look into code paging
+(done in Cuphead360 and cult360) and decide whether it fits.
+- Restock pause, cause: every restock and purchase saves (StoreCapsuleScript.RestockSave, Data.SaveGame), and on the
+  console a 156 KB save takes 430-750 ms on the USB drive (rp20/rp21 "save: ... written off the frame" lines). The
+  next frame draws the new charms and reads their objects (host_native U360_TRACE_READS: 3-4 small Texture2D / Mesh /
+  AnimatorController reads), which waited behind the whole write: rp21c's 770-850 ms "submit" frames right after the
+  store saves (4125, 4402, 7411, 14781, 14885, 17176), none after round-end saves. The PC never shows it (the draw of a
+  restock is under 10 ms there).
+- Fix (console/xsdk/main.cpp): the save writer gives way to reads. Every read passes __wrap_srt_plat_read (the game
+  thread, the texture loader, the clip reader): a count of reads under way and the last one's end. The writer starts
+  1 s after the hand-over and after 100 ms of drive quiet, writes 16 KB pieces with 30 ms of quiet before each, and
+  after 5 s of giving way writes regardless. The first four saves' lines now split open / writes / close and the
+  time given way (whether the open, the writes or the close's flush holds the drive is not known yet).
+- U360_SLOW_DRAW_MS (default 100): a SLOWDRAW line for a slow draw-list frame: its DRAW3D parts, meshes and weights
+  handed to the host, new textures, drive block/object reads, allocation. U360_DEBUG_RESTOCK=f,f: a reroll-style
+  restock (with its save) at those frames.
+- Chastity Belt: authentic. The game counts phoneEasyCounter_SkippedCalls_Evil in PhoneScript.ResetForDeadline (the
+  deadline's end), only when that deadline's call was red (category evil, set when the phone is picked up and the
+  call defined: special calls at the 666 debt steps or a booked one) and no ability was picked. A call never picked up
+  counts as a normal skip. The text's [CAST_B_N] is filled for the inspected charm. U360_DEBUG_PHONE_SKIP=f,f runs a
+  skipped red call's deadline end: JIT and host_native both "(Now +1)", "(Now +2)" and the bonus in the patterns
+  multiplier. The user's save backups had no red call yet (special calls 0).
+- HeapTrim compacts only above 20 MB of gaps (was 12): the first trim after a load compacted (1.44 s on rp21c) because
+  a load's own compacting collection leaves ~15 MB. reg22: three trims, all swept (46-71 ms).
+- Code paging (from Cuphead360's port of cult360's): a good fit. clover360's XEX held 85 MB of translated code, 6.2 MB
+  of which ran in coverage, and console memory is the tight resource (27 MB free with textures evicted in rp21c).
+  tools/paging.py, tools/coverage.py, console/xsdk/paging.c, paging_entry.S, page_pack.py; hooks in build_managed.py
+  (RAN_LIST, --no-paged), build_console.py (--coverage, paged sources, link response file), host_native.c
+  (U360_COVERAGE), CMakeLists.txt (8 MB region), build.sh (CODE.PAK, work/maps/paged_<build>.txt.gz), main.cpp
+  (u360_paging_init before u360_start, CODEPAGE line per group's first load, "code pages:" line with each report),
+  stage_console.py (copies CODE.PAK, never sweeps it), 360convert's closing text, docs/BUILDING.md.
+- Coverage: work/rp22/cov_all.sh (host_native_cov, console env): a fresh save (title, new game), all charms + luck
+  jackpots, the store (restocks, inspection, phone, deposits, stats, a death), the user's mod settings with auto
+  mode, deaths and new runs, three random-press inputs (work/stage_pc/monkey1-3.txt) and one from a fresh save.
+  10,889 of 255,952 functions ran (only 29 more after frame 7,200). paging: 169,210 functions paged (~72.7 MB) in 1,581
+  groups, 162,581 stubs; resident ~12.4 MB. XEX 92.6 -> 19.8 MB (.text 16.1 MB + .jit 8 MB); CODE.PAK 74.4 MB.
+  page_pack verify (work/rp22/verify_pak.sh in CTR360-XSDK): 300 of 1,581 groups, 0 differences.
+  work/managed/ran_functions.txt is not in the repo: a user's own build without it pages nothing (as Cuphead360).
+  After a console run: python tools/coverage.py --console-log <clover360.txt> (its CODEPAGE groups stay resident next
+  build), then remake the list after big managed changes.
+- Perf pass: reg22 (reg21's run) ran ~1.8x slower in every window, the first 1,800 frames included, while the user had
+  GTA5 running: not comparable; the PC build links every function as before.
+- Staged on E:\Apps\clover360: default.xex 139b012b2da91abd346b22f4923522f7, GameData\PLAYER.DAT
+  d15cdce3def02106a641e45839543bc5, GameData\CODE.PAK bfd3cad4a90cf7153db68d08dad9726e (all three one build).
+
 ## rp21 (2026-12-11): a cheaper round's end trim, jackpot frame costs (no console run yet)
 
 User: make the round-end memory clean-up cheaper; work on jackpot FPS more.

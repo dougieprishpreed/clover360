@@ -20,6 +20,25 @@ unsigned long long u360_libm_calls[4];   /* w2c2_base.h: the console's library r
 #endif
 
 static long frames_left = 3600, frame_no;
+
+#ifdef U360_COVERAGE
+/* host_native_cov (build_console.py --coverage, from Cuphead360): each translated function's calls and the frame of its
+   first, written to U360_COVERAGE_OUT (default coverage.bin) every 600 frames and at exit: pairs of little-endian u32
+   by index fN (tools/coverage.py reads them; code paging pages what never ran). */
+#define U360_COV_MAX (1u << 19)
+unsigned u360_cov[U360_COV_MAX], u360_cov_first[U360_COV_MAX], u360_cov_frame;
+static void cov_write(void) {
+    const char* path = getenv("U360_COVERAGE_OUT");
+    FILE* f = fopen(path && *path ? path : "coverage.bin", "wb");
+    unsigned i;
+    if (!f) return;
+    for (i = 0; i < U360_COV_MAX; i++) {
+        fwrite(&u360_cov[i], 4, 1, f);
+        fwrite(&u360_cov_first[i], 4, 1, f);
+    }
+    fclose(f);
+}
+#endif
 static unsigned long draw_items, draw_vertices, draw_vertices3d, draw_meshes3d, views_seen, bad_lists, textures_files, textures_pixels;
 /* Render texture passes that go on with what the target held, as xsdk/main.cpp begins them: a camera back on a target drawn
  * earlier in the frame, after another target's pass, not clearing all of its colour (the room's Camera Ui Global). */
@@ -295,6 +314,14 @@ int u360_plat_frame_begin(void) {
         fflush(stdout);
     }
     frame_no++;
+#ifdef U360_COVERAGE
+    {
+        static int registered;
+        if (!registered) { registered = 1; atexit(cov_write); }
+        u360_cov_frame = (unsigned)frame_no;
+        if (frame_no % 600 == 0 || frames_left <= 1) cov_write();
+    }
+#endif
     return frames_left-- > 0;
 }
 

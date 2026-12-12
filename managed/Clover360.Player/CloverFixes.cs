@@ -57,8 +57,9 @@ namespace Clover360.Player
         /// textures could no longer load ("no memory, drawn without it": things vanished after long play, rp09).
         /// </summary>
         /// <summary>
-        /// The trim sweeps (the collector may still compact) unless the last full collection left over 12 MB of free gaps,
-        /// then it compacts, the large object heap too. host_native, a jackpot run trimmed every 1,500 frames: sweeps 49-63
+        /// The trim sweeps (the collector may still compact) unless the last full collection left over 20 MB of free gaps,
+        /// then it compacts, the large object heap too (12 MB compacted the first trim after each load: the loads' own
+        /// compacting collections leave ~15 MB, rp21 console log). host_native, a jackpot run trimmed every 1,500 frames: sweeps 49-63
         /// ms against 98-106 compacted, the committed heap 118 MB against 113 and level, gaps 7-10 MB (rp21); a console
         /// trim compacted was 1.37-1.44 s. U360_TRIM_COMPACT=1 always compacts, 0 never asks to. U360_DEBUG_TRIM_AT=f,f:
         /// a trim at those frames too.
@@ -79,7 +80,7 @@ namespace Clover360.Player
             long heap = GC.GetTotalMemory(false);
             if (!debugAt && (heapAfterFull < 0 || heap - heapAfterFull < 24L << 20)) return;
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            bool trimCompact = trimMode == "1" || (trimMode != "0" && GC.GetGCMemoryInfo(GCKind.FullBlocking).FragmentedBytes > 12L << 20);
+            bool trimCompact = trimMode == "1" || (trimMode != "0" && GC.GetGCMemoryInfo(GCKind.FullBlocking).FragmentedBytes > 20L << 20);
             if (trimCompact)
             {
                 System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;

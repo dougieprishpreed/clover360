@@ -44,6 +44,15 @@ read `nolog.txt` (no log at all).
 
 `--xex-only` puts `default.xex`, `GameData\PLAYER.DAT` and `licenses\` into the folder you name.
 
+The C stage can also page code out (`tools/paging.py`): the functions that never ran in coverage runs, listed in
+`work\managed\ran_functions.txt`, move to `work\managed\c\paged` in groups the console loads when one is first
+called. The XEX then keeps far less code, which leaves more of the console's memory for the game, and the build
+writes `GameData\CODE.PAK` beside `PLAYER.DAT` (`--xex-only` copies it too). Without the list, or with
+`build_managed.py --no-paged`, every function stays in the XEX. To make the list: `build_console.py --stage native
+--coverage`, run `work\console\native\host_native_cov.exe` over as much of the game as you can (`U360_COVERAGE_OUT`
+names its file), then `python tools\coverage.py <files> --out work\managed\ran_functions.txt`. The XEX,
+`PLAYER.DAT` and `CODE.PAK` must come from the same build.
+
 ## The game's data: 360convert
 
 Extract the `360convert` folder, for example to `D:\Xbox\360convert`, and run `360convert.cmd` in it

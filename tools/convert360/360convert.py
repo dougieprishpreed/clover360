@@ -165,8 +165,8 @@ def main():
         shutil.rmtree(work, ignore_errors=True)
     print("\nDone in %d min. %s\\GameData holds your game's converted data." % ((time.time() - t0 + 59) // 60, out))
     if not os.path.exists(os.path.join(out, "default.xex")):
-        print("Add default.xex and GameData\\PLAYER.DAT from your own build (docs/BUILDING.md), then copy the clover360\n"
-              "folder to the console's drive.")
+        print("Add default.xex and GameData\\PLAYER.DAT (and GameData\\CODE.PAK, if your build made one) from your own\n"
+              "build (docs/BUILDING.md), then copy the clover360 folder to the console's drive.")
     return 0
 
 

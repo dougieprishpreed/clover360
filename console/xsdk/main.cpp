@@ -120,6 +120,12 @@ const size_t LOG_QUEUE_MAX = 4u << 20;
 #define U360_LOG_PATH "game:/clover360.txt"
 #endif
 
+#ifdef U360_PAGED
+// Code paging (paging.c): the functions not in the XEX come from GameData/CODE.PAK when first called.
+extern "C" int u360_paging_init(const char* path);
+extern "C" void u360_page_stats(uint32_t* out);
+#endif
+
 void flush_log(bool sync = false) {
     std::string lines;
     pthread_mutex_lock(&g_log_lock);
@@ -4106,6 +4112,12 @@ void host_report() {
          u360_gc_memory(NULL, NULL) / 1024, g_gc_commits, g_gc_decommits, g_gc_made_room, (unsigned)(g_renderer->texture_bytes() >> 20), g_renderer->uploads, g_renderer->evictions,
          (unsigned)(g_renderer->stored_bytes() >> 20), (unsigned)(mi.arena >> 20), (unsigned)(mi.uordblks >> 20), mesh_n, mesh_kb, mesh_dropped, g_renderer->ring_drops,
          g_audio_underruns, (unsigned)(u360_mix_carried() / 48), g_tweens_drawn);
+#ifdef U360_PAGED
+    uint32_t pg[8];
+    u360_page_stats(pg);
+    diagf("code pages: %u groups loaded (%u KB read in %u ms, the slowest %u ms), %u evicted; %u KB in the region now "
+          "(most %u) of %u KB", pg[0], pg[1], pg[2], pg[3], pg[4], pg[5], pg[6], pg[7]);
+#endif
     unsigned am[7];
     u360_audio_memory(am);
     unsigned ap[3];
@@ -4486,6 +4498,16 @@ extern "C" void u360_plat_log(const char* text, size_t len) {
 #endif
 }
 
+// The log on the drive now (paging.c, before it stops the title).
+extern "C" void u360_plat_log_flush(void) { flush_log(true); }
+#ifdef U360_PAGED
+// A group of paged code loaded the first time (paging.c): the frame, for tools/coverage.py --console-log (the next
+// build keeps the group's functions resident) and for a hitch's cause.
+extern "C" void u360_page_note(unsigned group, unsigned bytes, unsigned ms) {
+    logf("CODEPAGE group %u (%u KB) in %u ms at frame %u", group, bytes >> 10, ms, g_frames_seen);
+}
+#endif
+
 // The wasm runtime's waits (poll_oneoff, wasi clocks) and sleeps, marked for
 // the heartbeat; a sleep over two seconds is logged (in hex).
 extern "C" void __real_srt_clock_wait_until(unsigned long long deadline_ns);
@@ -4508,7 +4530,18 @@ extern "C" void __wrap_srt_plat_sleep_ns(unsigned long long ns) {
 struct SaveJob {
     std::string path;
     std::vector<unsigned char> data;
+    double queued_ms;
 };
+// The drive's readers (the game thread's objects, the texture loader, the clip reader: every read passes
+// __wrap_srt_plat_read) go before a save's writes. A save takes 430-750 ms on the USB drive (rp20, rp21), and a
+// read behind it waited for all of it: each store restock or purchase saves, and the next frame reads the new
+// charms' objects and textures (the rp21 run's 770-850 ms frames after every such save). So the writer starts a
+// second after the save is handed over and once the drive has been quiet for 100 ms, writes 16 KB at a time, and
+// before each piece lets any reading finish (30 ms quiet); after 5 s of giving way it writes on regardless.
+static volatile int g_drive_reads = 0;            // reads under way now
+static volatile double g_drive_read_end_ms = 0;   // when the last one ended
+static const double SAVE_START_MS = 1000, SAVE_QUIET_MS = 100, SAVE_PIECE_QUIET_MS = 30, SAVE_YIELD_MAX_MS = 5000;
+static const size_t SAVE_PIECE = 16 << 10;
 static pthread_mutex_t g_save_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_save_cond = PTHREAD_COND_INITIALIZER, g_save_idle = PTHREAD_COND_INITIALIZER;
 static std::deque<SaveJob*> g_save_queue;
@@ -4516,7 +4549,32 @@ static bool g_save_busy = false, g_save_thread = false;
 static volatile bool g_save_failed = false;   // a write here failed: every save after it is left to the game
 static unsigned g_saves_written = 0;
 
+static void save_sleep_ms(double ms) {
+    struct timespec ts;
+    ts.tv_sec = (time_t)(ms / 1000);
+    ts.tv_nsec = (long)((ms - (double)ts.tv_sec * 1000) * 1000000);
+    nanosleep(&ts, NULL);
+}
+
+// Waits while the drive is being read (or was within quiet_ms), within the save's yield budget; the ms waited.
+static double save_give_way(double quiet_ms, double* budget) {
+    double t0 = now_ms();
+    while (*budget > 0 && (g_drive_reads > 0 || now_ms() - g_drive_read_end_ms < quiet_ms)) {
+        save_sleep_ms(5);
+        *budget -= 5;
+    }
+    return now_ms() - t0;
+}
+
 static void save_write(const SaveJob& j) {
+    double budget = SAVE_YIELD_MAX_MS;
+    double waited = 0;
+    double since = now_ms() - j.queued_ms;
+    if (g_save_thread && since < SAVE_START_MS) {
+        save_sleep_ms(SAVE_START_MS - since);
+        waited += SAVE_START_MS - since;
+    }
+    if (g_save_thread) waited += save_give_way(SAVE_QUIET_MS, &budget);
     double t0 = now_ms();
     int fd = open(j.path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) {
@@ -4524,12 +4582,16 @@ static void save_write(const SaveJob& j) {
         g_save_failed = true;
         return;
     }
+    double t_open = now_ms(), gave = 0;
     size_t done = 0;
     while (done < j.data.size()) {
-        ssize_t w = write(fd, &j.data[done], j.data.size() - done);
+        if (g_save_thread && done > 0) gave += save_give_way(SAVE_PIECE_QUIET_MS, &budget);
+        size_t want = j.data.size() - done < SAVE_PIECE ? j.data.size() - done : SAVE_PIECE;
+        ssize_t w = write(fd, &j.data[done], want);
         if (w <= 0) break;
         done += (size_t)w;
     }
+    double t_written = now_ms();
     close(fd);
     ++g_saves_written;
     if (done != j.data.size()) {
@@ -4538,7 +4600,9 @@ static void save_write(const SaveJob& j) {
         g_save_failed = true;
     }
     else if (g_saves_written <= 4 || u360_verbose)
-        logf("save: %s written off the frame, %u bytes in %u ms", j.path.c_str(), (unsigned)done, (unsigned)(now_ms() - t0));
+        logf("save: %s written off the frame, %u bytes in %u ms (open %u, writes %u, close %u; gave way to reads %u ms before, %u between)",
+             j.path.c_str(), (unsigned)done, (unsigned)(now_ms() - t0 - gave), (unsigned)(t_open - t0), (unsigned)(t_written - t_open - gave),
+             (unsigned)(now_ms() - t_written), (unsigned)waited, (unsigned)gave);
 }
 
 static void* save_writer(void*) {
@@ -4573,6 +4637,7 @@ extern "C" int u360_plat_file_write(const char* path, const void* data, size_t n
     SaveJob* j = new SaveJob();
     j->path = path;
     j->data.assign((const unsigned char*)data, (const unsigned char*)data + n);
+    j->queued_ms = now_ms();
     pthread_mutex_lock(&g_save_lock);
     if (!g_save_thread) {
         pthread_t th;
@@ -4627,7 +4692,10 @@ extern "C" int __wrap_srt_plat_read(void* f, void* buf, size_t len, size_t* done
     ++g_io_reads;
     g_io_last_len = (unsigned)len;
     double t0 = now_ms();
+    __sync_fetch_and_add(&g_drive_reads, 1);
     int r = __real_srt_plat_read(f, buf, len, done);
+    g_drive_read_end_ms = now_ms();
+    __sync_fetch_and_sub(&g_drive_reads, 1);
     g_io_ms += now_ms() - t0;
     g_io_bytes += *done;
     return r;
@@ -4949,6 +5017,13 @@ int main() {
     } else {
         logf("no audio output");
     }
+#ifdef U360_PAGED
+    if (u360_paging_init("game:/GameData/CODE.PAK") != 0) {
+        logf("stopping: the game's code that isn't in the XEX can't be read (GameData/CODE.PAK, from the same build)");
+        flush_log(true);
+        return 0;
+    }
+#endif
     g_stage = "game";
     u360_frame_drain = 0;   // the log thread drains the player's output instead
     g_player_started = true;

@@ -578,8 +578,39 @@ namespace Clover360.Player
         // U360_DEBUG_SAVE_EVERY=frames: the game saved (Data.SaveGame, as its round ends and slot starts do) that often from
         // frame 1500: the console's 143 saves of a session, each ~1 MB of large strings (rp19's memory between full GCs)
         static readonly int debugSaveEvery = int.TryParse(Environment.GetEnvironmentVariable("U360_DEBUG_SAVE_EVERY"), out int dse) ? dse : 0;
+        // U360_DEBUG_RESTOCK=f,f: the store restocked at those frames as a reroll does (and saved after it)
+        static readonly int[] debugRestockAt = Array.ConvertAll((Environment.GetEnvironmentVariable("U360_DEBUG_RESTOCK") ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries), int.Parse);
+        // U360_DEBUG_PHONE_SKIP=f,f: at those frames a red call picked up and left without an ability, then the deadline's
+        // end (PhoneScript.ResetForDeadline, as the game runs it): the chastity belt's count and text after it (rp22)
+        static readonly int[] debugPhoneSkipAt = Array.ConvertAll((Environment.GetEnvironmentVariable("U360_DEBUG_PHONE_SKIP") ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries), int.Parse);
+        static string DescribeInspected(PowerupScript p) { Strings.SetTemporaryInspectedPowerup(p); return p.DescriptionGet(false, false, false, 0f); }
         static void DebugEquip(int f)
         {
+            if (Array.IndexOf(debugPhoneSkipAt, f) >= 0 && GameplayData.Instance != null)
+            {
+                try
+                {
+                    var gd = GameplayData.Instance;
+                    gd._phone_lastAbilityCategory = AbilityScript.Category.evil;
+                    gd._phone_abilityAlreadyPickedUp = false;
+                    PhoneScript.ResetForDeadline();
+                    var belt = PowerupScript.GetPowerup_Quick(PowerupScript.Identifier.ChastityBelt);
+                    Console.WriteLine($"PHONESKIP frame {f}: evil skips {gd.phoneEasyCounter_SkippedCalls_Evil}, belt bonus {PowerupScript.ChastityBelt_MultiplierBonusGet(false)} "
+                        + $"(equipped {PowerupScript.ChastityBelt_MultiplierBonusGet(true)}); text: {(belt == null ? "-" : DescribeInspected(belt))}");
+                }
+                catch (Exception e) { Console.WriteLine($"PHONESKIP frame {f}: {e.GetType().Name}: {e.Message}"); }
+            }
+            if (Array.IndexOf(debugRestockAt, f) >= 0 && GameplayMaster.instance != null)
+            {
+                try
+                {
+                    StoreCapsuleScript.Restock(false, true, null, false, true);
+                    Console.WriteLine($"RESTOCK frame {f}: " + string.Join(", ", System.Linq.Enumerable.Select(StoreCapsuleScript.storePowerups, p => p == null ? "-" : p.identifier.ToString())));
+                }
+                catch (Exception e) { Console.WriteLine($"RESTOCK frame {f}: {e.GetType().Name}: {e.Message}"); }
+            }
             if (debugSaveEvery > 0 && f >= 1500 && f % debugSaveEvery == 0 && GameplayMaster.instance != null)
                 _ = Panik.Data.SaveGame(Panik.Data.GameSavingReason.debug);
             if (Array.IndexOf(debugPauseAt, f) >= 0)

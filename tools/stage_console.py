@@ -281,8 +281,18 @@ def copy_tree(files, dst, dry, stats):
             shutil.copy2(s, d)
 
 
+def copy_code_pak(xex, gd):
+    """The paged code (console/xsdk/paging.c), the XEX's own build's, beside PLAYER.DAT; none when it pages nothing."""
+    cp = os.path.join(os.path.dirname(xex), "CODE.PAK")
+    if os.path.exists(cp):
+        shutil.copy2(cp, os.path.join(gd, "CODE.PAK"))
+    elif os.path.exists(os.path.join(gd, "CODE.PAK")):
+        os.remove(os.path.join(gd, "CODE.PAK"))
+
+
 def stage_build(xex, to):
-    """The build's own files into a staged folder: default.xex, GameData/PLAYER.DAT (the same build's), licenses/."""
+    """The build's own files into a staged folder: default.xex, GameData/PLAYER.DAT and CODE.PAK (the same build's),
+    licenses/."""
     pd = os.path.join(os.path.dirname(xex), "PLAYER.DAT")
     for need in (xex, pd):
         if not os.path.exists(need):
@@ -290,11 +300,12 @@ def stage_build(xex, to):
     os.makedirs(os.path.join(to, "GameData"), exist_ok=True)
     shutil.copy2(xex, os.path.join(to, "default.xex"))
     shutil.copy2(pd, os.path.join(to, "GameData", "PLAYER.DAT"))
+    copy_code_pak(xex, os.path.join(to, "GameData"))
     lic = os.path.join(os.path.dirname(xex), "licenses")
     if os.path.isdir(lic):
         shutil.copytree(lic, os.path.join(to, "licenses"), dirs_exist_ok=True)
     os.makedirs(os.path.join(to, "save"), exist_ok=True)
-    print("stage_console: default.xex, GameData/PLAYER.DAT and licenses -> %s" % to)
+    print("stage_console: default.xex, GameData/PLAYER.DAT (and CODE.PAK) and licenses -> %s" % to)
     return 0
 
 
@@ -380,7 +391,7 @@ def main():
                         os.remove(os.path.join(dp, f))
     if os.path.isdir(gd):
         for f in os.listdir(gd):
-            if f.endswith(".PAK") and f not in packs:
+            if f.endswith(".PAK") and f not in packs and f != "CODE.PAK":   # CODE.PAK: the build's (copy_code_pak)
                 removed += 1
                 if not a.dry_run:
                     os.remove(os.path.join(gd, f))
@@ -389,6 +400,10 @@ def main():
     if not a.no_xex:
         need = os.path.getsize(a.xex) - (os.path.getsize(os.path.join(a.to, "default.xex"))
                                          if os.path.exists(os.path.join(a.to, "default.xex")) else 0)
+        code_pak = os.path.join(os.path.dirname(a.xex), "CODE.PAK")
+        if os.path.exists(code_pak):
+            need += os.path.getsize(code_pak) - (os.path.getsize(os.path.join(gd, "CODE.PAK"))
+                                                 if os.path.exists(os.path.join(gd, "CODE.PAK")) else 0)
     for sub, files in plans.items():
         for s, rel in files:
             d = os.path.join(gd, sub, rel)
@@ -412,6 +427,7 @@ def main():
             sys.exit("no PLAYER.DAT beside %s (console/xsdk/build.sh copies it from the C stage)" % a.xex)
         os.makedirs(gd, exist_ok=True)
         shutil.copy2(pd, os.path.join(gd, "PLAYER.DAT"))
+        copy_code_pak(a.xex, gd)
         lic = os.path.join(os.path.dirname(a.xex), "licenses")
         if os.path.isdir(lic):
             shutil.copytree(lic, os.path.join(a.to, "licenses"), dirs_exist_ok=True)

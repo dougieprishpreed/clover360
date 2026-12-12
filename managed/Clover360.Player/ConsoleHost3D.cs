@@ -179,12 +179,14 @@ namespace Clover360.Player
             }
             var nrm = d.Normals != null && d.Normals.Length >= n ? d.Normals : null;
             var col = d.Colors != null && d.Colors.Length >= n ? d.Colors : null;
+            long ti0 = System.Diagnostics.Stopwatch.GetTimestamp();
             fixed (Vector3* pp = d.Vertices)
             fixed (Vector3* np = nrm)
             fixed (float* up = uv)
             fixed (Color32* cp = col)
             fixed (int* ip = u.Idx)
                 MeshDataImport(d.Id, d.Version, n, pp, np, up, cp, total, ip);
+            slowImports++; slowImportVerts += n; slowImportTicks += System.Diagnostics.Stopwatch.GetTimestamp() - ti0;
             u.WeightsVersion = -1;   // the host's copy was made again without them
             return u;
         }
@@ -211,7 +213,9 @@ namespace Clover360.Player
                     bones[i * 4] = w.boneIndex0; bones[i * 4 + 1] = w.boneIndex1; bones[i * 4 + 2] = w.boneIndex2; bones[i * 4 + 3] = w.boneIndex3;
                     weights[i * 4] = w.weight0; weights[i * 4 + 1] = w.weight1; weights[i * 4 + 2] = w.weight2; weights[i * 4 + 3] = w.weight3;
                 }
+                long tw0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 fixed (int* bp = bones) fixed (float* wp = weights) MeshWeightsImport(md.Id, n, bp, wp);
+                slowWeights++; slowWeightTicks += System.Diagnostics.Stopwatch.GetTimestamp() - tw0;
                 u.WeightsVersion = md.Version;
             }
             long tp0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -491,6 +495,9 @@ namespace Clover360.Player
             int* a = stackalloc int[ItemSlots > 52 ? ItemSlots : 52];
             int* m = stackalloc int[52];
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            Array.Copy(parts, partsAtStart, parts.Length);
+            slowImports = slowImportVerts = slowWeights = slowNewTextures = 0; slowImportTicks = slowWeightTicks = 0;
+            slowBlockReads = ChobFile.BlockReads; slowObjectReads = ChobFile.ObjectReads; slowAlloc = GC.GetAllocatedBytesForCurrentThread();
             var views = Scene3D.Build();
             long t1 = System.Diagnostics.Stopwatch.GetTimestamp();
             parts[0] += t1 - t0;
@@ -571,6 +578,7 @@ namespace Clover360.Player
             long tg = System.Diagnostics.Stopwatch.GetTimestamp();
             parts[5] += tg - tf;
             parts[6] += tg - t0;
+            if (Diag && (tg - t0) * 1000 > SlowDrawMs * System.Diagnostics.Stopwatch.Frequency) SlowDrawLine(tg - t0);
             DrawPartsLine();
         }
 
@@ -578,6 +586,22 @@ namespace Clover360.Player
         // the views (Scene3D.Build), the opaque and transparent draws (the skinned poses among them), the UI items, the
         // C glue's end of frame.
         static readonly long[] parts = new long[8];
+        static readonly long[] partsAtStart = new long[8];
+        // SLOWDRAW: a frame whose draw list took over 100 ms (U360_SLOW_DRAW_MS): its parts as on the DRAW3D line, the
+        // meshes handed to the host (count, vertices, ms), the skinned weights imported, the textures asked for the
+        // first time (each store restock's 770-850 ms "submit" on the console, rp21)
+        static readonly int SlowDrawMs = int.TryParse(Environment.GetEnvironmentVariable("U360_SLOW_DRAW_MS"), out int sdm) ? sdm : 100;
+        internal static int slowImports, slowImportVerts, slowWeights, slowNewTextures;
+        internal static long slowImportTicks, slowWeightTicks, slowAlloc;
+        static int slowBlockReads, slowObjectReads;
+        static void SlowDrawLine(long total)
+        {
+            double k = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+            Console.WriteLine($"SLOWDRAW frame {Clock.FrameCount}: {total * k:0} ms: views {(parts[0] - partsAtStart[0]) * k:0}, opaque {(parts[1] - partsAtStart[1]) * k:0}, "
+                + $"transparent {(parts[2] - partsAtStart[2]) * k:0} (skinned poses {(parts[3] - partsAtStart[3]) * k:0}), ui items {(parts[4] - partsAtStart[4]) * k:0}, end {(parts[5] - partsAtStart[5]) * k:0}; "
+                + $"meshes to the host {slowImports} ({slowImportVerts} vertices, {slowImportTicks * k:0} ms), weights {slowWeights} ({slowWeightTicks * k:0} ms), new textures {slowNewTextures}; "
+                + $"drive: {ChobFile.BlockReads - slowBlockReads} block reads, {ChobFile.ObjectReads - slowObjectReads} object reads; allocated {(GC.GetAllocatedBytesForCurrentThread() - slowAlloc) >> 10} KB");
+        }
         static readonly int[] kinds = new int[8];
         static int uiItems, partsFrames;
         static void DrawPartsLine()
