@@ -22,5 +22,5 @@ __pycache__/
 /managed/Unity360.Engine/Generated/
 /managed/**/obj_pc/
 
-# Renders of the game (its art): local only.
-/notes/*.png
+# Working notes (investigation, plan, handoff) and renders of the game: local only.
+/notes/

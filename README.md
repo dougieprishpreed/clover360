@@ -48,6 +48,5 @@ They are kept in `clover360_mods.ini` next to the save.
 - `managed/Clover360.Player`, `managed/Clover360.Fixes`: the CloverPit host and its fixes.
 - `console/`: the console's C glue and the xSDK build (vulkan4xenon renderer).
 - `tools/`: the build and data conversion scripts; `tools/convert360`: 360convert.
-- `notes/`: the investigation, the plan and the running handoff.
 
 Keep what you build for yourself: your copy of the game is what it is made from.
