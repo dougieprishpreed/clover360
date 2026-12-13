@@ -941,6 +941,15 @@ User: still a memory leak, assets missing after playing long enough.
   (work/rp17/allocprof) samples the large object heap only. host_native's U360_GUEST_ENV replaces u360_prepare's
   environment: add DOTNET_GCLOHThreshold=100000 to it (work/rp19/run_hn.sh runs).
 
+## rp23 (2026-12-12): 360convert checked against the rp22 build
+
+User: the rp22 build is in good shape; make sure 360convert.cmd is up to date.
+- The release folder's app\ files equal tools/ (360convert.py with the CODE.PAK closing text). A copy of
+  work/convert360/release/360convert ran hidden (360convert.cmd --no-pause CloverPit.exe, build 22785177) in 53 s;
+  its clover360 tree equals E:\Apps\clover360's GameData byte for byte but AUDIO0.PAK (same size, the Ogg
+  serials), as at rp15. Only the build's files (default.xex, PLAYER.DAT, CODE.PAK) and the game's own
+  save\clover360_mods.ini (written from Settings; defaults when missing) are not its. No rebuild needed.
+
 ## rp22 (2026-12-12): restock pauses, the chastity belt, code paging (no console run yet)
 
 User (after rp21's build): store moves and round ends fine now; cut the pause at every store restock (the refresh box
