@@ -25,7 +25,9 @@ A playable folder needs two things, made separately:
 - Python 3.13 with `UnityPy==1.25.4 numpy Pillow texture2ddecoder lz4`; ffmpeg on PATH.
 - The .NET 10 SDK; wasi-sdk 29 at `C:\wasi-sdk-29.0-x86_64-windows`; clang (LLVM) for the PC check.
 - Spire360 beside this folder (its wasm runtime and w2c2 build at `spire360\out\logic\w2c2-build`).
-- The CTR360-XSDK WSL distro with xsdk, vulkan4xenon and glslang built in `/opt/ctr360-xsdk`.
+- The CTR360-XSDK WSL distro with xsdk, vulkan4xenon and glslang built in `/opt/ctr360-xsdk`. The build links its own copy
+  of xsdk with `console/xsdk/patches` applied (`console/xsdk/deps.sh` makes it in `/opt/clover360-xsdk/deps/xsdk`
+  the first time): 1080i and 480i outputs scale 1280x720 as 720p and 1080p ones do.
 
 ## The program
 
