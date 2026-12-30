@@ -4879,10 +4879,30 @@ void install_fault_handler() {
 }
 }  // namespace
 
+// The output set back to the kernel's video mode, before anything opens the display. The kernel forgets a title's mode
+// override when the title ends but leaves the output in that mode; a D3D title sets it back as its device starts (XAM's
+// VideoModeInitialize calls VdSetDisplayMode), which xsdk at this pin doesn't. After a title that left another mode the
+// display opened for the mode the kernel reports, no vblank came, and the game hung on the splash (Balatro360's issues
+// #5 and #7: HDMI at 480p, VGA at 1024x768). xenosworks/xsdk#22 found it (take_kernel_mode, src/display.c); this is the
+// same call. The 0x40000000 flag stays as the output has it (bit 0 of register 0x1E4E), as there.
+static void take_kernel_video_mode() {
+    volatile uint32_t* const regs = (volatile uint32_t*)0x7FC80000;
+    const uint32_t VIEWPORT_SIZE = 0x1961;   // AVIVO_D1MODE_VIEWPORT_SIZE
+    const uint32_t before = regs[VIEWPORT_SIZE];
+    if (!before) return;   // no display controller
+    const uint32_t flags = (regs[0x1E4E] & 1) ? 0x40000000u : 0u;
+    const uint32_t result = VdSetDisplayMode(flags);
+    const uint32_t after = regs[VIEWPORT_SIZE];
+    xsdk_log_write("display: VdSetDisplayMode(0x%08X) = 0x%08X, viewport %ux%u%s%ux%u", (unsigned)flags, (unsigned)result,
+                   (unsigned)(before >> 16), (unsigned)(before & 0xFFFF), before == after ? ", unchanged at " : ", now ",
+                   (unsigned)(after >> 16), (unsigned)(after & 0xFFFF));
+}
+
 int main() {
     FILE* fresh = fopen(U360_LOG_PATH, "wb");
     if (fresh) fclose(fresh);
     install_fault_handler();
+    take_kernel_video_mode();
 #ifdef U360_RELEASE
     // A release build: quiet (no timing of phases or scripts, no diagnostic lines), the development switch files
     // (profile.txt, cpu3d.txt, invincible.txt, ...) not read; nolog.txt still turns the log off.
