@@ -27,7 +27,11 @@ A playable folder needs two things, made separately:
 - Spire360 beside this folder (its wasm runtime and w2c2 build at `spire360\out\logic\w2c2-build`).
 - The CTR360-XSDK WSL distro with xsdk, vulkan4xenon and glslang built in `/opt/ctr360-xsdk`. The build links its own copy
   of xsdk with `console/xsdk/patches` applied (`console/xsdk/deps.sh` makes it in `/opt/clover360-xsdk/deps/xsdk`
-  the first time): 1080i and 480i outputs scale 1280x720 as 720p and 1080p ones do.
+  the first time): `xsdk-interlaced-output` scales the game's 1280x720 onto a 1080i output, and
+  `xsdk-sd-interlaced-output`, on top of it, onto 480i and 576i ones (letterboxed on a 4:3 screen; not
+  seen on such a screen yet). Without them a console set to an interlaced mode goes straight back to the
+  dashboard. 720p, 1080p and widescreen 480p outputs write the same scaler settings with and without them.
+  `default.log` says what the console set and what the game chose (its `display:` lines).
 
 ## The program
 

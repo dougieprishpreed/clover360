@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <gpu_private.h>
 #include <xsdk/display.h>
@@ -27,7 +28,19 @@ void xsdk_log_write(const char *format, ...)
 	printf("\n");
 	va_end(ap);
 }
-NTSTATUS xsdk_thread_sleep(uint32_t ms) { (void)ms; return 0; }
+// A real sleep: display.c gives the hardware 100 of these to answer, and the stand-in thread needs a turn on a busy PC.
+NTSTATUS xsdk_thread_sleep(uint32_t ms) { usleep(ms * 1000); return 0; }
+#ifdef KERNEL_SCALER
+// xsdk-sd-interlaced-output.patch's kernel call, refused here: only 480i and 576i make it, which this doesn't check.
+uint32_t VdInitializeScaler(uint32_t source_xy, uint32_t source_wh, uint32_t output_xy, uint32_t output_wh,
+	uint32_t front_buffer_wh, uint32_t vertical_filter_type, const D3DFILTER_PARAMETERS *vertical_filter,
+	uint32_t horizontal_filter_type, const D3DFILTER_PARAMETERS *horizontal_filter)
+{
+	(void)source_xy; (void)source_wh; (void)output_xy; (void)output_wh; (void)front_buffer_wh;
+	(void)vertical_filter_type; (void)vertical_filter; (void)horizontal_filter_type; (void)horizontal_filter;
+	return 0;
+}
+#endif
 
 static void *hardware(void *arg)
 {

@@ -4954,9 +4954,10 @@ int main() {
     }
 #endif
 #ifdef XSDK_DISPLAY_HAS_INTERLACE_VARIANT
-    // game:\interlace.txt (both builds): how 1280x720 is scaled onto a 1080i or 480i output, for trying the
-    // alternatives on a console (xsdk/display.h, xsdk_display_interlace_variant): one number, 0x21 for example.
-    // Without it the scaling follows the kernel's own there; progressive outputs never read the setting.
+    // game:\interlace.txt (both builds): how 1280x720 is scaled onto an interlaced output, for trying the alternatives
+    // on a console (xsdk/display.h, xsdk_display_interlace_variant): one number, 0x21 for example at 1080i, and 0x100 at
+    // 480i and 576i for the SDK's own filter instead of the kernel's scaler set-up. Without it 1080i follows the kernel's
+    // own scaling and the kernel sets the scaler at 480i and 576i; progressive outputs never read the setting.
     {
         FILE* q = fopen("game:/interlace.txt", "rb");
         if (q) {
